@@ -224,6 +224,38 @@ class DashboardTest(unittest.TestCase):
         for invalid in ({"jev_key": ""}, {"jev_key": "x" * 513}, {"jev_key": "a\nb"}, {"clear_jev": False}):
             self.assertEqual(self.request(server, "POST", "/api/settings", invalid, auth)[0], 400)
 
+    def test_delete_source_and_message_endpoints(self):
+        name = "delete.sqlite3"
+        with Database(self.root / "data" / name) as db:
+            db.save_payload({"posts": [
+                {"channel": "alpha", "message_id": "1", "text": "a1", "url": "https://t.me/alpha/1"},
+                {"channel": "alpha", "message_id": "2", "text": "a2", "url": "https://t.me/alpha/2"},
+                {"channel": "beta", "message_id": "1", "text": "b1", "url": "https://t.me/beta/1"},
+            ]}, tool="web", source="demo")
+        server = self.start_server()
+        bootstrap = json.loads(self.request(server, "GET", "/api/bootstrap")[2])
+        auth = {"X-Dashboard-Token": bootstrap["token"], "Origin": f"http://127.0.0.1:{server.server_port}"}
+        sources = json.loads(self.request(server, "GET", f"/api/sources?db={name}")[2])["items"]
+        self.assertEqual(len(sources), 2)
+        messages = json.loads(self.request(server, "GET", f"/api/messages?db={name}&username=alpha")[2])["items"]
+        self.assertEqual(len(messages), 2)
+        target = messages[0]["id"]
+        status, _, raw = self.request(server, "POST", "/api/delete-message", {"db": name, "id": target}, auth)
+        self.assertEqual(status, 200, raw)
+        self.assertEqual(json.loads(raw)["deleted"]["message_id"], target)
+        self.assertEqual(len(json.loads(self.request(server, "GET", f"/api/messages?db={name}&username=alpha")[2])["items"]), 1)
+        alpha = next(item for item in sources if item["username"] == "alpha")
+        status, _, raw = self.request(server, "POST", "/api/delete-source",
+                                       {"db": name, "entity_id": alpha["id"]}, auth)
+        self.assertEqual(status, 200, raw)
+        self.assertEqual(json.loads(raw)["deleted"]["messages"], 1)
+        remaining = json.loads(self.request(server, "GET", f"/api/sources?db={name}")[2])["items"]
+        self.assertEqual([item["username"] for item in remaining], ["beta"])
+        self.assertEqual(self.request(server, "POST", "/api/delete-source", {"db": name, "entity_id": 999999}, auth)[0], 404)
+        self.assertEqual(self.request(server, "POST", "/api/delete-message", {"db": name, "id": 999999}, auth)[0], 404)
+        self.assertEqual(self.request(server, "POST", "/api/delete-source", {"db": name}, auth)[0], 400)
+        self.assertEqual(self.request(server, "POST", "/api/delete-message", {"db": name, "id": target}, {})[0], 403)
+
     def test_http_ui_post_shapes_database_body_and_query_rejection(self):
         alternate = self.root / "data" / "selected.sqlite3"
         with Database(alternate):

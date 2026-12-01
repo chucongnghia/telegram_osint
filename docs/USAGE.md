@@ -593,6 +593,20 @@ username được gặp vì `@nhắc` / `link t.me` / `nguồn forward` / `bài 
 | `--record-noun bài\|tin` | cách gọi đơn vị trong câu thống kê, để in lại dữ liệu cũ dùng chữ "tin" |
 | `--compact` / `--full` | in gọn mỗi username một dòng, hoặc in đầy đủ chi tiết (mặc định: gọn khi chỉ có kết quả tìm kiếm, đầy đủ khi có bài để chấm điểm) |
 
+### Xóa dữ liệu (không thể hoàn tác)
+
+```bash
+python3 main.py db --db data/telegram.sqlite3 delete-source --username @aiquochientrang   # xem trước
+python3 main.py db --db data/telegram.sqlite3 delete-source --username @aiquochientrang --yes
+python3 main.py db --db data/telegram.sqlite3 delete-source --entity-id 12 --yes          # theo ID nội bộ
+python3 main.py db --db data/telegram.sqlite3 delete-source --telegram-id 123456789 --yes # theo ID Telegram
+python3 main.py db --db data/telegram.sqlite3 delete-message 42 --yes                     # tin nhắn theo ID nội bộ
+```
+
+Xóa nguồn sẽ xóa luôn toàn bộ tin nhắn của nguồn và các bản phân loại Jev gắn với các tin đó;
+`analyses`, `run_messages`, hồ sơ và nhóm chung liên quan bị xóa theo khóa ngoại. Không có `--yes`
+thì lệnh chỉ in ra số lượng sẽ xóa và thoát với mã 1. Nên chạy `db backup` trước khi xóa hàng loạt.
+
 ### Chức năng 2 — `profile`: username hoặc ID → thông tin tài khoản
 
 ```bash

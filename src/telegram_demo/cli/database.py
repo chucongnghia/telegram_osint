@@ -45,6 +45,15 @@ def main(argv=None) -> int:
     export.add_argument("--out", required=True, help="tên trần → json_folder/")
     backup = commands.add_parser("backup", help="backup nhất quán bằng SQLite backup API")
     backup.add_argument("target", help="file backup mới, không ghi đè")
+    source = commands.add_parser("delete-source", help="xóa một nguồn và toàn bộ tin nhắn của nó")
+    who = source.add_mutually_exclusive_group(required=True)
+    who.add_argument("--username", help="username hoặc @username đã lưu")
+    who.add_argument("--entity-id", type=positive, help="ID nội bộ của nguồn (cột id bảng entities)")
+    who.add_argument("--telegram-id", help="ID Telegram (số) của nguồn")
+    source.add_argument("--yes", action="store_true", help="xác nhận xóa thật; không có cờ này chỉ xem trước")
+    message = commands.add_parser("delete-message", help="xóa một tin nhắn và phân loại Jev của nó")
+    message.add_argument("message_id", type=positive, help="ID nội bộ của tin (cột id bảng messages)")
+    message.add_argument("--yes", action="store_true", help="xác nhận xóa thật; không có cờ này chỉ xem trước")
     args = parser.parse_args(argv)
     if args.no_db:
         parser.error("database.py quản lý SQLite nên không nhận --no-db")
@@ -79,6 +88,29 @@ def main(argv=None) -> int:
             elif args.command == "backup":
                 db.backup(args.target)
                 print(f"[i] Đã backup → {args.target}")
+            elif args.command == "delete-source":
+                entity = db.resolve_entity(args.entity_id, username=args.username or "",
+                                           telegram_id=int(args.telegram_id) if args.telegram_id else None)
+                count = db.conn.execute("SELECT COUNT(*) FROM messages WHERE entity_id=?", (entity["id"],)).fetchone()[0]
+                if not args.yes:
+                    print(f"[i] Sẽ xóa nguồn {entity['username'] or entity['title'] or entity['id']} "
+                          f"(id {entity['id']}, {count} tin nhắn) và phân loại Jev của các tin đó.")
+                    print("[!] Thêm --yes để xóa thật.", file=sys.stderr)
+                    return 1
+                result = db.delete_source(entity_id=entity["id"])
+                print(f"[i] Đã xóa nguồn {result['entity']['username'] or result['entity']['title'] or result['entity']['id']}: "
+                      f"{result['messages']} tin, {result['classifications']} phân loại")
+            elif args.command == "delete-message":
+                row = db.conn.execute("SELECT entity_id FROM messages WHERE id=?", (args.message_id,)).fetchone()
+                if row is None:
+                    print(f"[!] Không có tin #{args.message_id}", file=sys.stderr)
+                    return 2
+                if not args.yes:
+                    print(f"[i] Sẽ xóa tin #{args.message_id} và phân loại Jev của tin này.")
+                    print("[!] Thêm --yes để xóa thật.", file=sys.stderr)
+                    return 1
+                result = db.delete_message(args.message_id)
+                print(f"[i] Đã xóa tin #{result['message_id']} ({result['classifications']} phân loại)")
             elif args.command == "import-json":
                 files = [Path(resolve_json(f)) for f in args.files]
                 if args.all:

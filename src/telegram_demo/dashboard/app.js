@@ -78,6 +78,7 @@ export function icon(name, size = 20) {
     clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
     play: '<path d="m9 5 11 7-11 7V5Z"/>',
     key: '<circle cx="8" cy="8" r="5"/><path d="m12 12 9 9m-5-5 3-3m-6 0 3-3"/>',
+    trash: '<path d="M4 7h16M9 7V5h6v2m-8 0 1 13h8l1-13M10 11v6M14 11v6"/>',
     close: '<path d="m6 6 12 12M6 18 18 6"/>',
     external: '<path d="M14 3h7v7m0-7L10 14m0-11H3v18h18v-7"/>',
     refresh: '<path d="M20 7v5h-5M4 17v-5h5"/><path d="M6 7a7 7 0 0 1 12-2l2 3M4 16l2 3a7 7 0 0 0 12-2"/>',
@@ -102,8 +103,8 @@ function demoBadge(namespace) { return namespace === 'demo' ? badge('Dữ liệu
 function panel(title, subtitle, content, action = '') {
   return `<section class="panel"><div class="panel-header"><div><h2 class="panel-title">${esc(title)}</h2>${subtitle ? `<p class="panel-subtitle">${esc(subtitle)}</p>` : ''}</div>${action}</div><div class="panel-body">${content}</div></section>`;
 }
-function button(label, action, extra = '', primary = false) {
-  return `<button type="button" class="btn ${primary ? 'btn--primary' : 'btn--secondary'}" data-action="${esc(action)}" ${extra}>${esc(label)}</button>`;
+function button(label, action, extra = '', primary = false, variant = '') {
+  return `<button type="button" class="btn ${primary ? 'btn--primary' : 'btn--secondary'}${variant ? ` ${esc(variant)}` : ''}" data-action="${esc(action)}" ${extra}>${esc(label)}</button>`;
 }
 function empty(title, description, action = '') {
   return `<div class="empty-state"><div class="empty-icon">${icon('inbox', 28)}</div><h3>${esc(title)}</h3><p>${esc(description)}</p>${action}</div>`;
@@ -286,7 +287,7 @@ function messageRows(items) {
     <td data-label="Jev">${labelBadge(message.label, message.classification_stale ? 'stale' : message.classification_status)}${message.classification_model ? `<div class="source-meta">${esc(message.classification_model)}</div>` : ''}</td>
     <td data-label="Heuristic"><span class="risk-score">${number(message.score)}</span><div class="source-meta">${esc(levelLabel(message.level))}</div></td>
     <td data-label="Thời gian" class="source-meta">${esc(date(message.posted_at || message.collected_at))}</td>
-    <td data-label="Chi tiết"><div class="row-actions">${needsClassification(message) ? `<button type="button" class="icon-button" data-action="classify-message" data-id="${esc(message.id)}" title="Phân loại tin này" aria-label="Phân loại tin ${esc(message.id)}">${icon('scan', 18)}</button>` : ''}<button type="button" class="icon-button" data-action="message" data-id="${esc(message.id)}" aria-label="Xem chi tiết tin ${esc(message.id)}">${icon('arrow', 18)}</button></div></td>
+    <td data-label="Chi tiết"><div class="row-actions">${needsClassification(message) ? `<button type="button" class="icon-button" data-action="classify-message" data-id="${esc(message.id)}" title="Phân loại tin này" aria-label="Phân loại tin ${esc(message.id)}">${icon('scan', 18)}</button>` : ''}<button type="button" class="icon-button icon-button--danger" data-action="delete-message" data-id="${esc(message.id)}" title="Xóa tin nhắn" aria-label="Xóa tin ${esc(message.id)}">${icon('trash', 18)}</button><button type="button" class="icon-button" data-action="message" data-id="${esc(message.id)}" aria-label="Xem chi tiết tin ${esc(message.id)}">${icon('arrow', 18)}</button></div></td>
   </tr>`).join('');
 }
 function messageTable(items) {
@@ -375,7 +376,7 @@ function sourcesRows(items) {
     const collect = handle
       ? button('Thu thập thêm', 'source-collect', `data-handle="${esc(handle)}" data-label="${esc(item.title || item.username || handle)}"`)
       : '<span class="muted">—</span>';
-    return `<tr><td><span class="source-name">${esc(item.title || item.username || item.id)}</span><div class="source-meta">${esc(item.username ? `@${String(item.username).replace(/^@/, '')}` : '')}</div></td><td>${esc(item.kind || '—')}</td><td>${number(item.message_count)}</td><td>${number(item.flagged)}</td><td class="source-actions">${button('Xem tin nhắn', 'source-messages', `data-username="${esc(item.username || item.title || '')}"`)}${collect}</td></tr>`;
+    return `<tr><td><span class="source-name">${esc(item.title || item.username || item.id)}</span><div class="source-meta">${esc(item.username ? `@${String(item.username).replace(/^@/, '')}` : '')}</div></td><td>${esc(item.kind || '—')}</td><td>${number(item.message_count)}</td><td>${number(item.flagged)}</td><td class="source-actions">${button('Xem tin nhắn', 'source-messages', `data-username="${esc(item.username || item.title || '')}"`)}${collect}${button('Xóa nguồn', 'delete-source', `data-id="${esc(item.id)}" data-label="${esc(item.username || item.title || item.id)}" data-count="${esc(item.message_count)}"`, false, 'btn--danger')}</td></tr>`;
   }).join('');
 }
 async function renderSources(signal) {
@@ -1211,6 +1212,28 @@ async function handleAction(event) {
       return;
     }
     if (action === 'source-messages') { await navigate('messages', { username: target.dataset.username }); return; }
+    if (action === 'delete-source') {
+      const id = Number(target.dataset.id);
+      const label = target.dataset.label || `#${id}`;
+      const count = target.dataset.count || '0';
+      if (!window.confirm(`Xóa nguồn "${label}" cùng ${count} tin nhắn và toàn bộ phân loại Jev của các tin đó?\nKhông thể hoàn tác.`)) return;
+      try {
+        const result = await api('delete-source', { method: 'POST', db: false, body: { db: state.db, entity_id: id } });
+        toast(`Đã xóa nguồn ${label}: ${result.deleted.messages} tin, ${result.deleted.classifications} phân loại.`);
+        await loadView();
+      } catch (error) { showPageError(error); }
+      return;
+    }
+    if (action === 'delete-message') {
+      const id = Number(target.dataset.id);
+      if (!window.confirm(`Xóa tin nhắn #${id} và phân loại Jev của nó?\nKhông thể hoàn tác.`)) return;
+      try {
+        const result = await api('delete-message', { method: 'POST', db: false, body: { db: state.db, id } });
+        toast(`Đã xóa tin #${result.deleted.message_id}.`);
+        await loadView();
+      } catch (error) { showPageError(error); }
+      return;
+    }
     if (action === 'source-collect') {
       const handle = target.dataset.handle;
       const label = target.dataset.label || handle;

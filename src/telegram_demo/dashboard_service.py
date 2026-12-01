@@ -37,7 +37,7 @@ import uuid
 import webbrowser
 
 from .paths import DATA_DIR, JSON_DIR, MEDIA_DIR, PROJECT_ROOT, SESSIONS_DIR
-from .storage import APPLICATION_ID, DEFAULT_DB, search_text
+from .storage import APPLICATION_ID, DEFAULT_DB, Database, search_text
 
 STATIC_DIR = Path(__file__).with_name("dashboard")
 MAX_BODY = 65536
@@ -673,6 +673,38 @@ class DashboardApp:
             FROM entities e LEFT JOIN messages m ON m.entity_id=e.id
             LEFT JOIN analyses a ON a.message_id=m.id AND a.run_id=(SELECT MAX(a2.run_id) FROM analyses a2 WHERE a2.message_id=m.id)
             GROUP BY e.id ORDER BY message_count DESC,e.id DESC LIMIT 500""")]
+
+    def delete_source(self, data):
+        """Xóa nguồn + toàn bộ tin của nguồn; dùng kết nối ghi riêng."""
+        if not isinstance(data, dict) or set(data) != {"db", "entity_id"}:
+            raise DashboardError("Xóa nguồn cần đúng db và entity_id.")
+        name = data.get("db")
+        entity_id = _integer(data.get("entity_id"), "entity_id", 1, 2**62)
+        try:
+            with Database(self.database_path(name)) as store:
+                result = store.delete_source(entity_id=entity_id)
+                stats = store.stats()
+        except LookupError as exc:
+            raise DashboardError(str(exc), "not_found", 404) from None
+        except (sqlite3.Error, OSError, ValueError) as exc:
+            raise DashboardError(f"Không xóa được nguồn: {exc}", "delete_failed", 409) from None
+        return {"deleted": result, "stats": stats}
+
+    def delete_message(self, data):
+        """Xóa một tin nhắn + phân loại Jev của nó."""
+        if not isinstance(data, dict) or set(data) != {"db", "id"}:
+            raise DashboardError("Xóa tin nhắn cần đúng db và id.")
+        name = data.get("db")
+        message_id = _integer(data.get("id"), "id", 1, 2**62)
+        try:
+            with Database(self.database_path(name)) as store:
+                result = store.delete_message(message_id)
+                stats = store.stats()
+        except LookupError as exc:
+            raise DashboardError(str(exc), "not_found", 404) from None
+        except (sqlite3.Error, OSError, ValueError) as exc:
+            raise DashboardError(f"Không xóa được tin nhắn: {exc}", "delete_failed", 409) from None
+        return {"deleted": result, "stats": stats}
 
     def runs(self, conn, limit=200):
         return [dict(r) for r in conn.execute("""SELECT r.id,r.created_at,r.tool,r.source,r.backend,COUNT(rm.message_id) AS total
@@ -1704,6 +1736,10 @@ class DashboardApp:
                     self._reply(app.settings(data))
                 elif route == "/api/jobs":
                     self._reply({"job": app.submit(data)}, 200)
+                elif route == "/api/delete-source":
+                    self._reply(app.delete_source(data))
+                elif route == "/api/delete-message":
+                    self._reply(app.delete_message(data))
                 elif re.fullmatch(r"/api/jobs/[a-f0-9]{32}/cancel", route):
                     if data != {}:
                         raise DashboardError("Huỷ tác vụ nhận object rỗng.")

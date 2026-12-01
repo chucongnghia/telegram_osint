@@ -459,6 +459,68 @@ class Database:
         return [json.loads(r[0]) for r in self.conn.execute(
             "SELECT p.profile_json FROM profile_snapshots p WHERE p.entity_id IN (SELECT entity_id FROM entity_aliases WHERE username=? COLLATE NOCASE) ORDER BY p.run_id DESC LIMIT ?", (username.lstrip("@"), limit))]
 
+    def _has_table(self, name: str) -> bool:
+        return self.conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)
+        ).fetchone() is not None
+
+    def resolve_entity(self, entity_id: int | None = None, username: str = "",
+                       telegram_id: int | None = None) -> dict:
+        """Tìm nguồn theo ID nội bộ, username (kèm bí danh) hoặc ID Telegram."""
+        if entity_id is not None:
+            row = self.conn.execute(
+                "SELECT id,username,title,kind,telegram_id FROM entities WHERE id=?",
+                (int(entity_id),)).fetchone()
+        elif username.strip():
+            name = username.strip().lstrip("@")
+            row = self.conn.execute(
+                "SELECT id,username,title,kind,telegram_id FROM entities WHERE username=? COLLATE NOCASE",
+                (name,)).fetchone()
+            if row is None:
+                row = self.conn.execute(
+                    """SELECT e.id,e.username,e.title,e.kind,e.telegram_id FROM entities e
+                       JOIN entity_aliases a ON a.entity_id=e.id
+                       WHERE a.username=? COLLATE NOCASE ORDER BY a.entity_id LIMIT 1""",
+                    (name,)).fetchone()
+        elif telegram_id is not None:
+            row = self.conn.execute(
+                "SELECT id,username,title,kind,telegram_id FROM entities WHERE CAST(telegram_id AS INTEGER)=?",
+                (int(telegram_id),)).fetchone()
+        else:
+            raise ValueError("Cần entity_id, username hoặc telegram_id")
+        if row is None:
+            raise LookupError("Không tìm thấy nguồn cần xóa")
+        return dict(row)
+
+    def delete_message(self, message_id: int) -> dict:
+        """Xóa một tin cùng phân loại Jev của nó; analyses/run_messages cascade."""
+        message_id = int(message_id)
+        row = self.conn.execute("SELECT id,entity_id FROM messages WHERE id=?", (message_id,)).fetchone()
+        if row is None:
+            raise LookupError("Không tìm thấy tin nhắn cần xóa")
+        with self.conn:
+            classifications = 0
+            if self._has_table("message_classifications"):
+                classifications = self.conn.execute(
+                    "DELETE FROM message_classifications WHERE message_row_id=?", (message_id,)).rowcount
+            self.conn.execute("DELETE FROM messages WHERE id=?", (message_id,))
+        return {"message_id": message_id, "entity_id": dict(row)["entity_id"],
+                "messages": 1, "classifications": max(0, classifications)}
+
+    def delete_source(self, entity_id: int | None = None, *, username: str = "",
+                      telegram_id: int | None = None) -> dict:
+        """Xóa nguồn, toàn bộ tin của nguồn và phân loại Jev của các tin đó."""
+        entity = self.resolve_entity(entity_id, username=username, telegram_id=telegram_id)
+        ids = [r[0] for r in self.conn.execute("SELECT id FROM messages WHERE entity_id=?", (entity["id"],))]
+        with self.conn:
+            classifications = 0
+            if ids and self._has_table("message_classifications"):
+                marks = ",".join("?" * len(ids))
+                classifications = self.conn.execute(
+                    f"DELETE FROM message_classifications WHERE message_row_id IN ({marks})", ids).rowcount
+            self.conn.execute("DELETE FROM entities WHERE id=?", (entity["id"],))
+        return {"entity": entity, "messages": len(ids), "classifications": max(0, classifications)}
+
     def backup(self, target: str | Path) -> None:
         dest = Path(target).expanduser().resolve()
         if dest == Path(self.path).resolve() or dest.exists():

@@ -4,6 +4,15 @@ import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
 
 const source = await readFile(new URL('../src/telegram_demo/dashboard/app.js', import.meta.url), 'utf8');
+const shell = await readFile(new URL('../src/telegram_demo/dashboard/index.html', import.meta.url), 'utf8');
+const topbar = shell.match(/<header class="topbar">([\s\S]*?)<\/header>/)?.[1];
+assert(topbar, 'topbar remains available for sidebar navigation');
+for (const id of ['global-search', 'global-query', 'database-select', 'refresh-button']) {
+  assert(shell.includes(`id="${id}"`), `#${id} stays in the shell`);
+}
+assert(topbar.includes('account-button') && topbar.includes('topbar-actions'), 'database controls and settings shortcut remain');
+assert(topbar.includes('id="mobile-menu"') && topbar.includes('id="sidebar-toggle"'), 'sidebar controls remain');
+console.log('PASS topbar keeps search, database controls, and sidebar toggles');
 const nodes = new Map();
 const requests = [];
 const timers = new Map();
@@ -81,7 +90,13 @@ const context = vm.createContext({
   fetch: async (url, options) => {
     requests.push({ url: new URL(url), options });
     const key = new URL(url).pathname.split('/')[2];
-    const payload = options.method === 'POST' ? { job: { id: 'new-job', status: 'queued', kind: 'collect' } } : fixtures[key];
+    const payload = options.method === 'POST'
+      ? (key === 'delete-source'
+        ? { deleted: { entity: { username: 'alpha' }, messages: 3, classifications: 2 }, stats: {} }
+        : key === 'delete-message'
+          ? { deleted: { message_id: 9, entity_id: 1, messages: 1, classifications: 1 }, stats: {} }
+          : { job: { id: 'new-job', status: 'queued', kind: 'collect' } })
+      : fixtures[key];
     return {
       ok: responseStatus === 200, status: responseStatus,
       json: async () => responseStatus === 200 ? payload : { error: responseError, code: 'fixture_error' },
@@ -101,6 +116,10 @@ vm.runInContext(source.replace(/^export (?=(?:async )?function)/gm, '') + `
     telegramApiPanel, telegramApiStatus, loadSourceResults, jobResultTarget, firstChannel,
   };`, context, { filename: 'dashboard/app.js' });
 const client = context.clientTest;
+await vm.runInContext('bootstrap()', context);
+assert.equal(client.state.db, 'fixture.db', 'bootstrap selects the active database without a database control');
+assert.equal(client.state.bootstrap, fixtures.bootstrap, 'bootstrap loads normally without topbar controls');
+console.log('PASS bootstrap works without removed topbar controls');
 client.state.bootstrap = fixtures.bootstrap;
 client.state.db = 'fixture.db';
 
@@ -685,6 +704,29 @@ assert(sourcesHtml.includes('data-action="collect-remove"') && sourcesHtml.inclu
 assert(sourcesHtml.includes('id="collect-manual-source"'), 'manual source field is available');
 assert(sourcesHtml.includes('data-action="collect-add-manual"'), 'manual add button is available');
 assert(sourcesHtml.includes('id="collect-linked-groups"') && sourcesHtml.includes('name="linked_groups" checked'), 'linked groups are collected by default');
+const sourceRowHtml = client.sourcesRows([{ id: 7, username: 'alpha', title: 'Alpha', kind: 'channel', message_count: 12, flagged: 1 }]);
+assert(sourceRowHtml.includes('data-action="delete-source"'), 'sources offer a delete action');
+assert(sourceRowHtml.includes('data-id="7"') && sourceRowHtml.includes('data-count="12"'), 'delete action carries the entity id and message count');
+assert(sourceRowHtml.includes('Xóa nguồn'));
+const messageRowHtml = client.messageRows([{ id: 9, channel: 'alpha', text: 'x', has_photo: 0 }]);
+assert(messageRowHtml.includes('data-action="delete-message"') && messageRowHtml.includes('data-id="9"'), 'messages offer a delete action');
+client.state.db = 'fixture.db';
+const requestsBeforeDelete = requests.length;
+const deleteSourceTarget = { dataset: { action: 'delete-source', id: '7', label: 'alpha', count: '12' }, disabled: false, tagName: 'BUTTON' };
+deleteSourceTarget.closest = (selector) => selector === '[data-action]' ? deleteSourceTarget : null;
+await client.handleAction({ target: deleteSourceTarget });
+const deleteSourceRequest = requests.slice(requestsBeforeDelete).find((request) => request.options.method === 'POST' && request.url.pathname === '/api/delete-source');
+assert(deleteSourceRequest, 'deleting a source posts to the delete endpoint');
+assert.deepEqual(JSON.parse(deleteSourceRequest.options.body), { db: 'fixture.db', entity_id: 7 });
+const requestsBeforeMessageDelete = requests.length;
+const deleteMessageTarget = { dataset: { action: 'delete-message', id: '9' }, disabled: false, tagName: 'BUTTON' };
+deleteMessageTarget.closest = (selector) => selector === '[data-action]' ? deleteMessageTarget : null;
+await client.handleAction({ target: deleteMessageTarget });
+const deleteMessageRequest = requests.slice(requestsBeforeMessageDelete).find((request) => request.options.method === 'POST' && request.url.pathname === '/api/delete-message');
+assert(deleteMessageRequest, 'deleting a message posts to the delete endpoint');
+assert.deepEqual(JSON.parse(deleteMessageRequest.options.body), { db: 'fixture.db', id: 9 });
+console.log('PASS delete source and message actions post the expected payloads');
+
 console.log('PASS collection panels, search job payload, and global per-source limits');
 
 client.state.collectSources = [{ username: 'alpha', title: 'Alpha', kind: 'user', limit: 999 }, { username: 'beta', title: 'Beta', kind: 'channel', limit: 1000 }];

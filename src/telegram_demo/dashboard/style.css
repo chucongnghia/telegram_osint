@@ -463,3 +463,13 @@ h3 { font-size: 14px; line-height: 20px; letter-spacing: 0; font-weight: 500; }
 @media (max-width: 767px) {
   .sidebar-toggle { display: none; }
 }
+
+/* Nút hành động nguy hiểm (xóa) */
+.btn--danger { background: #fff; border-color: #f5a3a3; color: #b81414; }
+.btn--danger:hover { background: #fdf1f1; border-color: #e88a8a; color: #8f1010; }
+.icon-button--danger { color: #b81414; }
+.icon-button--danger:hover { background: #fdf1f1; color: #8f1010; }
+.msg-media img, .msg-media video { max-width: 220px; max-height: 160px; }
+.message-table td.text-cell, .classify-table td.text-cell { min-width: 240px; }
+.message-table .row-actions { gap: 2px; }
+.message-table .row-actions .icon-button { width: 28px; height: 28px; }

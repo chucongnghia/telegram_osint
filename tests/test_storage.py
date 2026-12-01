@@ -361,5 +361,61 @@ class TestSQLiteCLI(unittest.TestCase):
             storage._active_path, storage._active_tool = previous
 
 
+class DeleteTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.path = Path(self.tmp.name) / "del.sqlite3"
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_delete_message_and_source_remove_dependants(self):
+        with Database(self.path) as db:
+            db.save_payload({"posts": [
+                {"channel": "alpha", "message_id": "1", "text": "a", "url": "https://t.me/alpha/1"},
+                {"channel": "alpha", "message_id": "2", "text": "b", "url": "https://t.me/alpha/2"},
+                {"channel": "beta", "message_id": "1", "text": "c", "url": "https://t.me/beta/1"},
+            ]}, tool="web", source="demo")
+            alpha = db.resolve_entity(username="@alpha")
+            beta = db.resolve_entity(username="beta")
+            message = db.conn.execute("SELECT id FROM messages WHERE entity_id=? ORDER BY id", (alpha["id"],)).fetchone()[0]
+            db.conn.execute("""INSERT INTO message_classifications
+                (message_row_id,batch_id,created_at,provider,model,backend_key,rubric_version,
+                 rubric_json,input_sha256,input_text,source_json,status,label)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (message, "b", "2026-01-01T00:00:00+00:00", "dsh", "jev", "k", "r", "{}", "h", "a", "{}", "success", "threat"))
+            db.conn.commit()
+            removed = db.delete_message(message)
+            self.assertEqual(removed["classifications"], 1)
+            self.assertEqual(db.stats()["messages"], 2)
+            self.assertEqual(db.stats()["message_classifications"], 0)
+            removed = db.delete_source(username="alpha")
+            self.assertEqual(removed["messages"], 1)
+            self.assertEqual([r["username"] for r in db.conn.execute("SELECT username FROM entities")], ["beta"])
+            self.assertEqual(db.stats()["messages"], 1)
+            self.assertEqual(db.conn.execute("PRAGMA foreign_key_check").fetchall(), [])
+            self.assertRaises(LookupError, db.delete_message, 999999)
+            self.assertRaises(LookupError, db.delete_source, username="missing")
+
+    def test_cli_requires_yes_and_reports_preview(self):
+        with Database(self.path) as db:
+            db.save_payload({"posts": [{"channel": "alpha", "message_id": "1", "text": "a"}]},
+                            tool="web", source="demo")
+        env = dict(os.environ, PYTHONPATH=str(ROOT / "src"))
+        command = [sys.executable, str(ROOT / "main.py"), "db", "--db", str(self.path),
+                   "delete-source", "--username", "alpha"]
+        preview = subprocess.run(command, capture_output=True, text=True, env=env)
+        self.assertEqual(preview.returncode, 1)
+        self.assertIn("Thêm --yes", preview.stderr)
+        with Database(self.path) as db:
+            self.assertEqual(db.stats()["entities"], 1)
+        done = subprocess.run(command + ["--yes"], capture_output=True, text=True, env=env)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("Đã xóa nguồn alpha", done.stdout)
+        with Database(self.path) as db:
+            self.assertEqual(db.stats()["entities"], 0)
+            self.assertEqual(db.stats()["messages"], 0)
+
+
 if __name__ == "__main__":
     unittest.main()
