@@ -12,8 +12,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
 
+from telegram_demo import analyzer as analyzer_module                 # noqa: E402
 from telegram_demo import incitement                                   # noqa: E402
-from telegram_demo.analyzer import analyze, demo_posts                 # noqa: E402
+from telegram_demo.analyzer import analyze, demo_posts, group_summary  # noqa: E402
 
 VIOLENCE = ("Hãy tập trung tại trụ sở uỷ ban lúc 20h đêm nay, mang theo bom xăng "
             "và đốt sạch chúng nó!")
@@ -116,6 +117,42 @@ class AssessTests(unittest.TestCase):
         self.assertTrue(boosted["meta"]["has_media"])
         self.assertTrue(boosted["meta"]["forwarded"])
 
+    def test_unrelated_negation_does_not_cancel_a_real_call(self):
+        """Câu vô can ở chỗ khác không được xoá lời kêu gọi thật."""
+        plain = incitement.assess("Hãy đốt nhà nó đi.")
+        noisy = incitement.assess("Hãy đốt nhà nó đi. Đừng quên mua sữa.")
+        self.assertEqual(noisy["score"], plain["score"])
+        self.assertEqual(noisy["level"], "Suspicious")
+        self.assertTrue(noisy["requires_review"])
+
+    def test_negation_in_the_same_clause_still_downgrades(self):
+        self.assertEqual(incitement.assess("Đừng đốt nhà nó.")["level"], "Normal")
+        self.assertEqual(
+            incitement.assess("Đừng đốt trụ sở, hãy bình tĩnh và đối thoại.")["score"], 0)
+
+    def test_common_non_action_uses_are_not_calls(self):
+        """Từ đa nghĩa không được biến việc thường ngày thành lời kêu gọi."""
+        for text in ("Hãy xử lý hồ sơ giúp tôi.",
+                     "Hãy đánh giá giúp mình bản báo cáo này.",
+                     "Hãy thanh toán hoá đơn trước 20h.",
+                     "Quy trình này được hướng dẫn chặt chẽ."):
+            with self.subTest(text=text):
+                result = incitement.assess(text)
+                self.assertEqual(result["score"], 0)
+                self.assertEqual(result["level"], "Normal")
+
+    def test_ocr_evidence_survives_a_caption(self):
+        """Có caption không được làm mất bằng chứng OCR."""
+        result = incitement.assess("Mời xem ảnh.", "Hãy đốt nhà nó đi.")
+        self.assertEqual(result["level"], "Suspicious")
+        self.assertEqual([item["source"] for item in result["evidence_detail"]], ["ocr"])
+        self.assertIn("đốt nhà", result["evidence"][0])
+
+    def test_quoted_call_is_not_counted_as_a_direct_call(self):
+        result = incitement.assess(
+            'Theo hãng tin: "hãy đốt trụ sở" là lời kêu gọi lan truyền trên mạng.')
+        self.assertEqual(result["level"], "Normal")
+
     def test_ocr_text_is_considered(self):
         result = incitement.assess("", ocr_text="ĐỐT TRỤ SỞ NGAY")
         self.assertGreater(result["score"], 0)
@@ -131,13 +168,21 @@ class AnalyzerWiringTests(unittest.TestCase):
         self.assertEqual(analysis["scam_score"], analysis["risk_score"])
         self.assertIn("Kêu gọi", analysis["incitement_category_vi"])
 
+    def test_missing_analysis_is_not_counted_as_risk(self):
+        """Thiếu kết quả chấm là chưa xét, không phải bằng chứng rủi ro."""
+        group = group_summary([{"channel": "test", "text": "hello"}])[0]
+        self.assertEqual(group["flagged"], 0)
+        self.assertEqual(group["unanalyzed"], 1)
+        self.assertEqual(group["levels"], {analyzer_module.UNANALYZED: 1})
+        self.assertEqual(group["group_level"], "Normal")
+
     def test_demo_fixture_distribution(self):
         posts = demo_posts(40)
         self.assertEqual(len(posts), 17)
         levels = [analyze(post)["level"] for post in posts]
         self.assertEqual(levels.count("High-risk"), 5)
-        self.assertEqual(levels.count("Suspicious"), 3)
-        self.assertEqual(levels.count("Normal"), 9)
+        self.assertEqual(levels.count("Suspicious"), 4)
+        self.assertEqual(levels.count("Normal"), 8)
         channels = {post["channel"] for post in posts}
         self.assertIn("kichdong.bienhoa", channels)
         self.assertIn("canhbao.antoan", channels)

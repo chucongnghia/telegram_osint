@@ -69,7 +69,7 @@ ACTION_GROUPS = {
         "đốt", "đốt nhà", "đốt xe", "thiêu", "đập", "đập phá", "đánh", "đánh người",
         "tấn công", "giết", "chém", "chém giết", "bắn", "bắn giết",
         "ám sát", "hành hung", "ném bom xăng", "bom xăng", "đâm", "chặt",
-        "xông vào", "truy sát", "trả thù", "thanh toán", "xử lý",
+        "xông vào", "truy sát", "trả thù",
     ]),
     "call_to_property_damage": ("Kêu gọi phá hoại tài sản", 34, [
         "đập phá", "phá hoại", "đốt xe", "châm lửa", "cướp", "cướp giật",
@@ -86,6 +86,26 @@ ACTION_GROUPS = {
     ]),
 }
 
+#: Từ đi ngay sau khoá hành động cho thấy nghĩa khác hẳn ("đánh giá", "chặt chẽ",
+#: "thanh toán hoá đơn"...). Chỉ bỏ qua khi *mọi* lần xuất hiện đều rơi vào nghĩa này.
+NON_ACTION_FOLLOWERS = {
+    "đánh": ("giá", "dấu", "đổi", "bại", "cược", "bóng", "rơi", "thức", "máy", "số",
+             "thuế", "hơi"),
+    "chặt": ("chẽ",),
+    "chém": ("gió",),
+    "thanh toán": ("hoá đơn", "hóa đơn", "tiền", "khoản", "online", "ngân hàng",
+                   "bằng", "qua", "phí", "lương"),
+    "đập": ("vào mắt", "tan", "chát"),
+    "đâm": ("đơn",),
+    "cướp": ("biển", "cờ"),
+    "bắn": ("tin", "pháo", "tốc độ"),
+    "giết": ("thời gian", "thời giờ"),
+    "đốt": ("đèn", "hương", "nhang", "pháo"),
+    "chặn": ("trang", "quảng cáo", "đường dẫn"),
+    "chiếm": ("dụng", "lĩnh", "ưu thế", "đa số", "tỉ lệ"),
+    "lật": ("trang",),
+}
+
 #: Từ khoá đe doạ; cần thêm cấu trúc "sẽ ..." hoặc "nếu ... thì".
 THREAT_KEYWORDS = [
     "sẽ giết", "sẽ đánh", "sẽ trả thù", "biết nhà", "biết mặt", "rồi sẽ biết",
@@ -98,6 +118,13 @@ CALL_PATTERNS = [
     "hãy", "cùng nhau", "đồng loạt", "kêu gọi", "phát động", "hiệu triệu",
     "tập trung tại", "mang theo", "đi nào", "xung phong", "hẹn gặp tại",
     "đừng đứng ngoài", "ai không đi", "ai không tham gia", "ra tay",
+]
+
+#: Dấu hiệu mệnh lệnh/hiệu triệu hướng tới người đọc.
+IMPERATIVE_MARKERS = [
+    "hãy", "cùng nhau", "đồng loạt", "đi nào", "xung phong",
+    "đừng đứng ngoài", "ai không", "ra tay", "toàn thể",
+    "cần lắm", "mau lên",
 ]
 
 #: Dấu hiệu chuẩn bị/hành động cụ thể.
@@ -138,6 +165,8 @@ REPORTING_PATTERNS = [
     "không nên", "đừng", "hãy bình tĩnh", "cơ quan chức năng",
     "bắt giữ", "khởi tố", "xét xử", "điều tra", "theo quy định", "bài học",
     "tuyên truyền", "kêu gọi mọi người cảnh giác", "hậu quả pháp lý",
+    "nghị định", "hiến pháp", "bộ luật", "điều luật", "bị xử phạt", "theo luật",
+    "quy định của pháp luật", "chế tài",
 ]
 
 NEGATION_PATTERNS = ("đừng", "chớ có", "không được", "không nên")
@@ -216,6 +245,103 @@ def evidence_for(text: str, keywords) -> list[str]:
 # ---------------------------------------------------------------------------
 
 
+RE_LOCAL_NEGATION = re.compile(r"(?<!\w)(đừng|chớ|chẳng|không|chưa|chả)(?!\w)", re.I)
+LOCAL_NEGATION_WINDOW = 24
+
+
+def _occurrences(keyword: str, text: str) -> tuple[list[tuple[int, int]], str]:
+    """Vị trí khớp của từ khoá, dùng đúng quy tắc dấu của hits()."""
+    accented = normalize(text)
+    plain = no_accent(accented)
+    spans = [(match.start(), match.end()) for match in _regex(keyword, fold=False).finditer(accented)]
+    if spans:
+        return spans, accented
+    folded = no_accent(normalize(keyword))
+    if " " in folded or len(folded) >= 5:
+        spans = [(match.start(), match.end()) for match in _regex(keyword, fold=True).finditer(plain)]
+        return spans, plain
+    return [], accented
+
+
+def _followed_by(haystack: str, end: int, followers) -> bool:
+    tail = _fold(haystack[end:end + 24].lstrip())
+    return any(tail.startswith(_fold(follower)) for follower in followers)
+
+
+def action_hits(keywords, text: str) -> list[str]:
+    """Như hits(), nhưng loại cụm trùng âm tiết mang nghĩa khác hẳn.
+
+    "đánh" trong "đánh giá" hay "chặt" trong "chặt chẽ" không phải lời kêu gọi.
+    Chỉ loại khi mọi lần xuất hiện trong câu đều rơi vào nghĩa khác.
+    """
+    found = []
+    for keyword in keywords:
+        spans, haystack = _occurrences(keyword, text)
+        if not spans:
+            continue
+        followers = NON_ACTION_FOLLOWERS.get(keyword, ())
+        if followers and all(_followed_by(haystack, end, followers) for _, end in spans):
+            continue
+        found.append(keyword)
+    return found
+
+
+def _action_spans(sentence: str, keywords) -> list[tuple[int, int]]:
+    spans: list[tuple[int, int]] = []
+    for keyword in keywords:
+        found, _ = _occurrences(keyword, sentence)
+        spans.extend(found)
+    return sorted(spans)
+
+
+def _negated_sentence(sentence: str, spans) -> bool:
+    """Phủ định chỉ tính khi đứng ngay trước hành động trong cùng câu."""
+    if not spans:
+        return False
+    start = spans[0][0]
+    text = normalize(sentence)
+    for match in RE_LOCAL_NEGATION.finditer(text):
+        if match.start() >= start:
+            break
+        if match.end() <= start and start - match.end() <= LOCAL_NEGATION_WINDOW:
+            return True
+    return False
+
+
+RE_QUOTED = re.compile(r"[“\"][^”\"]{4,}[”\"]|'[^']{8,}'")
+
+
+def _quoted_spans(sentence: str) -> list[tuple[int, int]]:
+    return [(match.start(), match.end()) for match in RE_QUOTED.finditer(sentence)]
+
+
+def _inside_span(position: int, spans) -> bool:
+    return any(start < position < end for start, end in spans)
+
+
+def _hits_outside_quotes(keywords, sentence: str, quotes) -> bool:
+    """Có lần xuất hiện nằm ngoài ngoặc kép — tức không phải lời trích dẫn."""
+    for keyword in keywords:
+        spans, _ = _occurrences(keyword, sentence)
+        if any(not _inside_span(start, quotes) for start, _ in spans):
+            return True
+    return False
+
+
+def _sentence_strong(sentence: str, call_cue: bool) -> bool:
+    """Câu có mệnh lệnh/hiệu triệu, không chỉ nhắc lại hành động."""
+    head = sentence.strip().lower()[:16]
+    if head.startswith(("đừng", "không", "chớ", "chẳng")):
+        return False
+    quotes = _quoted_spans(sentence)
+    starts_with_action = any(
+        action_hits(keywords, sentence) and
+        sentence.strip().lower().startswith(incitement_first_word(keywords))
+        for _, _, keywords in ACTION_GROUPS.values())
+    imperative = call_cue and _hits_outside_quotes(IMPERATIVE_MARKERS, sentence, quotes)
+    return starts_with_action or imperative
+
+
 def assess(text: str, ocr_text: str = "", *, channel: str = "", has_media: bool = False,
            forwarded: bool = False) -> dict:
     """Chấm 0-100 và trả về nhãn, tín hiệu, câu bằng chứng.
@@ -232,45 +358,55 @@ def assess(text: str, ocr_text: str = "", *, channel: str = "", has_media: bool 
         audience = hits(AUDIENCE_MARKERS, body)
         if news and not audience and not hits(["hãy", "đồng loạt"], body):
             reporting = True
-    negated = bool(hits(NEGATION_PATTERNS, body))
+    imperative = hits(IMPERATIVE_MARKERS, body)
+    call_cue = bool(imperative) or ("kêu gọi" in plain and bool(
+        hits(["mọi người", "anh em", "bà con", "đồng bào", "người dân"], body)))
     signals: list[dict] = []
     score = 0.0
 
-    # 0) Lời kêu gọi thật phải hướng tới người đọc: câu chứa cả từ khoá hành động
-    #    lẫn dấu hiệu hiệu triệu. Câu chỉ tường thuật ("Iran tấn công...") bị hạ
-    #    trọng số để bản tin chiến sự không bị gắn cờ như lời kêu gọi.
-    imperative = hits(["hãy", "cùng nhau", "đồng loạt", "đi nào", "xung phong",
-                       "đừng đứng ngoài", "ai không", "ra tay", "toàn thể",
-                       "cần lắm", "mau lên"], body)
-    call_cue = bool(imperative) or ("kêu gọi" in plain and bool(
-        hits(["mọi người", "anh em", "bà con", "đồng bào", "người dân"], body)))
-    strong_call = False
+    # 0) Chấm theo từng câu: phủ định và tường thuật chỉ tác dụng trong câu chứa
+    #    hành động. Một câu vô can ("đừng quên mua sữa") không kéo cả bài xuống.
+    annotated: list[dict] = []
     for sentence in sentences(body):
-        if not any(hits(keywords, sentence) for _, _, keywords in ACTION_GROUPS.values()):
-            continue
-        head = sentence.strip().lower()[:16]
-        negated_sentence = head.startswith(("đừng", "không", "chớ", "chẳng"))
-        starts_with_action = (not negated_sentence) and any(
-            hits(keywords, sentence) and
-            sentence.strip().lower().startswith(incitement_first_word(keywords))
-            for _, _, keywords in ACTION_GROUPS.values())
-        if starts_with_action or (call_cue and hits(imperative, sentence)):
-            strong_call = True
-            break
+        matched = {label: action_hits(keywords, sentence)
+                   for label, (_, _, keywords) in ACTION_GROUPS.items()}
+        matched = {label: words for label, words in matched.items() if words}
+        spans = _action_spans(sentence, [word for words in matched.values() for word in words])
+        negated = (_negated_sentence(sentence, spans) if matched
+                   else bool(hits(NEGATION_PATTERNS, sentence)))
+        # Hành động nằm trong ngoặc kép thường là trích dẫn lại người khác.
+        quoted = bool(spans) and _inside_span(spans[0][0], _quoted_spans(sentence))
+        annotated.append({
+            "sentence": sentence,
+            "matched": matched,
+            "negated": negated,
+            "quoted": quoted,
+            "reporting": bool(hits(REPORTING_PATTERNS, sentence) or hits(NEWS_MARKERS, sentence)),
+            "strong": bool(matched) and not negated and not quoted
+                      and _sentence_strong(sentence, call_cue),
+        })
+    scoped = [item for item in annotated if item["matched"]]
+    kept = [item for item in scoped if not item["negated"]]
 
-    # 1) Nhóm hành động
+    # 1) Nhóm hành động: mỗi nhóm lấy câu cho điểm cao nhất.
     group_scores: dict[str, float] = {}
     group_matches: dict[str, list[str]] = {}
-    for label, (name_vi, weight, keywords) in ACTION_GROUPS.items():
-        found = hits(keywords, body)
-        if not found:
+    for label, (name_vi, weight, _) in ACTION_GROUPS.items():
+        best = None
+        for item in kept:
+            found = item["matched"].get(label)
+            if not found:
+                continue
+            points = weight * min(1.0, 0.85 + 0.15 * (len(found) - 1))
+            if not item["strong"]:
+                points *= 0.2
+            if best is None or points > best[0]:
+                best = (points, found)
+        if best is None:
             continue
-        points = weight * min(1.0, 0.85 + 0.15 * (len(found) - 1))
-        if not strong_call:
-            points *= 0.2
-        group_scores[label] = points
-        group_matches[label] = found
-        signals.append({"label_vi": name_vi, "points": round(points, 1), "matched": found[:6]})
+        group_scores[label] = best[0]
+        group_matches[label] = best[1]
+        signals.append({"label_vi": name_vi, "points": round(best[0], 1), "matched": best[1][:6]})
 
     # 2) Đe doạ có cấu trúc
     threat_hits = hits(THREAT_KEYWORDS, body)
@@ -285,54 +421,78 @@ def assess(text: str, ocr_text: str = "", *, channel: str = "", has_media: bool 
         ranked = sorted(group_scores.items(), key=lambda kv: -kv[1])
         score += ranked[0][1] + sum(p * 0.4 for _, p in ranked[1:3])
 
-    # 3) Ngữ cảnh hành động: kêu gọi, địa điểm, thời gian, vũ khí, mục tiêu
-    calls = hits(CALL_PATTERNS, body)
-    if calls and group_scores and strong_call:
+    # 3) Ngữ cảnh hành động: chỉ xét trong câu có hành động, không cộng nhờ câu khác.
+    #    Câu hỗ trợ ("mang gậy gộc", "hẹn 21h tại...") vẫn tính, nhưng câu tường thuật
+    #    hoặc phủ định thì không.
+    call_context = [item["sentence"] for item in annotated
+                    if not item["reporting"] and not item["negated"]]
+    kept_text = " ".join(call_context) or body
+    kept_strong = any(item["strong"] for item in kept)
+
+    calls = hits(CALL_PATTERNS, kept_text)
+    if calls and group_scores and kept_strong:
         score += 14
         signals.append({"label_vi": "Lời kêu gọi/hiệu triệu", "points": 14.0, "matched": calls[:4]})
 
-    weapons = hits(WEAPON_KEYWORDS, body)
-    if weapons and group_scores and strong_call:
+    weapons = hits(WEAPON_KEYWORDS, kept_text)
+    if weapons and group_scores and kept_strong:
         score += 16
         signals.append({"label_vi": "Dấu hiệu chuẩn bị vũ khí/công cụ", "points": 16.0,
                         "matched": weapons[:4]})
 
-    times = hits(TIME_PATTERNS, body) + re.findall(r"\b\d{1,2}\s*(?:h|giờ)\b", plain)
-    if times and group_scores and strong_call:
+    times = hits(TIME_PATTERNS, kept_text) + re.findall(r"\b\d{1,2}\s*(?:h|giờ)\b", _fold(kept_text))
+    if times and group_scores and kept_strong:
         score += 8
         signals.append({"label_vi": "Thời điểm cụ thể", "points": 8.0, "matched": times[:4]})
 
-    places = hits(PLACE_PATTERNS, body)
-    if places and group_scores and strong_call:
+    places = hits(PLACE_PATTERNS, kept_text)
+    if places and group_scores and kept_strong:
         score += 8
         signals.append({"label_vi": "Địa điểm cụ thể", "points": 8.0, "matched": places[:4]})
 
-    targets = hits(OFFICIAL_TARGETS, body)
-    if targets and group_scores and strong_call:
+    targets = hits(OFFICIAL_TARGETS, kept_text)
+    if targets and group_scores and kept_strong:
         score += 12
         signals.append({"label_vi": "Nhắm tới lực lượng/cơ quan cụ thể", "points": 12.0,
                         "matched": targets[:4]})
 
-    # 4) Hạ điểm khi là tường thuật/cảnh báo hoặc bị phủ định
-    reporting_hits = hits(REPORTING_PATTERNS, body)
-    if reporting_hits and score:
-        # Càng nhiều dấu hiệu tường thuật (cảnh báo, tin giả, điều tra...) càng hạ mạnh,
-        # tối đa -55, để bài phân tích về hành vi không bị gắn cờ như lời kêu gọi thật.
-        penalty = min(55.0, 30.0 + 10.0 * (len(reporting_hits) - 1))
+    # 4) Hạ điểm theo tỉ lệ câu tường thuật/cảnh báo trong số câu có hành động.
+    # "ngươi" bị bỏ: bỏ dấu thành "nguoi" nên khớp cả "người".
+    personal = hits(["mày", "tao", "mi", "chúng mày"], body)
+    body_reporting = hits(REPORTING_PATTERNS, body)
+    reporting_hits = hits(REPORTING_PATTERNS, kept_text)
+    reporting_items = [item for item in kept if item["reporting"]]
+    # Bản tin (có nguồn tin, không kêu gọi, không hướng tới người đọc) bị hạ toàn bài
+    # như trước; lời kêu gọi thật chỉ bị hạ nếu chính câu kêu gọi là tường thuật.
+    news_only = bool(hits(NEWS_MARKERS, body)) and not imperative and \
+        not bool(hits(AUDIENCE_MARKERS, body))
+    weak_call = not kept or not kept_strong
+    penalty = 0.0
+    matched_for_signal: list[str] = []
+    if score and not personal:
+        if body_reporting and weak_call:
+            penalty = min(55.0, 30.0 + 10.0 * (len(body_reporting) - 1))
+            matched_for_signal = body_reporting
+        elif kept and (news_only or reporting_items):
+            noise = min(55.0, 30.0 + 10.0 * (len(reporting_hits or body_reporting) - 1))
+            share = 1.0 if news_only else len(reporting_items) / len(kept)
+            penalty = noise * share
+            matched_for_signal = reporting_hits or body_reporting
+    if penalty:
         score = max(0.0, score - penalty)
         signals.append({"label_vi": "Ngữ cảnh tường thuật/cảnh báo (giảm điểm)",
-                        "points": -penalty, "matched": reporting_hits[:4]})
-    if negated and score:
-        score = max(0.0, score - 15)
-        signals.append({"label_vi": "Có phủ định hành vi (giảm điểm)", "points": -15.0,
-                        "matched": hits(NEGATION_PATTERNS, body)[:3]})
+                        "points": round(-penalty, 1), "matched": matched_for_signal[:4]})
+    dropped = [item for item in scoped if item["negated"]]
+    if dropped:
+        quoted = sorted({word for item in dropped for words in item["matched"].values() for word in words})
+        signals.append({"label_vi": "Bỏ qua câu phủ định hành vi", "points": 0.0,
+                        "matched": quoted[:4]})
 
     score = int(round(min(100.0, score)))
     level = level_of(score)
     category = max(group_scores.items(), key=lambda kv: kv[1])[0] if group_scores else None
     # Đe doạ nhắm vào một người cụ thể (mày/tao...) nhưng không có vũ khí, thời điểm,
     # địa điểm hay mục tiêu công quyền: phân loại "threat" thay vì "call_to_violence".
-    personal = hits(["mày", "tao", "mi", "ngươi", "nó", "chúng mày"], body)
     if "threat" in group_scores and category == "call_to_violence" and personal \
             and not (weapons or places or targets):
         category = "threat"
@@ -348,7 +508,21 @@ def assess(text: str, ocr_text: str = "", *, channel: str = "", has_media: bool 
     action_keywords = []
     for matched in group_matches.values():
         action_keywords.extend(matched)
-    context = "reporting" if reporting else "neutral"
+    evidence: list[str] = []
+    evidence_detail: list[dict] = []
+    if action_keywords:
+        # Bằng chứng phải chỉ đúng nguồn: caption và OCR có thể nói hai chuyện khác nhau.
+        for source_name, source in (("text", text or ""), ("ocr", ocr_text or "")):
+            if not source:
+                continue
+            for quote in evidence_for(source, action_keywords):
+                if quote not in evidence:
+                    evidence.append(quote)
+                detail = {"source": source_name, "quote": quote}
+                if detail not in evidence_detail:
+                    evidence_detail.append(detail)
+    call_is_reporting = bool(kept) and all(item["reporting"] for item in kept)
+    context = "reporting" if reporting and (not kept or call_is_reporting) else "neutral"
 
     return {
         "score": score,
@@ -357,7 +531,8 @@ def assess(text: str, ocr_text: str = "", *, channel: str = "", has_media: bool 
         "category_vi": LABELS_VI.get(category) if category else None,
         "signals": signals,
         "summary": summary,
-        "evidence": evidence_for(text or ocr_text, action_keywords) if action_keywords else [],
+        "evidence": evidence,
+        "evidence_detail": evidence_detail,
         "context": context,
         "requires_review": score >= THRESHOLD_SUSPICIOUS,
         "rubric_version": RUBRIC_VERSION,

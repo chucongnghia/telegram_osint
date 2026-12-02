@@ -242,6 +242,19 @@ def _group_key(record: dict) -> tuple:
     return (str(record.get("channel") or record.get("channel_title") or "?"),)
 
 
+#: Nhãn cho tin chưa có kết quả chấm. Không được cộng vào `flagged`, vì thiếu dữ
+#: liệu không phải bằng chứng của rủi ro — chỉ là chưa xét.
+UNANALYZED = "Chưa phân tích"
+RISK_LEVELS = ("Suspicious", "High-risk")
+KNOWN_LEVELS = ("Normal", *RISK_LEVELS)
+
+
+def _analysis_level(record: dict):
+    """Mức đã chấm, hoặc None nếu tin chưa có/hỏng kết quả."""
+    level = (record.get("analysis") or {}).get("level")
+    return level if level in KNOWN_LEVELS else None
+
+
 def group_summary(records: list[dict], noun: str = NOUN_WEB) -> list[dict]:
     """Tính điểm rủi ro cho từng group/kênh có trong `records`.
 
@@ -259,13 +272,13 @@ def group_summary(records: list[dict], noun: str = NOUN_WEB) -> list[dict]:
         channel = str(items[0].get("channel") or items[0].get("channel_title") or "?")
         scores = [int((r.get("analysis") or {}).get("scam_score", 0)) for r in items]
         total = len(items)
-        flagged_posts = [r for r in items if (r.get("analysis") or {}).get("level") != "Normal"]
+        flagged_posts = [r for r in items if _analysis_level(r) in RISK_LEVELS]
         flagged = len(flagged_posts)
         ratio = flagged / total if total else 0.0
         avg = round(sum(scores) / total, 1) if total else 0.0
         peak = max(scores) if scores else 0
 
-        levels = Counter((r.get("analysis") or {}).get("level", "Normal") for r in items)
+        levels = Counter(_analysis_level(r) or UNANALYZED for r in items)
         categories = Counter((r.get("analysis") or {}).get("scam_category_vi")
                              for r in flagged_posts
                              if (r.get("analysis") or {}).get("scam_category_vi"))
@@ -300,6 +313,7 @@ def group_summary(records: list[dict], noun: str = NOUN_WEB) -> list[dict]:
             "flagged": flagged,
             "flagged_ratio": round(ratio, 3),
             "levels": dict(levels),
+            "unanalyzed": levels.get(UNANALYZED, 0),
             "categories": dict(categories),
         }
         if items[0].get("peer_type") and items[0].get("chat_id") is not None:

@@ -55,6 +55,7 @@ from ..analyzer import (NOUN_API, NOUN_WEB, RE_HASHTAG, USERNAME_RE, analyze,
                       username_payload, write_json)
 from ..analyzer import demo_posts as demo_posts_shared
 from ..storage import add_storage_arguments, configure_storage, persist_payload
+from ..time_range import in_range, older_than, parse_range, trim_range
 
 # ---------------------------------------------------------------------------
 # 0. Import Telethon (báo lỗi rõ ràng nếu chưa cài)
@@ -400,8 +401,12 @@ def to_record(msg, entity) -> dict:
 # ---------------------------------------------------------------------------
 
 async def fetch_history(client, target: str | int, limit: int, progress=print,
-                        prefer_username: str = "") -> list[dict]:
-    """Lấy `limit` bài mới nhất của một kênh/nhóm (kể cả group kín nếu đã tham gia)."""
+                        prefer_username: str = "", since=None, until=None) -> list[dict]:
+    """Lấy `limit` bài mới nhất của một kênh/nhóm (kể cả group kín nếu đã tham gia).
+
+    Có `until` thì bắt đầu từ mốc đó (loại trừ) thay vì tin mới nhất; có `since`
+    thì dừng khi gặp tin cũ hơn mốc. `limit` vẫn là số tin tối đa thu được.
+    """
     if isinstance(target, str) and re.fullmatch(r"-?\d{1,19}", target.strip()):
         target = int(target.strip())       # ID số, không phải username
     try:
@@ -416,8 +421,16 @@ async def fetch_history(client, target: str | int, limit: int, progress=print,
     print(f"  [history] {title}  (id={getattr(entity, 'id', '?')}, "
           f"loại={type(entity).__name__})")
     records = []
-    async for msg in client.iter_messages(entity, limit=limit):
+    kwargs = {"limit": limit}
+    if until is not None:
+        kwargs["offset_date"] = until
+    async for msg in client.iter_messages(entity, **kwargs):
         if not msg or msg.action:            # bỏ thông báo hệ thống (join, pin...)
+            continue
+        posted = getattr(msg, "date", None)
+        if since is not None and older_than(posted, since):
+            break
+        if not in_range(posted, since, until):
             continue
         records.append(to_record(msg, entity))
     records.sort(key=lambda r: r["posted_at"] or "")
@@ -647,7 +660,8 @@ async def linked_group_entity(client, entity):
         return None
 
 
-async def fetch_linked_group(client, target, limit: int, parent_label: str) -> list[dict]:
+async def fetch_linked_group(client, target, limit: int, parent_label: str,
+                             since=None, until=None) -> list[dict]:
     """Lấy tin của group thảo luận thuộc kênh `target`; gắn nhãn để biết group của kênh nào."""
     try:
         entity = await client.get_entity(
@@ -658,7 +672,7 @@ async def fetch_linked_group(client, target, limit: int, parent_label: str) -> l
     if group is None:
         return []
     try:
-        records = await fetch_history(client, group, limit)
+        records = await fetch_history(client, group, limit, since=since, until=until)
     except RuntimeError as exc:
         print(f"    ! group của {parent_label}: {exc}")
         return []
@@ -1418,6 +1432,7 @@ async def run_async(args) -> int:
     records: list[dict] = []
     profiles: list[dict] = []
     sources: list[str] = []
+    since, until = getattr(args, "since_dt", None), getattr(args, "until_dt", None)
     if args.media_dir:
         os.makedirs(args.media_dir, exist_ok=True)
 
@@ -1437,9 +1452,10 @@ async def run_async(args) -> int:
     for target in args.channel or []:
         sources.append(f"kênh/nhóm {target}")
         try:
-            records += await fetch_history(client, target, args.limit)
+            records += await fetch_history(client, target, args.limit, since=since, until=until)
             if getattr(args, "include_linked_groups", False):
-                extra = await fetch_linked_group(client, target, args.limit, str(target))
+                extra = await fetch_linked_group(client, target, args.limit, str(target),
+                                                 since=since, until=until)
                 if extra:
                     sources.append(f"group của {target}")
                     records += extra
@@ -1463,6 +1479,8 @@ async def run_async(args) -> int:
             print("    ! Bot không dùng được tìm chat theo từ khoá — chỉ xét các bài đã lấy.")
         else:
             extra_usernames += await search_chats(client, kw, args.limit)
+
+    records = trim_range(records, since, until)
 
     # Message IDs are scoped to a typed Telegram peer, not just its raw ID.
     unique: dict[tuple, dict] = {}
@@ -1562,6 +1580,12 @@ def _main() -> int:
     p.add_argument("--cycles", type=int, default=0,
                    help="dừng sau khi nhận đủ N tin nhắn mới (0 = chạy mãi)")
     p.add_argument("--limit", type=int, default=30, help="số bài tối đa mỗi nguồn (mặc định 30)")
+    p.add_argument("--since", metavar="NGÀY",
+                   help="chỉ lấy tin từ mốc này: YYYY-MM-DD (đầu ngày, giờ địa phương) "
+                        "hoặc mốc ISO 8601; bỏ trống = lấy tin mới nhất")
+    p.add_argument("--until", metavar="NGÀY",
+                   help="chỉ lấy tin trước mốc này: YYYY-MM-DD (hết ngày, giờ địa phương) "
+                        "hoặc mốc ISO 8601 (loại trừ)")
     p.add_argument("--out", default=json_path("posts_api.json"),
                    help="file JSON kết quả (tên trần ⇒ nằm trong json_folder/)")
     p.add_argument("--photo-dir", default=str(PROFILE_PHOTOS_DIR), metavar="DIR",
@@ -1575,6 +1599,12 @@ def _main() -> int:
     p.add_argument("--report", metavar="JSON", help="chỉ in báo cáo từ file JSON đã lưu")
     add_storage_arguments(p, collection=True)
     args = p.parse_args()
+    if args.report and (args.since or args.until):
+        p.error("--since/--until chỉ dùng khi thu thập, không dùng với --report")
+    try:
+        args.since_dt, args.until_dt = parse_range(args.since, args.until)
+    except ValueError as exc:
+        p.error(str(exc))
     if args.non_interactive and (args.login or args.login_bot or args.setup_bot is not None):
         p.error("--non-interactive không đi cùng --login, --login-bot hay --setup-bot")
     if args.ocr:
@@ -1629,7 +1659,8 @@ def _main() -> int:
         args.demo = True      # không chọn nguồn nào -> chạy dữ liệu mẫu offline
 
     if args.demo:
-        records = demo_posts(args.limit)
+        records = trim_range(demo_posts(args.limit), getattr(args, "since_dt", None),
+                             getattr(args, "until_dt", None))
         for rec in records:
             rec["analysis"] = analyze(rec)
         kw_payload = username_payload(records, args.keyword) if args.keyword else None

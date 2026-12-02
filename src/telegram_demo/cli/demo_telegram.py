@@ -40,6 +40,7 @@ from ..analyzer import (NOUN_WEB, RE_HASHTAG, analyze, demo_posts, json_path, ma
                       print_username_payload, print_username_section, resolve_json,
                       username_payload, write_json)
 from ..storage import add_storage_arguments, configure_storage
+from ..time_range import in_range, older_than, parse_range, trim_range
 from ..paths import PROFILE_PHOTOS_DIR
 
 PREVIEW_URL = "https://t.me/s/{channel}"
@@ -347,8 +348,13 @@ def parse_messages(page: str, info: dict) -> list[dict]:
     return records
 
 
-def scrape_channel(name: str, limit: int, progress=print) -> tuple[list[dict], dict]:
-    """Lấy tối đa `limit` bài mới nhất của một kênh công khai (có phân trang)."""
+def scrape_channel(name: str, limit: int, progress=print,
+                   since=None, until=None) -> tuple[list[dict], dict]:
+    """Lấy tối đa `limit` bài của một kênh công khai (có phân trang).
+
+    Có khoảng thời gian thì bỏ bài ngoài khoảng và dừng phân trang khi trang đã
+    cũ hơn mốc bắt đầu; `limit` vẫn là số bài tối đa thu được.
+    """
     info: dict = {}
     records: list[dict] = []
     seen: set[str] = set()
@@ -382,11 +388,14 @@ def scrape_channel(name: str, limit: int, progress=print) -> tuple[list[dict], d
         new = [r for r in found if r["message_id"] not in seen]
         for r in new:
             seen.add(r["message_id"])
-        records += new
-        progress(f"    trang {page_no}: {len(found)} bài ({len(new)} bài mới), "
-                 f"tổng {len(records)}")
+        kept = [r for r in new if in_range(r.get("posted_at"), since, until)]
+        records += kept
+        progress(f"    trang {page_no}: {len(found)} bài ({len(new)} bài mới, "
+                 f"{len(kept)} trong khoảng), tổng {len(records)}")
 
         if not new:
+            break
+        if any(older_than(r.get("posted_at"), since) for r in new):
             break
         before_m = re.findall(r'data-before="(\d+)"', page)
         if not before_m:
@@ -395,7 +404,7 @@ def scrape_channel(name: str, limit: int, progress=print) -> tuple[list[dict], d
         if PAGE_DELAY:
             time.sleep(PAGE_DELAY)
 
-    return records[:limit], info
+    return trim_range(records[:limit], since, until), info
 
 
 # ---------------------------------------------------------------------------
@@ -431,6 +440,12 @@ def _main() -> int:
                         "lặp lại được; có thể dùng cùng --report để tra trong JSON đã lưu)")
     p.add_argument("--limit", type=int, default=20,
                    help="số bài tối đa cho MỖI kênh (mặc định 20)")
+    p.add_argument("--since", metavar="NGÀY",
+                   help="chỉ lấy bài từ mốc này: YYYY-MM-DD (đầu ngày, giờ địa phương) "
+                        "hoặc mốc ISO 8601; bỏ trống = lấy bài mới nhất")
+    p.add_argument("--until", metavar="NGÀY",
+                   help="chỉ lấy bài trước mốc này: YYYY-MM-DD (hết ngày, giờ địa phương) "
+                        "hoặc mốc ISO 8601 (loại trừ)")
     p.add_argument("--out", default=json_path("posts_web.json"),
                    help="file JSON kết quả (tên trần ⇒ nằm trong json_folder/)")
     p.add_argument("--photo-dir", default=str(PROFILE_PHOTOS_DIR), metavar="DIR",
@@ -442,6 +457,12 @@ def _main() -> int:
     p.add_argument("--report", metavar="JSON", help="chỉ in báo cáo từ file JSON đã lưu")
     add_storage_arguments(p, collection=True)
     args = p.parse_args()
+    if args.report and (args.since or args.until):
+        p.error("--since/--until chỉ dùng khi thu thập, không dùng với --report")
+    try:
+        args.since_dt, args.until_dt = parse_range(args.since, args.until)
+    except ValueError as exc:
+        p.error(str(exc))
     configure_storage(args, tool="demo_telegram")
     # Mọi file .json đi vào json_folder/ (trừ khi người dùng ghi đường dẫn có '/')
     args.out = json_path(args.out)
@@ -481,7 +502,8 @@ def _main() -> int:
     if args.demo or (not targets and not args.user):
         if args.keyword and not args.demo:
             print("[i] Chỉ có --keyword nên dùng dữ liệu mẫu offline để minh hoạ chức năng.")
-        records = demo_posts(args.limit, dialect="web")
+        records = trim_range(demo_posts(args.limit, dialect="web"),
+                             getattr(args, "since_dt", None), getattr(args, "until_dt", None))
         for rec in records:
             rec["analysis"] = analyze(rec)
         kw_payload = username_payload(records, args.keyword) if args.keyword else None
@@ -527,7 +549,9 @@ def _main() -> int:
         if f"kênh @{name}" not in sources:
             sources.append(f"kênh @{name}")
         try:
-            found, _info = scrape_channel(name, args.limit)
+            found, _info = scrape_channel(name, args.limit,
+                                          since=getattr(args, "since_dt", None),
+                                          until=getattr(args, "until_dt", None))
         except RuntimeError as exc:
             print(f"[!] {exc}", file=sys.stderr)
             errors += 1
@@ -538,6 +562,7 @@ def _main() -> int:
                 seen.add(key)
                 records.append(rec)
 
+    records = trim_range(records, getattr(args, "since_dt", None), getattr(args, "until_dt", None))
     for rec in records:
         rec["analysis"] = analyze(rec)
     records.sort(key=lambda r: -((r.get("analysis") or {}).get("scam_score", 0)))

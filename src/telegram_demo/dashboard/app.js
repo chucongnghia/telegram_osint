@@ -35,7 +35,6 @@ const VIEWS = Object.freeze({
   messages: ['Tin nhắn', 'Tìm nội dung kêu gọi/kích động hành vi phạm pháp và xem tín hiệu cần người duyệt.'],
   sources: ['Nguồn dữ liệu', 'Các kênh và nhóm đã có trong cơ sở dữ liệu.'],
   collection: ['Thu thập dữ liệu', 'Chọn nguồn công khai và giới hạn trước khi bắt đầu.'],
-  classify: ['Phân loại với Jev', 'Phát hiện nội dung kêu gọi/kích động hành vi phạm pháp trong dữ liệu đã lưu; ngân sách yêu cầu rõ ràng.'],
   image: ['Ảnh và OCR', 'Đọc chữ trong ảnh cục bộ, đối chiếu bằng chứng và giữ riêng đánh giá Jev.'],
   video: ['Phân tích video', 'Đối chiếu lời nói, khung hình và các khoảng trống bằng chứng.'],
   profiles: ['Hồ sơ công khai', 'Tra cứu hồ sơ đã lưu hoặc gửi một lần tra cứu mới.'],
@@ -44,7 +43,9 @@ const VIEWS = Object.freeze({
 });
 const JOB_NAMES = {
   collect: 'Thu thập tin nhắn', watch: 'Theo dõi nguồn', classify: 'Phân loại tin nhắn',
+  collect_analyze: 'Thu thập & phân tích',
   lookup: 'Tra cứu hồ sơ', search: 'Tìm hồ sơ', download: 'Tải video',
+  message_extract: 'Trích xuất phần ảnh / video',
   image_analyze: 'Đọc ảnh và OCR', image_classify: 'Phân loại ảnh',
   video_analyze: 'Phân tích video', video_classify: 'Phân loại video', db_backup: 'Sao lưu dữ liệu',
 };
@@ -58,11 +59,33 @@ const state = {
   bootstrap: null, db: '', view: 'overview', params: new URLSearchParams(),
   controller: null, revision: 0, jobs: [], pollTimer: null, polling: false,
   expandedJobs: new Map(), selectedVideo: '', videos: null, selectedImage: '', images: null, drawerTrigger: null, drawerRevision: 0,
-  collectSources: [], searchResults: [], searchJobId: '', linkedJobId: '', resultsLoaded: false,
+  messageAnalysis: null, analysisTrigger: null,
+  watches: null, watchesDb: '', watchTimer: null, watchPolling: false, watchError: '',
+  watchCreate: null, watchTrigger: null, watchActions: new Set(),
+  collectSources: [], collectRange: { since: '', until: '', sinceTime: '', untilTime: '' }, searchResults: [], searchJobId: '', linkedJobId: '', resultsLoaded: false,
+  collectionDrafts: new Map(), mediaDrafts: new Map(), librarySources: new Map(),
+  overview: null, overviewDb: '', overviewSource: '', overviewChart: 'bar',
 };
+const COLLECTION_TABS = Object.freeze([
+  ['search', 'Tìm nguồn theo từ khóa'],
+  ['selected', 'Nguồn đã chọn'],
+  ['watch', 'Thu thập và theo dõi dài hạn'],
+]);
+const WORKSPACE_TABS = Object.freeze({
+  collection: COLLECTION_TABS,
+  image: [['library', 'Thư viện ảnh'], ['analyze', 'Phân tích ảnh'], ['results', 'Kết quả đã lưu']],
+  video: [['library', 'Thư viện và tải video'], ['analyze', 'Phân tích video'], ['results', 'Kết quả đã lưu']],
+});
 const SOURCE_KINDS = Object.freeze({ user: 'Người dùng', chat: 'Nhóm', channel: 'Kênh', unknown: 'Không rõ' });
 const DEFAULT_COLLECT_LIMIT = 20;
 const MAX_COLLECT_LIMIT = 1000;
+// The analyze tabs persist their last submitted configuration here; the batch
+// dialog can reuse it or override it for one run without touching the pages.
+const MEDIA_DEFAULTS_KEY = 'telegram-dashboard-media-defaults-v1';
+const BASE_MEDIA_DEFAULTS = Object.freeze({
+  image: Object.freeze({ ocr_language: 'vie+eng', vision: false }),
+  video: Object.freeze({ language: 'vi', model: 'tiny', interval: 5, ocr: true, ocr_language: 'vie+eng', vision: true }),
+});
 let toastTimer;
 
 export function icon(name, size = 20) {
@@ -79,6 +102,7 @@ export function icon(name, size = 20) {
     play: '<path d="m9 5 11 7-11 7V5Z"/>',
     key: '<circle cx="8" cy="8" r="5"/><path d="m12 12 9 9m-5-5 3-3m-6 0 3-3"/>',
     trash: '<path d="M4 7h16M9 7V5h6v2m-8 0 1 13h8l1-13M10 11v6M14 11v6"/>',
+    'plus-circle': '<circle cx="12" cy="12" r="9"/><path d="M8 12h8m-4-4v8"/>',
     close: '<path d="m6 6 12 12M6 18 18 6"/>',
     external: '<path d="M14 3h7v7m0-7L10 14m0-11H3v18h18v-7"/>',
     refresh: '<path d="M20 7v5h-5M4 17v-5h5"/><path d="M6 7a7 7 0 0 1 12-2l2 3M4 16l2 3a7 7 0 0 0 12-2"/>',
@@ -169,9 +193,14 @@ async function api(path, { method = 'GET', body, signal, db = true } = {}) {
 function route() {
   const raw = location.hash.replace(/^#\/?/, '');
   const [name, query = ''] = raw.split('?');
+  if (name === 'classify') {
+    window.history.replaceState(null, '', '#messages?label=unclassified');
+    return { view: 'messages', params: new URLSearchParams({ label: 'unclassified' }) };
+  }
   return { view: Object.hasOwn(VIEWS, name) ? name : 'overview', params: new URLSearchParams(query) };
 }
 export async function navigate(view = 'overview', params = {}) {
+  if (view === 'classify') { view = 'messages'; params = { label: 'unclassified' }; }
   if (!Object.hasOwn(VIEWS, view)) view = 'overview';
   const query = new URLSearchParams(params).toString();
   const hash = `#${view}${query ? `?${query}` : ''}`;
@@ -221,6 +250,10 @@ function showPageError(error) {
   connection(error.status === 401 || error.status === 403 ? 'Phiên không hợp lệ' : 'Không tải được dữ liệu', true);
 }
 async function loadView({ quiet = false } = {}) {
+  rememberCollectionDrafts();
+  rememberMediaDrafts();
+  stopWatchPoll();
+  closeWatchCreate();
   state.controller?.abort();
   state.controller = new AbortController();
   const signal = state.controller.signal;
@@ -234,12 +267,19 @@ async function loadView({ quiet = false } = {}) {
   if (!quiet) root.innerHTML = '<div class="section-stack" role="status" aria-label="Đang tải dữ liệu"><div class="skeleton" style="height:140px"></div><div class="skeleton" style="height:320px"></div></div>';
   try {
     if (!state.bootstrap) await bootstrap();
-    const renderers = { overview: renderOverview, messages: renderMessages, sources: renderSources, collection: renderCollection, classify: renderClassify, profiles: renderProfiles, video: renderVideo, image: renderImage, jobs: renderJobs, settings: renderSettings };
+    const renderers = { overview: renderOverview, messages: renderMessages, sources: renderSources, collection: renderCollection, profiles: renderProfiles, video: renderVideo, image: renderImage, jobs: renderJobs, settings: renderSettings };
     const html = await renderers[state.view](signal);
     if (revision !== state.revision) return;
+    // A quiet refresh keeps forms live while awaiting the API; keep edits made meanwhile.
+    rememberMediaDrafts();
     root.innerHTML = html;
     root.dataset.view = state.view;
-    if (state.view === 'messages') hydrateMessageMedia();
+    root.dataset.db = state.db;
+    root.dataset.analysis = state.params.get('analysis') || '';
+    if (state.view === 'collection') restoreCollectionDrafts();
+    if (['image', 'video'].includes(state.view)) restoreMediaDrafts();
+    if (WORKSPACE_TABS[state.view]) activateWorkspaceTab(state.view, workspaceTab(state.view), { updateUrl: false });
+    // Message parts show saved extraction only; opening this list never downloads media.
     if (state.highlightIds?.size) root.querySelector('.row-highlight, .card-highlight')?.scrollIntoView({ block: 'center', behavior: 'smooth' });
     syncFormOptions();
     syncVisionForm();
@@ -247,64 +287,147 @@ async function loadView({ quiet = false } = {}) {
   } catch (error) { if (revision === state.revision) showPageError(error); }
   finally { if (revision === state.revision) root.removeAttribute('aria-busy'); }
 }
-function mediaPlaceholder(message) {
-  const kind = message.has_video ? 'video' : message.has_photo ? 'photo' : '';
-  if (!kind) return '';
-  return `<div class="msg-media" data-media-id="${esc(message.id)}" data-media-kind="${kind}" data-media-url="${esc(message.url || '')}">Đang tải ${kind === 'video' ? 'video' : 'ảnh'}…</div>`;
+const MESSAGE_TYPES = Object.freeze({ text: 'Text', image: 'Ảnh', video: 'Video' });
+function messageParts(message) {
+  const saved = list(message.parts).filter((part) => part && Object.hasOwn(MESSAGE_TYPES, part.kind));
+  if (saved.length) return saved;
+  // Older servers/fixtures may lack parts. Never pretend a caption is OCR or vision output.
+  const parts = [];
+  if (String(message.text || '').trim() || (!message.has_photo && !message.has_video)) {
+    parts.push({ ...message, id: `${message.id}:text`, kind: 'text', content: message.text || '', status: message.text ? 'ready' : 'empty' });
+  }
+  for (const [kind, present] of [['image', message.has_photo], ['video', message.has_video]]) {
+    if (present) parts.push({ id: `${message.id}:${kind}`, kind, content: '', status: 'pending', analysis_id: null });
+  }
+  return parts;
 }
-async function hydrateMessageMedia() {
-  const nodes = $$('.msg-media[data-media-id]').slice(0, 12);
-  const load = async (node) => {
-    if (node.dataset.loaded) return;
-    node.dataset.loaded = '1';
-    try {
-      const media = await api(`message-media?id=${encodeURIComponent(node.dataset.mediaId)}`);
-      if (media.kind === 'video') {
-        const video = document.createElement('video');
-        video.src = media.url; video.controls = true; video.muted = true; video.playsInline = true; video.preload = 'metadata';
-        node.replaceChildren(video);
-      } else {
-        const link = document.createElement('a');
-        link.href = media.url; link.target = '_blank'; link.rel = 'noopener';
-        const image = document.createElement('img');
-        image.src = media.url; image.loading = 'lazy'; image.alt = 'Ảnh trong tin nhắn';
-        link.append(image); node.replaceChildren(link);
-      }
-      node.classList.add('is-media');
-    } catch (error) {
-      const link = document.createElement('a');
-      link.href = node.dataset.mediaUrl || '#'; link.target = '_blank'; link.rel = 'noopener';
-      link.textContent = 'Không tải được ảnh/video · mở bài viết';
-      node.replaceChildren(link); node.classList.add('is-error');
+function messagePartNotice(part) {
+  if (part.kind === 'text') return part.content ? '' : 'Tin không có nội dung chữ.';
+  const noun = part.kind === 'image' ? 'OCR ảnh' : 'trích xuất ngữ nghĩa video';
+  if (part.status === 'error') return `Không hoàn tất ${noun}${part.error_code ? ` (${part.error_code})` : ''}. Có thể chạy lại.`;
+  if (part.status === 'pending') return part.kind === 'image' ? 'Chưa đọc chữ trong ảnh.' : 'Chưa có nội dung từ mô hình thị giác.';
+  if (part.status === 'empty') return part.kind === 'image' ? 'OCR hoàn tất, không nhận được chữ. Không đồng nghĩa ảnh an toàn.' : 'Mô hình chưa trả về mô tả cảnh. Không thay bằng caption hoặc OCR.';
+  if (part.status === 'partial') return `Trích xuất thiếu một phần${part.error_code ? ` (${part.error_code})` : ''}.${part.analysis_status === 'error' ? ' Bản phân tích mới nhất bị lỗi; nội dung còn lại không phải kết quả hoàn chỉnh.' : ' Xem giới hạn trong bản phân tích.'}`;
+  return '';
+}
+function messagePartActive(message, part) {
+  return state.jobs.some((job) => activeJob(job) && job.kind === 'message_extract'
+    && job.params?.db === state.db && Number(job.params?.message_id) === Number(message.id) && job.params?.part_type === part.kind);
+}
+function messagePartActions(message, part) {
+  const id = esc(message.id), kind = esc(part.kind), aid = Number(part.analysis_id);
+  let processing = '';
+  if (part.kind === 'text') {
+    if (String(part.content || '').trim() && needsClassification(part)) processing = `<button type="button" class="icon-button" data-action="classify-message" data-id="${id}" title="Phân loại phần text" aria-label="Phân loại phần text của tin ${id}">${icon('scan', 18)}</button>`;
+  } else {
+    const busy = messagePartActive(message, part);
+    const title = busy ? 'Đang xử lý' : part.kind === 'image' ? 'Đọc OCR ảnh' : 'Trích xuất video';
+    processing = `<button type="button" class="btn btn--secondary part-extract" data-action="extract-message-part" data-id="${id}" data-part-type="${kind}"${busy ? ' disabled' : ''}>${esc(title)}</button>`;
+    if (Number.isSafeInteger(aid) && aid > 0 && ['ready', 'partial'].includes(part.analysis_status) && ['ready', 'partial'].includes(part.status) && String(part.content || '').trim() && needsClassification(part)) {
+      processing += `<button type="button" class="icon-button" data-action="classify-message-part" data-id="${id}" data-part-type="${kind}" data-analysis-id="${aid}" data-analysis-status="${esc(part.analysis_status)}" title="Phân loại riêng phần ${MESSAGE_TYPES[part.kind]}" aria-label="Phân loại phần ${MESSAGE_TYPES[part.kind]} của tin ${id}">${icon('scan', 18)}</button>`;
     }
-  };
-  await Promise.all(nodes.map(load));
+  }
+  return `<div class="row-actions">${processing}<button type="button" class="icon-button icon-button--danger" data-action="delete-message" data-id="${id}" title="Xóa toàn bộ tin và các phần" aria-label="Xóa toàn bộ tin ${id}">${icon('trash', 18)}</button><button type="button" class="icon-button" data-action="message" data-id="${id}" data-part-type="${kind}" aria-label="Xem phần ${MESSAGE_TYPES[part.kind]} của tin ${id}">${icon('arrow', 18)}</button></div>`;
 }
 function messageRows(items) {
-  return list(items).map((message) => `<tr${state.highlightAll || state.highlightIds?.has(Number(message.id)) ? ' class="row-highlight"' : ''}>
-    <td data-label="Nguồn"><div class="source-name">${esc(message.channel || message.username || 'Không rõ nguồn')}</div><div class="source-meta">${esc(message.username ? `@${String(message.username).replace(/^@/, '')}` : '')} ${demoBadge(message.namespace)}</div></td>
-    <td data-label="Nội dung" class="text-cell">${mediaPlaceholder(message)}<button type="button" class="row-button" data-action="message" data-id="${esc(message.id)}">${esc(String(message.text || (message.has_photo || message.has_video ? '' : '(Tin không có nội dung chữ)')).slice(0, 150))}${String(message.text || '').length > 150 ? '…' : ''}</button></td>
-    <td data-label="Jev">${labelBadge(message.label, message.classification_stale ? 'stale' : message.classification_status)}${message.classification_model ? `<div class="source-meta">${esc(message.classification_model)}</div>` : ''}</td>
-    <td data-label="Heuristic"><span class="risk-score">${number(message.score)}</span><div class="source-meta">${esc(levelLabel(message.level))}</div></td>
-    <td data-label="Thời gian" class="source-meta">${esc(date(message.posted_at || message.collected_at))}</td>
-    <td data-label="Chi tiết"><div class="row-actions">${needsClassification(message) ? `<button type="button" class="icon-button" data-action="classify-message" data-id="${esc(message.id)}" title="Phân loại tin này" aria-label="Phân loại tin ${esc(message.id)}">${icon('scan', 18)}</button>` : ''}<button type="button" class="icon-button icon-button--danger" data-action="delete-message" data-id="${esc(message.id)}" title="Xóa tin nhắn" aria-label="Xóa tin ${esc(message.id)}">${icon('trash', 18)}</button><button type="button" class="icon-button" data-action="message" data-id="${esc(message.id)}" aria-label="Xem chi tiết tin ${esc(message.id)}">${icon('arrow', 18)}</button></div></td>
-  </tr>`).join('');
+  return list(items).flatMap((message) => {
+    const parts = messageParts(message);
+    return parts.map((part) => {
+      const content = String(part.content || ''), notice = messagePartNotice(part);
+      const heuristic = part.kind === 'text' && parts.length === 1 ? `<span class="risk-score">${number(message.score)}</span><div class="source-meta">${esc(levelLabel(message.level))}</div>` : '<span class="muted" title="Điểm heuristic cũ thuộc toàn tin, không gán cho từng phần">—</span>';
+      return `<tr data-message-id="${esc(message.id)}" data-part-type="${esc(part.kind)}"${state.highlightAll || state.highlightIds?.has(Number(message.id)) ? ' class="row-highlight"' : ''}>
+        <td data-label="Nguồn"><div class="source-name">${esc(message.channel || message.username || 'Không rõ nguồn')}</div><div class="source-meta">${esc(message.username ? `@${String(message.username).replace(/^@/, '')}` : '')} ${demoBadge(message.namespace)}</div><span class="message-origin">Tin #${esc(message.id)}${parts.length > 1 ? ` · ${parts.length} phần` : ''}</span></td>
+        <td data-label="Loại"><span class="message-type message-type--${part.kind}">${MESSAGE_TYPES[part.kind]}</span></td>
+        <td data-label="Nội dung" class="text-cell">${content ? `<button type="button" class="row-button" data-action="message" data-id="${esc(message.id)}" data-part-type="${part.kind}">${esc(content.slice(0, 400))}${content.length > 400 || part.content_truncated ? '…' : ''}</button>` : ''}${notice ? `<div class="part-notice${part.status === 'error' ? ' part-notice--error' : ''}" role="status">${esc(notice)}</div>` : ''}${part.provider ? `<span class="part-provider">${esc(part.provider)}</span>` : ''}</td>
+        <td data-label="Jev">${labelBadge(part.label, part.classification_stale ? 'stale' : part.classification_status)}${part.classification_model ? `<div class="source-meta">${esc(part.classification_model)}</div>` : ''}</td>
+        <td data-label="Heuristic">${heuristic}</td>
+        <td data-label="Thời gian" class="source-meta">${esc(date(message.posted_at || message.collected_at))}</td>
+        <td data-label="Chi tiết">${messagePartActions(message, part)}</td>
+      </tr>`;
+    });
+  }).join('');
 }
 function messageTable(items) {
   if (!list(items).length) return empty('Chưa có tin nhắn phù hợp', 'Thử bộ lọc khác hoặc thu thập một nguồn công khai.', button('Thu thập dữ liệu', 'collect'));
-  return `<div class="table-wrap"><table class="data-table message-table"><thead><tr><th scope="col">Nguồn</th><th scope="col">Nội dung tin nhắn</th><th scope="col">Kết quả Jev</th><th scope="col">Heuristic</th><th scope="col">Thời gian</th><th scope="col"><span class="muted">Thao tác</span></th></tr></thead><tbody>${messageRows(items)}</tbody></table></div><p class="hint">Nhãn Jev là tín hiệu cần người duyệt, không phải kết luận pháp lý.</p>`;
+  return `<div class="table-wrap"><table class="data-table message-table"><thead><tr><th scope="col">Nguồn</th><th scope="col">Loại</th><th scope="col">Nội dung tin nhắn</th><th scope="col">Kết quả Jev</th><th scope="col">Heuristic</th><th scope="col">Thời gian</th><th scope="col"><span class="muted">Thao tác</span></th></tr></thead><tbody>${messageRows(items)}</tbody></table></div><p class="message-parts-note">Mỗi dòng là một phần của tin gốc. Ảnh hiển thị OCR; video hiển thị mô tả của mô hình. Chưa trích xuất không đồng nghĩa an toàn.</p>`;
 }
-function dailyChart(daily) {
-  const values = list(daily).map((item) => ({ day: String(item.day ?? ''), count: Math.max(0, Number(item.count) || 0) }));
-  if (!values.length) return empty('Chưa có chuỗi thời gian', 'Biểu đồ xuất hiện khi cơ sở dữ liệu có tin nhắn kèm ngày.');
-  const width = 760, height = 220, x0 = 48, y0 = 18, chartWidth = width - 68, chartHeight = height - 55;
+// The chart uses current Jev labels only. Missing, stale and failed results are not labels.
+const LABEL_COLORS = Object.freeze(['#c44e52', '#d97a36', '#b58a17', '#a94f70', '#487fa8', '#31827c', '#7a8793']);
+const chartCount = (value) => Number.isFinite(Number(value)) ? Math.max(0, Math.floor(Number(value))) : 0;
+function overviewLabelValues(labels) {
+  const counts = new Map(list(labels).map((item) => [item.label, chartCount(item.count)]));
+  const values = Object.entries(LABELS).map(([key, label], index) => ({ key, label, count: counts.get(key) || 0, color: LABEL_COLORS[index] }));
+  // Preserve saved labels from earlier rubrics instead of silently dropping their messages.
+  const savedLabels = { other: 'Nội dung khác', reporting_warning: 'Tường thuật / cảnh báo', scam_indicators: 'Nhãn cũ: lừa đảo' };
+  const savedColors = { other: '#8c654e', reporting_warning: '#5271a8', scam_indicators: '#9c566a' };
+  for (const [key, count] of counts) {
+    if (count && !Object.hasOwn(LABELS, key)) values.push({ key, label: Object.hasOwn(savedLabels, key) ? savedLabels[key] : `Nhãn đã lưu: ${key}`, count, color: Object.hasOwn(savedColors, key) ? savedColors[key] : '#536271' });
+  }
+  return values;
+}
+function chartLabelLines(label, limit = 17) {
+  return label.split(' ').reduce((lines, word) => {
+    if (lines.length && `${lines.at(-1)} ${word}`.length <= limit) lines[lines.length - 1] += ` ${word}`;
+    else lines.push(word);
+    return lines;
+  }, []);
+}
+function labelBarChart(values, scope) {
+  const width = 840, height = 440, left = 62, top = 36, plotWidth = 756, plotHeight = 246;
   const maximum = Math.max(1, ...values.map((item) => item.count));
-  const points = values.map((item, index) => [x0 + (values.length === 1 ? chartWidth / 2 : index / (values.length - 1) * chartWidth), y0 + chartHeight - item.count / maximum * chartHeight]);
-  const line = points.map(([x, y], index) => `${index ? 'L' : 'M'}${x.toFixed(2)},${y.toFixed(2)}`).join(' ');
-  const base = y0 + chartHeight;
-  const ticks = [0, .25, .5, .75, 1].map((ratio) => `<line x1="${x0}" x2="${width - 20}" y1="${base - ratio * chartHeight}" y2="${base - ratio * chartHeight}" stroke="currentColor" opacity=".09"/><text x="${x0 - 10}" y="${base - ratio * chartHeight + 4}" text-anchor="end" fill="currentColor" opacity=".6" font-size="11">${number(Math.round(maximum * ratio))}</text>`).join('');
-  const labels = [...new Set([0, Math.floor((values.length - 1) / 2), values.length - 1])].map((index) => `<text x="${points[index][0]}" y="${height - 8}" text-anchor="middle" fill="currentColor" opacity=".6" font-size="11">${esc(values[index].day)}</text>`).join('');
-  return `<svg class="chart-svg" viewBox="0 0 ${width} ${height}" role="img" aria-labelledby="daily-title daily-desc"><title id="daily-title">Số tin nhắn theo ngày</title><desc id="daily-desc">${esc(values.map((item) => `${item.day}: ${item.count} tin`).join('; '))}</desc>${ticks}<path d="${line} L${points.at(-1)[0]},${base} L${points[0][0]},${base} Z" fill="currentColor" opacity=".08"/><path d="${line}" fill="none" stroke="currentColor" stroke-width="2.5"/>${points.map(([x, y], index) => `<circle cx="${x}" cy="${y}" r="3.5" fill="currentColor"><title>${esc(values[index].day)}: ${number(values[index].count)} tin</title></circle>`).join('')}${labels}</svg>`;
+  const unit = 10 ** Math.floor(Math.log10(maximum / 4));
+  const step = Math.max(1, [1, 2, 5, 10].map((x) => x * unit).find((x) => x >= maximum / 4) || 1);
+  const ceiling = Math.ceil(maximum / step) * step, base = top + plotHeight;
+  const ticks = Array.from({ length: Math.round(ceiling / step) + 1 }, (_, index) => {
+    const count = index * step, y = base - count / ceiling * plotHeight;
+    return `<line x1="${left}" x2="${left + plotWidth}" y1="${y}" y2="${y}" class="overview-gridline"/><text x="${left - 10}" y="${y + 4}" text-anchor="end">${number(count)}</text>`;
+  }).join('');
+  const band = plotWidth / values.length;
+  const bars = values.map((item, index) => {
+    const x = left + band * (index + .5), barHeight = item.count / ceiling * plotHeight;
+    const lines = chartLabelLines(item.label, Math.min(17, Math.floor(band / 6.5)));
+    return `<g data-label="${esc(item.key)}" data-count="${item.count}"><title>${esc(item.label)}: ${number(item.count)} tin nhắn</title><rect x="${x - 23}" y="${base - barHeight}" width="46" height="${barHeight}" rx="3" fill="${item.color}"/><text class="overview-bar-value" x="${x}" y="${base - barHeight - 9}" text-anchor="middle">${number(item.count)}</text><text x="${x}" y="${base + 22}" text-anchor="middle">${lines.map((line, row) => `<tspan x="${x}" dy="${row ? 16 : 0}">${esc(line)}</tspan>`).join('')}</text></g>`;
+  }).join('');
+  return `<div class="overview-bar-scroll" tabindex="0" role="region" aria-label="Biểu đồ cột, cuộn ngang để xem đủ nhãn"><svg class="overview-bar" viewBox="0 0 ${width} ${height}" role="img" aria-labelledby="label-chart-title label-chart-desc"><title id="label-chart-title">Số tin nhắn theo nhãn Jev · ${esc(scope)}</title><desc id="label-chart-desc">${esc(values.map((item) => `${item.label}: ${item.count}`).join('; '))}</desc><text x="0" y="15" class="overview-axis-title">Số tin nhắn</text>${ticks}<line x1="${left}" x2="${left}" y1="${top}" y2="${base}" class="overview-axis"/><line x1="${left}" x2="${left + plotWidth}" y1="${base}" y2="${base}" class="overview-axis"/>${bars}<text x="${left + plotWidth / 2}" y="${height - 4}" text-anchor="middle" class="overview-axis-title">Nhãn phân loại</text></svg></div>`;
+}
+function labelPieChart(values, scope) {
+  const total = values.reduce((sum, item) => sum + item.count, 0);
+  if (!total) return '<div class="overview-chart-empty" role="status">Chưa có kết quả Jev hiện hành để vẽ biểu đồ tròn.</div>';
+  let angle = -Math.PI / 2;
+  const slices = values.filter((item) => item.count).map((item) => {
+    const next = angle + item.count / total * 2 * Math.PI;
+    const start = [160 + 132 * Math.cos(angle), 160 + 132 * Math.sin(angle)];
+    const end = [160 + 132 * Math.cos(next), 160 + 132 * Math.sin(next)];
+    const shape = item.count === total ? '<circle cx="160" cy="160" r="132"/>' : `<path d="M160,160 L${start.join(',')} A132,132 0 ${next - angle > Math.PI ? 1 : 0},1 ${end.join(',')} Z"/>`;
+    angle = next;
+    return `<g fill="${item.color}" stroke="white" stroke-width="2" data-label="${esc(item.key)}" data-count="${item.count}"><title>${esc(item.label)}: ${number(item.count)} tin nhắn (${(item.count / total * 100).toLocaleString('vi-VN', { maximumFractionDigits: 1 })}%)</title>${shape}</g>`;
+  }).join('');
+  return `<svg class="overview-pie" viewBox="0 0 320 320" role="img" aria-labelledby="label-chart-title label-chart-desc"><title id="label-chart-title">Tỷ lệ tin nhắn theo nhãn Jev · ${esc(scope)}</title><desc id="label-chart-desc">${esc(values.map((item) => `${item.label}: ${item.count}`).join('; '))}</desc>${slices}</svg>`;
+}
+function overviewScope(data) {
+  return list(data.sources).find((source) => String(source.id) === state.overviewSource) || null;
+}
+function overviewChartMarkup(data) {
+  const source = overviewScope(data);
+  const title = source ? source.title || source.username || `Nguồn #${source.id}` : 'Tất cả nguồn';
+  const values = overviewLabelValues(source ? source.labels : data.labels);
+  const classified = values.reduce((sum, item) => sum + item.count, 0);
+  const total = chartCount(source ? source.message_count : data.counts?.messages);
+  const legend = values.map((item) => `<li><span class="overview-label-swatch" style="background:${item.color}"></span><span>${esc(item.label)}</span><strong>${number(item.count)}</strong>${state.overviewChart === 'pie' ? `<span class="overview-percent">${(classified ? item.count / classified * 100 : 0).toLocaleString('vi-VN', { maximumFractionDigits: 1 })}%</span>` : ''}</li>`).join('');
+  return `<div class="overview-scope" role="status" aria-live="polite"><h3>${esc(title)}</h3><span>${number(classified)} / ${number(total)} tin đã phân loại</span><span>${number(Math.max(0, total - classified))} tin chưa có nhãn hiện hành</span></div><div class="overview-chart-visual${state.overviewChart === 'pie' ? ' is-pie' : ''}">${state.overviewChart === 'pie' ? labelPieChart(values, title) : labelBarChart(values, title)}</div>${!classified && state.overviewChart !== 'pie' ? '<div class="overview-zero-note">Chưa có kết quả Jev hiện hành; các nhãn đều có 0 tin.</div>' : ''}<ul class="overview-label-legend" aria-label="Số tin nhắn theo nhãn">${legend}</ul>`;
+}
+function overviewSourceTable(data) {
+  const sources = list(data.sources).filter((source) => chartCount(source.message_count) > 0).slice(0, 8);
+  if (!sources.length) return empty('Chưa có nguồn chứa tin nhắn', 'Thu thập dữ liệu để xem thống kê theo nguồn.');
+  return `<div class="overview-source-scroll"><table class="data-table overview-source-table"><thead><tr><th scope="col">Nguồn</th><th scope="col">Số tin</th><th scope="col">Có nhãn Jev</th></tr></thead><tbody>${sources.map((source) => `<tr data-action="overview-source" data-source-id="${esc(source.id)}" data-overview-source="${esc(source.id)}"${String(source.id) === state.overviewSource ? ' class="is-selected"' : ''}><th scope="row"><button type="button" class="overview-source-button" data-action="overview-source" data-source-id="${esc(source.id)}" aria-pressed="${String(source.id) === state.overviewSource}">${esc(source.title || source.username || `Nguồn #${source.id}`)}</button><span class="overview-source-handle">${esc(source.username ? `@${String(source.username).replace(/^@/, '')}` : SOURCE_KINDS[source.kind] || 'Nguồn đã lưu')}${source.namespace === 'demo' ? ' · Dữ liệu thử' : ''}</span></th><td>${number(source.message_count)}</td><td>${number(source.classified_count)}</td></tr>`).join('')}</tbody></table></div>`;
+}
+function updateOverviewChart() {
+  if (state.view !== 'overview' || state.overviewDb !== state.db || !state.overview) return;
+  const slot = $('#overview-chart-content');
+  if (slot) slot.innerHTML = overviewChartMarkup(state.overview);
+  $$('#overview-workspace [data-overview-source]').forEach((row) => row.classList.toggle('is-selected', row.dataset.overviewSource === state.overviewSource));
+  $$('#overview-workspace button[data-action="overview-source"]').forEach((control) => control.setAttribute('aria-pressed', (control.dataset.sourceId || '') === state.overviewSource ? 'true' : 'false'));
+  $$('#overview-workspace button[data-action="overview-chart"]').forEach((control) => control.setAttribute('aria-pressed', control.dataset.chart === state.overviewChart ? 'true' : 'false'));
 }
 function sourceDisplay(value) {
   const text = String(value || '');
@@ -313,19 +436,45 @@ function sourceDisplay(value) {
   return pathLike ? text.split(/[\\/]/).filter(Boolean).at(-1) || text : text;
 }
 async function renderOverview(signal) {
+  const revision = state.revision, db = state.db;
   const data = await api('overview', { signal });
+  if (signal?.aborted || revision !== state.revision || db !== state.db) return '';
+  if (state.overviewDb !== db) state.overviewSource = '';
+  state.overview = data; state.overviewDb = db;
+  if (!overviewScope(data)) state.overviewSource = '';
   const counts = data.counts || {};
-  const classified = Math.max(0, Number(counts.classified) || 0), total = Math.max(0, Number(counts.messages) || 0);
-  const ratio = total ? Math.min(100, classified / total * 100) : 0;
   const stats = [
     ['Tổng tin nhắn', counts.messages, 'Đã lưu trong SQLite', 'message'],
     ['Nguồn dữ liệu', counts.entities, 'Kênh, nhóm và hồ sơ đã lưu', 'sources'],
     ['Kết quả Jev', counts.classified, 'Kết quả phân loại đã ghi nhận', 'scan'],
     ['Cần xem xét', counts.flagged, 'Tín hiệu cần người duyệt · không phải kết luận pháp lý', 'alert'],
   ].map(([label, value, meta, name]) => `<article class="stat-card"><div class="stat-label">${esc(label)}<span class="stat-icon">${icon(name)}</span></div><div class="stat-value">${number(value)}</div><div class="stat-meta">${esc(meta)}</div></article>`).join('');
-  const sources = list(data.sources).slice(0, 5).map((source, index) => `<div class="source-row"><span class="avatar">${esc(String(source.title || source.username || '?').slice(0, 1).toLocaleUpperCase('vi'))}</span><div><button class="row-button source-name" type="button" data-action="source-messages" data-username="${esc(source.username || source.title || '')}">${esc(source.title || source.username || source.id)}</button><div class="source-meta">${esc(source.username ? `@${String(source.username).replace(/^@/, '')}` : source.kind || 'Nguồn đã lưu')}</div></div><div><strong>${number(source.message_count)}</strong><span class="source-meta"> tin nhắn</span></div><span class="muted">${String(index + 1).padStart(2, '0')}</span></div>`).join('');
-  const runs = list(data.recent_runs).slice(0, 4).map((run) => `<div class="activity-row">${icon('clock', 18)}<div><div class="source-name">${esc(run.kind || run.command || sourceDisplay(run.source) || 'Lần thu thập')}</div><div class="source-meta">${esc(date(run.created_at || run.started_at))}</div></div>${run.status ? statusBadge(run.status) : badge(run.backend || 'Bản ghi đã lưu')}</div>`).join('');
-  return `<div class="section-stack"><div class="stats-grid">${stats}</div><div class="split-grid">${panel('Nhịp thu thập', 'Số tin nhắn theo ngày trong dữ liệu đã lưu', `<div class="chart-panel">${dailyChart(data.daily)}</div><div class="chart-legend"><span class="legend-dot"></span> Tin nhắn đã lưu</div>`)}${panel('Nguồn nổi bật', 'Xếp theo số tin nhắn đã lưu', `<div class="source-list">${sources || empty('Chưa có nguồn', 'Thêm một kênh công khai để bắt đầu.')}</div>`, button('Xem nguồn', 'sources'))}</div>${panel('Tin nhắn gần đây', 'Nhãn Jev và điểm heuristic được hiển thị độc lập.', messageTable((data.recent_messages || []).slice(0, 5)), button('Xem tin nhắn', 'messages'))}<div class="split-grid">${panel('Mức bao phủ Jev', 'Chỉ tính trên những tin nhắn đã có kết quả.', `<div class="detail-grid"><div><strong class="stat-value">${number(classified)}</strong><span class="muted"> / ${number(total)} tin</span></div>${badge(total ? `${ratio.toLocaleString('vi-VN', { maximumFractionDigits: 1 })}% đã phân loại` : 'Chưa có dữ liệu', 'blue')}</div><div class="progress-track" role="progressbar" aria-label="Tỷ lệ tin nhắn được Jev phân loại" aria-valuenow="${ratio.toFixed(1)}" aria-valuemin="0" aria-valuemax="100"><div class="progress-fill" style="width:${ratio.toFixed(2)}%"></div></div><p class="hint">Tin chưa phân loại không đồng nghĩa an toàn. Nhãn chỉ hỗ trợ sàng lọc nội dung.</p>`)}${panel('Lần chạy gần đây', 'Nhật ký thu thập được lưu trong cơ sở dữ liệu.', `<div class="activity-list">${runs || '<p class="muted">Chưa có lịch sử chạy.</p>'}</div>`, button('Xem tác vụ', 'jobs'))}</div></div>`;
+  const sourcePanel = panel('Nguồn nổi bật', '', `<div class="overview-table-note">8 nguồn có nhiều tin nhất · chọn một nguồn để xem biểu đồ</div>${overviewSourceTable(data)}`, button('Tất cả nguồn', 'overview-source', `data-source-id="" aria-pressed="${!state.overviewSource}"`));
+  const chartControls = `<div class="overview-chart-switch" role="group" aria-label="Dạng biểu đồ"><button type="button" data-action="overview-chart" data-chart="bar" aria-pressed="${state.overviewChart === 'bar'}">Biểu đồ cột</button><button type="button" data-action="overview-chart" data-chart="pie" aria-pressed="${state.overviewChart === 'pie'}">Biểu đồ tròn</button></div>`;
+  const chartPanel = panel('Phân bố nhãn Jev', '', `<div id="overview-chart-content">${overviewChartMarkup(data)}</div>`, chartControls);
+  return `<div class="section-stack overview-page"><div class="stats-grid">${stats}</div><div id="overview-workspace" class="overview-workspace">${sourcePanel}${chartPanel}</div>${panel('Tin nhắn gần đây', 'Nhãn Jev và điểm heuristic được hiển thị độc lập.', messageTable((data.recent_messages || []).slice(0, 5)), button('Xem tin nhắn', 'messages'))}</div>`;
+}
+function messageSourceLabel(source) {
+  const title = String(source?.title || '').trim();
+  const username = String(source?.username || '').trim().replace(/^@/, '');
+  const handle = /^[A-Za-z0-9_]{1,32}$/.test(username);
+  if (title) return handle && title.toLowerCase() !== username.toLowerCase() ? `${title} · @${username}` : title;
+  return username ? (handle ? `@${username}` : username) : `Nguồn #${source?.id}`;
+}
+function messageSourceSelect(data) {
+  const sources = list(data.sources).filter((source) => source && source.id);
+  const labels = sources.map(messageSourceLabel);
+  const counts = new Map();
+  labels.forEach((label) => counts.set(label, (counts.get(label) || 0) + 1));
+  const options = sources.map((source, index) => [String(source.id), counts.get(labels[index]) > 1 ? `${labels[index]} (#${source.id})` : labels[index]]);
+  let selected = String(state.params.get('source') || '');
+  if (!selected) {
+    const legacy = String(state.params.get('username') || '').trim().replace(/^@/, '').toLowerCase();
+    const match = legacy && sources.find((source) => String(source.username || '').toLowerCase() === legacy || String(source.title || '').toLowerCase() === legacy);
+    if (match) selected = String(match.id);
+  }
+  if (selected && !options.some(([value]) => value === selected)) options.push([selected, `Nguồn #${selected}`]);
+  return `<select id="messages-source" name="source">${selectOptions([['', 'Mọi nguồn'], ...options], selected)}</select>`;
 }
 function selectOptions(options, selected = '') {
   return options.map(([value, label]) => `<option value="${esc(value)}"${String(value) === String(selected) ? ' selected' : ''}>${esc(label)}</option>`).join('');
@@ -351,7 +500,7 @@ async function renderMessages(signal) {
   const total = Number(data.total) || 0, offset = Number(data.offset ?? params.get('offset')) || 0;
   const currentLabel = state.params.get('label') || '';
   const tabs = [['', 'Tất cả'], ...Object.entries(LABELS)].map(([value, label]) => `<button type="button" class="filter-tab${currentLabel === value ? ' active' : ''}" data-action="label-filter" data-label="${value}" aria-pressed="${currentLabel === value}">${label}</button>`).join('');
-  return `<div class="section-stack">${panel('Kho tin nhắn', `${number(total)} tin nhắn phù hợp`, `<form id="messages-filter" class="toolbar" data-form="messages-filter">${field('messages-query', 'Tìm nội dung', textInput('messages-query', 'query', state.params.get('query') || '', 'type="search" maxlength="256" placeholder="Nội dung hoặc từ khóa"'))}${field('messages-username', 'Tên nguồn', textInput('messages-username', 'username', state.params.get('username') || '', 'maxlength="256" placeholder="@kenh"'))}${field('messages-label', 'Nhãn Jev', `<select id="messages-label" name="label">${selectOptions([['', 'Mọi nhãn'], ...Object.entries(LABELS), ['unclassified', 'Chưa phân loại'], ['error', 'Lỗi phân loại']], currentLabel)}</select>`)}${field('messages-level', 'Mức heuristic', `<select id="messages-level" name="level">${selectOptions([['', 'Mọi mức'], ...Object.entries(LEVEL_LABELS)], state.params.get('level') || '')}</select>`)}<button type="submit" class="btn btn--secondary">${icon('search', 18)} Lọc tin nhắn</button></form><div class="filter-tabs" aria-label="Bộ lọc nhãn Jev">${tabs}</div>${messageTable(data.items)}<div class="pagination"><span class="muted">${total ? `${number(offset + 1)}–${number(Math.min(offset + list(data.items).length, total))}` : '0'} / ${number(total)} tin nhắn</span><div class="quick-actions">${button('Trang trước', 'page', `data-offset="${Math.max(0, offset - 20)}"${offset === 0 ? ' disabled' : ''}`)}${button('Trang sau', 'page', `data-offset="${offset + 20}"${offset + 20 >= total ? ' disabled' : ''}`)}</div></div>`)}${info('Heuristic là điểm theo quy tắc. Nhãn Jev là tín hiệu cần người duyệt, không phải kết luận pháp lý. Cả hai đều không xác nhận một cá nhân vi phạm pháp luật.')}</div>`;
+  return `<div class="section-stack">${panel('Kho tin nhắn', `${number(total)} tin nhắn phù hợp`, `<form id="messages-filter" class="toolbar" data-form="messages-filter">${field('messages-query', 'Tìm nội dung', textInput('messages-query', 'query', state.params.get('query') || '', 'type="search" maxlength="256" placeholder="Nội dung hoặc từ khóa"'))}${field('messages-source', 'Tên nguồn', messageSourceSelect(data))}${field('messages-label', 'Nhãn Jev text', `<select id="messages-label" name="label">${selectOptions([['', 'Mọi nhãn'], ...Object.entries(LABELS), ['unclassified', 'Chưa phân loại'], ['error', 'Lỗi phân loại']], currentLabel)}</select>`)}${field('messages-level', 'Mức heuristic', `<select id="messages-level" name="level">${selectOptions([['', 'Mọi mức'], ...Object.entries(LEVEL_LABELS)], state.params.get('level') || '')}</select>`)}<button type="submit" class="btn btn--secondary">${icon('search', 18)} Lọc tin nhắn</button></form><div class="filter-tabs" aria-label="Bộ lọc nhãn Jev">${tabs}</div>${messageTable(data.items)}<div class="pagination"><span class="muted">${total ? `${number(offset + 1)}–${number(Math.min(offset + list(data.items).length, total))}` : '0'} / ${number(total)} tin nhắn</span><div class="quick-actions">${button('Trang trước', 'page', `data-offset="${Math.max(0, offset - 20)}"${offset === 0 ? ' disabled' : ''}`)}${button('Trang sau', 'page', `data-offset="${offset + 20}"${offset + 20 >= total ? ' disabled' : ''}`)}</div></div>`)}${info('Heuristic là điểm theo quy tắc. Nhãn Jev là tín hiệu cần người duyệt, không phải kết luận pháp lý. Cả hai đều không xác nhận một cá nhân vi phạm pháp luật.')}</div>`;
 }
 function sourceCollectHandle(item) {
   const username = typeof item.username === 'string' ? item.username.trim() : '';
@@ -368,7 +517,26 @@ function sourceCollectLimit(raw) {
 }
 function sourceCollectParams(handle, limit = 20) {
   const value = sourceCollectLimit(limit) || 20;
-  return { channels: handle, backend: 'api', limit: value, jev: true, jev_limit: value };
+  return { channels: handle, limit: value, jev: true, jev_limit: value };
+}
+function sourceCollectForm() {
+  const source = state.sourceCollect || {};
+  const range = state.sourceCollectRange;
+  return `<form data-form="collect-source" id="collect-source-form"><h2 id="collect-source-title">Thu thập thêm</h2><fieldset class="analyze-group"><legend>${esc(source.label || '')}</legend><p class="muted">${esc(source.handle || '')}</p><div class="form-grid">${field('source-collect-limit', 'Số tin tối đa', textInput('source-collect-limit', 'limit', DEFAULT_COLLECT_LIMIT, 'type="number" min="1" max="1000" step="1" inputmode="numeric" required'))}${check('source-collect-linked', 'linked_groups', 'Thu cả group thảo luận của kênh (nếu có)', true)}</div><div class="toolbar collect-range">${collectRangeField('source-collect-since', 'Từ ngày', 'since', 'sinceTime', '', range)}${collectRangeField('source-collect-until', 'Đến ngày', 'until', 'untilTime', '', range)}${button('Xóa khoảng thời gian', 'source-collect-clear-range', 'type="button"')}</div><p class="muted">Bỏ trống khoảng thời gian để lấy tin mới nhất. Giờ trống là từ 00:00, đến hết ngày; có giờ thì tính hết phút đã chọn.</p><p class="muted">Tác vụ dùng Telegram API, bật Jev (tối đa bằng số tin) và có thể phát sinh chi phí.</p></fieldset><div class="form-actions"><button class="btn btn--primary" type="submit">Bắt đầu thu thập</button><button class="btn btn--secondary" type="button" data-action="collect-source-close">Hủy</button></div><p class="field-error" data-form-error role="alert" hidden></p></form>`;
+}
+function openSourceCollect(handle, label, trigger) {
+  const dialog = $('#collect-source'), content = $('#collect-source-content');
+  if (!dialog || !content) { toast('Không mở được cửa sổ cấu hình thu thập.', true); return; }
+  state.sourceCollect = { handle, label, db: state.db };
+  state.sourceCollectTrigger = trigger;
+  state.sourceCollectRange = { since: '', until: '', sinceTime: '', untilTime: '' };
+  content.innerHTML = sourceCollectForm();
+  if (!dialog.open) dialog.showModal();
+  $('#source-collect-limit')?.focus();
+}
+function closeSourceCollect() {
+  const dialog = $('#collect-source');
+  if (dialog?.open) dialog.close();
 }
 function sourcesRows(items) {
   return list(items).map((item) => {
@@ -376,20 +544,13 @@ function sourcesRows(items) {
     const collect = handle
       ? button('Thu thập thêm', 'source-collect', `data-handle="${esc(handle)}" data-label="${esc(item.title || item.username || handle)}"`)
       : '<span class="muted">—</span>';
-    return `<tr><td><span class="source-name">${esc(item.title || item.username || item.id)}</span><div class="source-meta">${esc(item.username ? `@${String(item.username).replace(/^@/, '')}` : '')}</div></td><td>${esc(item.kind || '—')}</td><td>${number(item.message_count)}</td><td>${number(item.flagged)}</td><td class="source-actions">${button('Xem tin nhắn', 'source-messages', `data-username="${esc(item.username || item.title || '')}"`)}${collect}${button('Xóa nguồn', 'delete-source', `data-id="${esc(item.id)}" data-label="${esc(item.username || item.title || item.id)}" data-count="${esc(item.message_count)}"`, false, 'btn--danger')}</td></tr>`;
+    return `<tr><td><span class="source-name">${esc(item.title || item.username || item.id)}</span><div class="source-meta">${esc(item.username ? `@${String(item.username).replace(/^@/, '')}` : '')}</div></td><td>${esc(item.kind || '—')}</td><td>${number(item.message_count)}</td><td>${number(item.flagged)}</td><td class="source-actions">${button('Xem tin nhắn', 'source-messages', `data-id="${esc(item.id)}"`)}${collect}${button('Xóa nguồn', 'delete-source', `data-id="${esc(item.id)}" data-label="${esc(item.username || item.title || item.id)}" data-count="${esc(item.message_count)}"`, false, 'btn--danger')}</td></tr>`;
   }).join('');
 }
 async function renderSources(signal) {
   const data = await api('sources', { signal });
   const items = list(data.items);
   return panel('Danh sách nguồn', `${number(data.total ?? items.length)} nguồn đã lưu · bộ đếm từ SQLite`, items.length ? `<div class="table-wrap"><table class="data-table"><thead><tr><th>Nguồn</th><th>Loại</th><th>Tin nhắn</th><th>Heuristic gắn cờ</th><th>Hành động</th></tr></thead><tbody>${sourcesRows(items)}</tbody></table></div>` : empty('Chưa có nguồn dữ liệu', 'Thu thập tin nhắn từ một kênh công khai.', button('Thu thập dữ liệu', 'collect')));
-}
-function sessionField(prefix) {
-  const sessions = list(state.bootstrap?.config?.sessions).map((item) => typeof item === 'string' ? [item, item] : [item.name, item.label || item.name]);
-  return field(`${prefix}-session`, 'Phiên Telegram', `<select id="${prefix}-session" name="session">${selectOptions([['', 'Phiên mặc định đã đăng nhập'], ...sessions])}</select>`, 'API cần phiên CLI đã đăng nhập sẵn; dashboard không thực hiện đăng nhập tương tác.');
-}
-function backendField(prefix) {
-  return field(`${prefix}-backend`, 'Phương thức thu thập', `<select id="${prefix}-backend" name="backend">${selectOptions([['web', 'Web công khai · không cần phiên'], ['api', 'Telegram API · phiên có sẵn']])}</select>`);
 }
 function collectFields(prefix, watch = false) {
   const channels = field(`${prefix}-channels`, 'Kênh / nhóm công khai',
@@ -411,7 +572,7 @@ function collectFields(prefix, watch = false) {
   const budget = field(`${prefix}-budget`, 'Ngân sách yêu cầu Jev',
     textInput(`${prefix}-budget`, 'jev_limit', 10, 'type="number" min="1" max="1000" required'),
     'Số tin mới tối đa được gửi đến mô hình trong lần chạy này.');
-  return `${watch ? '' : backendField(prefix)}${sessionField(prefix)}${channels}${limit}${windowFields}${check(`${prefix}-jev`, 'jev', 'Phân loại tin mới bằng Jev (tùy chọn)')}${budget}`;
+  return `${channels}${limit}${windowFields}${check(`${prefix}-jev`, 'jev', 'Phân loại tin mới bằng Jev (tùy chọn)')}${budget}`;
 }
 function sourceHandle(item) {
   const username = String(item?.username || '').replace(/^@/, '').trim();
@@ -447,6 +608,97 @@ function applyCollectLimit(value) {
   for (const source of state.collectSources) source.limit = limit;
   return limit;
 }
+const COLLECT_RANGE_DAY = /^\d{4}-\d{2}-\d{2}$/;
+const COLLECT_RANGE_TIME = /^([01]\d|2[0-3]):[0-5]\d$/;
+function collectDay(value) {
+  const [year, month, day] = String(value || '').split('-').map(Number);
+  const date = new Date(year, month - 1, day, 0, 0, 0, 0);
+  if (!year || !month || !day || date.getFullYear() !== year || date.getMonth() !== month - 1 || date.getDate() !== day) return null;
+  return date;
+}
+function collectMoment(value, time = '', extraMinutes = 0) {
+  const day = collectDay(value);
+  if (!day) return null;
+  const [hours, minutes] = (time || '00:00').split(':').map(Number);
+  return new Date(day.getFullYear(), day.getMonth(), day.getDate(), hours, minutes + extraMinutes, 0, 0);
+}
+export function collectRangeParams(range = state.collectRange) {
+  const since = String(range?.since || '').trim(), until = String(range?.until || '').trim();
+  const sinceTime = String(range?.sinceTime || '').trim(), untilTime = String(range?.untilTime || '').trim();
+  const params = {};
+  if (since) {
+    if (!COLLECT_RANGE_DAY.test(since)) return { error: 'Ngày bắt đầu phải ở dạng YYYY-MM-DD.' };
+    if (sinceTime && !COLLECT_RANGE_TIME.test(sinceTime)) return { error: 'Giờ bắt đầu phải ở dạng HH:MM.' };
+    const start = collectMoment(since, sinceTime);
+    if (!start) return { error: 'Ngày bắt đầu không hợp lệ.' };
+    params.since = start.toISOString();
+  } else if (sinceTime) return { error: 'Chọn ngày bắt đầu trước khi đặt giờ bắt đầu.' };
+  if (until) {
+    if (!COLLECT_RANGE_DAY.test(until)) return { error: 'Ngày kết thúc phải ở dạng YYYY-MM-DD.' };
+    if (untilTime && !COLLECT_RANGE_TIME.test(untilTime)) return { error: 'Giờ kết thúc phải ở dạng HH:MM.' };
+    // Không đặt giờ: hết ngày. Có giờ: tính hết phút đã chọn.
+    const end = collectMoment(until, untilTime, untilTime ? 1 : 24 * 60);
+    if (!end) return { error: 'Ngày kết thúc không hợp lệ.' };
+    params.until = end.toISOString();
+  } else if (untilTime) return { error: 'Chọn ngày kết thúc trước khi đặt giờ kết thúc.' };
+  if (params.since && params.until && params.since >= params.until) return { error: 'Mốc bắt đầu phải trước mốc kết thúc.' };
+  return { params };
+}
+function collectRangeLabel(range = state.collectRange) {
+  const day = (value) => String(value).split('-').reverse().join('/');
+  const since = String(range?.since || '').trim(), until = String(range?.until || '').trim();
+  const sinceTime = String(range?.sinceTime || '').trim(), untilTime = String(range?.untilTime || '').trim();
+  const sinceText = since ? `từ ${day(since)}${sinceTime ? ` ${sinceTime}` : ''}` : '';
+  const untilText = until ? (untilTime ? `đến ${day(until)} ${untilTime}` : `đến hết ${day(until)}`) : '';
+  if (sinceText && untilText) return `${sinceText} ${untilText}`;
+  return sinceText || untilText;
+}
+function collectRangeField(id, label, dateKey, timeKey, hint, range = state.collectRange) {
+  return `<div class="field collect-range-field"><label for="${id}">${esc(label)}</label><div class="collect-range-inputs">${textInput(id, `collect_${dateKey}`, range[dateKey], `type="date" data-collect-range="${dateKey}"`)}${textInput(`${id}-time`, `collect_${timeKey}`, range[timeKey], `type="time" data-collect-range="${timeKey}" aria-label="Giờ ${esc(label.toLowerCase())}"`)}</div><p class="hint" id="${id}-hint">${esc(hint)}</p></div>`;
+}
+function ocrLanguageLabel(value) {
+  return (OCR_LANGUAGES.find(([key]) => key === value) || OCR_LANGUAGES[0])[1];
+}
+export function mediaDefaults() {
+  let saved = null;
+  try { saved = JSON.parse(window.localStorage?.getItem(MEDIA_DEFAULTS_KEY) || 'null'); } catch { saved = null; }
+  const merge = (kind) => {
+    const merged = { ...BASE_MEDIA_DEFAULTS[kind] };
+    const extra = saved && typeof saved === 'object' ? saved[kind] : null;
+    if (extra && typeof extra === 'object') {
+      for (const key of Object.keys(merged)) {
+        if (Object.hasOwn(extra, key) && typeof extra[key] === typeof merged[key]) merged[key] = extra[key];
+      }
+    }
+    if (!OCR_LANGUAGES.some(([key]) => key === merged.ocr_language)) merged.ocr_language = 'vie+eng';
+    if (kind === 'video') {
+      if (!['vi', 'en', 'auto'].includes(merged.language)) merged.language = 'vi';
+      if (!['tiny', 'base'].includes(merged.model)) merged.model = 'tiny';
+      const interval = Number(merged.interval);
+      merged.interval = Number.isFinite(interval) && interval >= 0.5 && interval <= 60 ? interval : 5;
+    }
+    return merged;
+  };
+  return { image: merge('image'), video: merge('video') };
+}
+export function saveMediaDefaults(kind, params) {
+  const current = mediaDefaults();
+  if (kind === 'image_analyze') {
+    current.image = { ocr_language: params.ocr_language, vision: params.vision === true };
+  } else if (kind === 'video_analyze') {
+    current.video = {
+      language: params.language, model: params.model, interval: Number(params.interval) || 5,
+      ocr: params.ocr !== false, ocr_language: params.ocr_language, vision: params.vision === true,
+    };
+  } else return;
+  try { window.localStorage?.setItem(MEDIA_DEFAULTS_KEY, JSON.stringify(current)); } catch { /* storage blocked: defaults stay per page load */ }
+}
+function mediaDefaultsSummary(kind, defaults) {
+  if (kind === 'image') return `OCR ${ocrLanguageLabel(defaults.ocr_language)} · thị giác ${defaults.vision ? 'bật' : 'tắt'}`;
+  const model = defaults.model === 'base' ? 'Whisper base' : 'Whisper tiny';
+  const language = { vi: 'tiếng Việt', en: 'tiếng Anh', auto: 'tự nhận diện' }[defaults.language] || 'tiếng Việt';
+  return `${model} · ${language} · khung ${number(defaults.interval)} giây · OCR ${defaults.ocr ? ocrLanguageLabel(defaults.ocr_language) : 'tắt'} · thị giác ${defaults.vision ? 'bật' : 'tắt'}`;
+}
 function searchResultsTable() {
   const items = list(state.searchResults);
   if (!items.length) return empty('Không có nguồn mới phù hợp', 'Nguồn đã thu thập bị loại khỏi danh sách; thử từ khoá khác rồi tìm lại.');
@@ -462,30 +714,33 @@ function collectSearchPanel(config) {
   const note = config.api_configured ? '' : info('Chưa cấu hình api_id/api_hash. Mở Cài đặt để nhập trước khi tìm nguồn bằng Telegram API.');
   const running = state.searchJobId ? info('Đang chạy tìm nguồn. Kết quả sẽ hiện khi tác vụ hoàn tất.') : '';
   const finding = state.linkedJobId ? info('Đang dò group thảo luận của các kênh đã chọn. Danh sách sẽ cập nhật khi xong.') : '';
-  return panel('Tìm nguồn theo từ khóa', 'Tìm công khai bằng Telegram API; chỉ hiện nguồn mới (chưa có tin trong DB) từ lượt tìm gần nhất.', `<form data-form="collect-search" id="collect-search-form"><div class="form-grid">${field('collect-search-keyword', 'Từ khóa', textInput('collect-search-keyword', 'keyword', '', 'required maxlength="200" placeholder="vd: rao ban"'))}${field('collect-search-limit', 'Giới hạn kết quả', textInput('collect-search-limit', 'limit', 20, 'type="number" min="1" max="100" step="1" required'))}${field('collect-search-backend', 'Phương thức', '<select id="collect-search-backend" name="backend"><option value="api" selected>Telegram API · phiên có sẵn</option></select>')}${sessionField('collect')}</div>${formEnd('Tìm nguồn', 'Tác vụ dùng mạng và phiên CLI đã đăng nhập.', false)}</form>${note}${running}<div class="quick-actions">${button('Thêm nguồn đã chọn', 'collect-add')}${button('Tìm group của kênh đã chọn', 'collect-find-groups')}</div>${finding}${searchResultsTable()}`);
+  return panel('Tìm nguồn theo từ khóa', 'Tìm công khai bằng Telegram API; chỉ hiện nguồn mới (chưa có tin trong DB) từ lượt tìm gần nhất.', `<form data-form="collect-search" id="collect-search-form"><div class="field collect-search-field"><label for="collect-search-keyword">Từ khóa</label>${textInput('collect-search-keyword', 'keyword', '', 'required maxlength="200" placeholder="vd: rao ban"')}</div><div class="collect-search-actions"><button class="btn btn--secondary" type="submit">Tìm nguồn</button>${button('Thêm nguồn đã chọn', 'collect-add')}${button('Tìm group của kênh đã chọn', 'collect-find-groups')}</div><p class="field-error" data-form-error role="alert" hidden></p><p class="inline-status" data-form-status role="status"></p></form>${note}${running}${finding}${searchResultsTable()}`);
 }
 function collectSourcesPanel() {
   const sources = list(state.collectSources);
   const rows = sources.map((source, index) => `<tr><td><span class="source-name">${esc(sourceHandle(source))}</span><div class="source-meta">${esc(source.title || 'Không có tiêu đề')}</div></td><td><input id="collect-source-limit-${index}" class="collect-source-limit" type="number" min="1" max="${MAX_COLLECT_LIMIT}" step="1" inputmode="numeric" value="${esc(collectLimit(source.limit))}" data-collect-source="${esc(source.username)}" aria-label="Số tin tối đa cho ${esc(sourceHandle(source))}"></td><td><button type="button" class="icon-button" data-action="collect-remove" data-username="${esc(source.username)}" aria-label="Bỏ nguồn ${esc(sourceHandle(source))}">${icon('close', 18)}</button></td></tr>`).join('');
   const table = rows ? `<div class="table-wrap"><table class="data-table"><thead><tr><th scope="col">Nguồn</th><th scope="col">Số tin tối đa</th><th scope="col"><span class="muted">Bỏ</span></th></tr></thead><tbody>${rows}</tbody></table></div>` : empty('Chưa chọn nguồn nào — tìm theo từ khóa rồi thêm.', 'Nguồn đã chọn chỉ tồn tại trong bộ nhớ trang này.');
   const manual = `<div class="toolbar">${field('collect-manual-source', 'Thêm nguồn thủ công', textInput('collect-manual-source', 'manual_source', '', 'placeholder="@kênh, @group hoặc -100..." maxlength="200"'), 'Nhập username hoặc ID của kênh/nhóm đã tham gia.')}${button('Thêm nguồn', 'collect-add-manual', 'type="button"')}</div>`;
-  return panel('Nguồn đã chọn', 'Giới hạn áp dụng riêng cho từng nguồn; không lưu vào tệp.', `${manual}<div class="toolbar">${field('collect-global-limit', 'Số tin tối đa mỗi nguồn', textInput('collect-global-limit', 'collect_global_limit', DEFAULT_COLLECT_LIMIT, 'type="number" min="1" max="1000" step="1" inputmode="numeric"'), 'Áp dụng cho mọi nguồn đã chọn; có thể sửa từng dòng.')}${button('Áp dụng cho tất cả', 'collect-apply-limit')}</div>${table}`);
+  return panel('Nguồn đã chọn', 'Giới hạn áp dụng riêng cho từng nguồn; không lưu vào tệp.', `${manual}<div class="toolbar">${field('collect-global-limit', 'Số tin tối đa mỗi nguồn', textInput('collect-global-limit', 'collect_global_limit', DEFAULT_COLLECT_LIMIT, 'type="number" min="1" max="1000" step="1" inputmode="numeric"'), 'Áp dụng cho mọi nguồn đã chọn; có thể sửa từng dòng.')}${button('Áp dụng cho tất cả', 'collect-apply-limit')}</div><div class="toolbar collect-range">${collectRangeField('collect-range-since', 'Từ ngày', 'since', 'sinceTime', 'Bỏ trống để lấy từ tin mới nhất. Giờ trống nghĩa là từ 00:00.')}${collectRangeField('collect-range-until', 'Đến ngày', 'until', 'untilTime', 'Giờ trống nghĩa là hết ngày. Có giờ thì tính hết phút đã chọn.')}${button('Xóa khoảng thời gian', 'collect-clear-range', 'type="button"')}</div><p class="hint">Khoảng thời gian chỉ áp dụng cho lần thu thập tiếp theo; số tin tối đa vẫn là giới hạn mỗi nguồn.</p>${table}`);
 }
 function collectRunPanel() {
   const sources = list(state.collectSources);
   const largest = sources.length ? Math.max(...sources.map((source) => collectLimit(source.limit))) : 0;
-  return panel('Thu thập & phân loại', 'Mỗi nguồn một tác vụ; Jev luôn bật và giới hạn do CLI áp dụng.', `<div class="detail-grid"><div><strong class="stat-value">${number(sources.length)}</strong><span class="muted"> nguồn đã chọn</span></div>${badge(sources.length ? `Tối đa ${number(largest)} tin mỗi nguồn` : 'Chưa chọn nguồn', 'blue')}</div><p class="hint">Giới hạn Jev tối đa 1000 yêu cầu mỗi nguồn mỗi lần chạy — giới hạn của CLI. Nội dung gửi mô hình có thể phát sinh chi phí.</p>${check('collect-linked-groups', 'linked_groups', 'Thu cả group thảo luận của kênh (nếu có)', true)}<div class="form-actions">${button(`Thu thập đã chọn (${sources.length})`, 'collect-selected', sources.length ? '' : 'disabled', true)}</div>`);
+  const disabled = sources.length ? '' : 'disabled';
+  return panel('Thu thập & phân loại', 'Mỗi nguồn một tác vụ; Jev luôn bật và giới hạn do CLI áp dụng.', `<div class="detail-grid"><div><strong class="stat-value">${number(sources.length)}</strong><span class="muted"> nguồn đã chọn</span></div>${badge(sources.length ? `Tối đa ${number(largest)} tin mỗi nguồn` : 'Chưa chọn nguồn', 'blue')}</div><p class="hint">Giới hạn Jev tối đa 1000 yêu cầu mỗi nguồn mỗi lần chạy — giới hạn của CLI. Nội dung gửi mô hình có thể phát sinh chi phí.</p>${check('collect-linked-groups', 'linked_groups', 'Thu cả group thảo luận của kênh (nếu có)', true)}<div class="form-actions collect-run-actions">${button(`Thu thập đã chọn (${sources.length})`, 'collect-selected', disabled, true)}${button(`Thu thập & phân tích (${sources.length})`, 'collect-analyze', disabled, false)}</div><p class="hint">Nút thứ hai chạy thêm OCR ảnh và phân tích video cho tin mới, theo cấu hình mặc định trong hai trang phân tích hoặc tự chỉnh cho riêng lần chạy.</p>`);
 }
 async function startSelectedCollection() {
   const sources = list(state.collectSources).map((source) => ({ ...source, limit: collectLimit(source.limit) }));
   if (!sources.length) { toast('Chưa chọn nguồn nào để thu thập.', true); return; }
-  const session = $('form[data-form="collect-search"] [name="session"]')?.value || '';
+  const range = collectRangeParams();
+  if (range.error) { toast(range.error, true); return; }
   const linkedGroups = $('input[name="linked_groups"]')?.checked ?? true;
-  if (!window.confirm(`Gửi ${sources.length} tác vụ thu thập?\nJev luôn bật và có thể phát sinh chi phí.\nMỗi nguồn tối đa 1000 yêu cầu mỗi lần chạy — giới hạn của CLI.\nKết quả được ghi vào cơ sở dữ liệu đang chọn.`)) return;
+  const rangeLabel = collectRangeLabel();
+  if (!window.confirm(`Gửi ${sources.length} tác vụ thu thập?\n${rangeLabel ? `Khoảng thời gian: ${rangeLabel}.` : 'Lấy tin mới nhất của mỗi nguồn.'}\nJev luôn bật và có thể phát sinh chi phí.\nMỗi nguồn tối đa 1000 yêu cầu mỗi lần chạy — giới hạn của CLI.\nKết quả được ghi vào cơ sở dữ liệu đang chọn.`)) return;
   let sent = 0;
   try {
     for (const source of sources) {
-      await postJob('collect', { channels: source.username, backend: 'api', session, limit: source.limit, jev: true, jev_limit: Math.min(MAX_COLLECT_LIMIT, source.limit), linked_groups: linkedGroups });
+      await postJob('collect', { channels: source.username, limit: source.limit, jev: true, jev_limit: Math.min(MAX_COLLECT_LIMIT, source.limit), linked_groups: linkedGroups, ...range.params });
       sent += 1;
     }
   } catch (error) {
@@ -500,7 +755,369 @@ async function startSelectedCollection() {
   toast(`Đã gửi ${number(sent)} tác vụ thu thập`);
   await navigate('jobs');
 }
-async function renderCollection() {
+function analyzeBatchConfig(type, defaults, config) {
+  const visionHint = config.vision_configured ? '' : '<p class="hint">Chưa cấu hình mô hình thị giác; chỉ bật được OCR.</p>';
+  const consent = config.vision_remote
+    ? `<label class="toggle-row analyze-consent" data-consent="${type}"><input type="checkbox" name="${type}_allow_remote"> ${type === 'image' ? 'Đồng ý gửi ảnh tới model từ xa (có thể tính phí)' : 'Đồng ý gửi khung hình tới model từ xa (có thể tính phí)'}</label>`
+    : '';
+  const fields = type === 'image'
+    ? `${field('batch-image-ocr', 'Ngôn ngữ OCR', `<select id="batch-image-ocr" name="image_ocr_language">${selectOptions(OCR_LANGUAGES, defaults.ocr_language)}</select>`)}${check('batch-image-vision', 'image_vision', 'Dùng mô hình thị giác', config.vision_configured ? defaults.vision : false, config.vision_configured ? '' : 'disabled')}`
+    : `${field('batch-video-language', 'Ngôn ngữ lời nói', `<select id="batch-video-language" name="video_language">${selectOptions([['vi', 'Tiếng Việt'], ['en', 'Tiếng Anh'], ['auto', 'Tự nhận diện']], defaults.language)}</select>`)}${field('batch-video-model', 'Mô hình Whisper', `<select id="batch-video-model" name="video_model">${selectOptions([['tiny', 'Whisper tiny'], ['base', 'Whisper base']], defaults.model)}</select>`)}${field('batch-video-interval', 'Số giây mỗi khung hình', textInput('batch-video-interval', 'video_interval', defaults.interval, 'type="number" min="0.5" max="60" step="0.5"'))}${check('batch-video-ocr', 'video_ocr', 'Đọc chữ trong khung hình', defaults.ocr)}${field('batch-video-ocr-language', 'Ngôn ngữ OCR', `<select id="batch-video-ocr-language" name="video_ocr_language">${selectOptions(OCR_LANGUAGES, defaults.ocr_language)}</select>`)}${check('batch-video-vision', 'video_vision', 'Dùng mô hình thị giác', config.vision_configured ? defaults.vision : false, config.vision_configured ? '' : 'disabled')}`;
+  return `<fieldset class="analyze-group" data-group="${type}"><legend>${type === 'image' ? 'Phần ảnh' : 'Phần video'}</legend><label class="toggle-row"><input type="checkbox" name="${type}" checked> ${type === 'image' ? 'Phân tích phần ảnh bằng OCR' : 'Phân tích phần video'}</label><label class="toggle-row analyze-keep"><input type="checkbox" name="${type}_keep" checked> Giữ cấu hình hiện tại <span class="source-meta">${esc(mediaDefaultsSummary(type, defaults))}</span></label>${consent}<div class="form-grid analyze-config" data-config="${type}" hidden>${fields}</div>${visionHint}</fieldset>`;
+}
+function analyzeBatchForm() {
+  const sources = list(state.collectSources);
+  const defaults = mediaDefaults();
+  const config = state.bootstrap?.config || {};
+  const largest = sources.length ? Math.max(...sources.map((source) => collectLimit(source.limit))) : 0;
+  return `<form data-form="collect-analyze" id="collect-analyze-form"><h2 id="analyze-batch-title">Thu thập &amp; phân tích</h2><p class="hint">${number(sources.length)} nguồn đã chọn, tối đa ${number(largest)} tin mỗi nguồn. Tin đã có phân tích sẽ không chạy lại. Phân tích chạy sau khi mỗi nguồn thu thập xong.</p>${collectRangeLabel() ? `<p class="muted collect-range-note">Khoảng thời gian thu thập: ${esc(collectRangeLabel())}.</p>` : ''}${field('collect-analyze-limit', 'Số phần tối đa mỗi loại', `<input id="collect-analyze-limit" name="analyze_limit" type="number" min="1" max="200" step="1" value="20" inputmode="numeric" required>`, 'Giới hạn riêng cho phần ảnh và phần video trong lần chạy này; 1–200.')}${analyzeBatchConfig('image', defaults.image, config)}${analyzeBatchConfig('video', defaults.video, config)}<p class="hint">Bỏ tick “Giữ cấu hình hiện tại” để tự chỉnh cho riêng lần chạy này. Cấu hình trong hai trang phân tích vẫn là mặc định.</p><div class="form-actions"><button class="btn btn--primary" type="submit">Bắt đầu thu thập &amp; phân tích</button><button class="btn btn--secondary" type="button" data-action="analyze-batch-close">Hủy</button></div><p class="field-error" data-form-error role="alert" hidden></p></form>`;
+}
+function messageAnalysisForm(kind, id) {
+  const config = state.bootstrap?.config || {}, defaults = mediaDefaults()[kind];
+  const fields = kind === 'image'
+    ? `${field('message-image-ocr', 'Ngôn ngữ OCR', `<select id="message-image-ocr" name="image_ocr_language">${selectOptions(OCR_LANGUAGES, defaults.ocr_language)}</select>`)}${check('message-image-vision', 'image_vision', 'Dùng mô hình thị giác', config.vision_configured && defaults.vision, config.vision_configured ? '' : 'disabled')}`
+    : `${field('message-video-language', 'Ngôn ngữ lời nói', `<select id="message-video-language" name="video_language">${selectOptions([['vi', 'Tiếng Việt'], ['en', 'Tiếng Anh'], ['auto', 'Tự nhận diện']], defaults.language)}</select>`)}${field('message-video-model', 'Mô hình Whisper', `<select id="message-video-model" name="video_model">${selectOptions([['tiny', 'Whisper tiny'], ['base', 'Whisper base']], defaults.model)}</select>`)}${field('message-video-interval', 'Số giây mỗi khung hình', textInput('message-video-interval', 'video_interval', defaults.interval, 'type="number" min="0.5" max="60" step="0.5" required'))}${check('message-video-ocr', 'video_ocr', 'Đọc chữ trong khung hình', defaults.ocr)}${field('message-video-ocr-language', 'Ngôn ngữ OCR', `<select id="message-video-ocr-language" name="video_ocr_language">${selectOptions(OCR_LANGUAGES, defaults.ocr_language)}</select>`)}${check('message-video-vision', 'video_vision', 'Dùng mô hình thị giác', config.vision_configured && defaults.vision, config.vision_configured ? '' : 'disabled')}`;
+  return `<form data-form="message-analyze" id="message-analyze-form"><h2 id="analyze-batch-title">Cấu hình phân tích ${kind === 'image' ? 'ảnh' : 'video'}</h2><fieldset class="analyze-group"><legend>Tin #${esc(id)}</legend><div class="form-grid analyze-config">${fields}</div>${!config.vision_configured ? '<p class="media-evidence-note">Chưa cấu hình mô hình thị giác.</p>' : ''}</fieldset><div class="form-actions"><button class="btn btn--primary" type="submit">Bắt đầu phân tích ${kind === 'image' ? 'ảnh' : 'video'}</button><button class="btn btn--secondary" type="button" data-action="analyze-batch-close">Hủy</button></div><p class="field-error" data-form-error role="alert" hidden></p></form>`;
+}
+function openMessageAnalysis(id, kind, trigger) {
+  if (messagePartActive({ id }, { kind })) { toast('Phần này đang có tác vụ xử lý.', true); return; }
+  const dialog = $('#analyze-batch'), content = $('#analyze-batch-content');
+  if (!dialog || !content) { toast('Không mở được cửa sổ cấu hình phân tích.', true); return; }
+  state.messageAnalysis = { id, kind, db: state.db };
+  state.analysisTrigger = trigger;
+  content.innerHTML = messageAnalysisForm(kind, id);
+  if (!dialog.open) dialog.showModal();
+}
+async function submitMessageAnalysis(form, raw) {
+  const context = state.messageAnalysis;
+  if (!context || context.db !== state.db || !$('#analyze-batch')?.open) { formError(form, 'Cấu hình đã hết hiệu lực. Đóng và mở lại từ tin nhắn.'); return; }
+  const { id, kind } = context;
+  if (messagePartActive({ id }, { kind })) { formError(form, 'Phần này đang có tác vụ xử lý.'); return; }
+  // Selecting vision and submitting this dialog authorizes the configured endpoint.
+  const allowRemote = raw[`${kind}_vision`] === true && state.bootstrap?.config?.vision_remote === true;
+  const resolved = collectAnalyzeParams({ ...raw, [`${kind}_allow_remote`]: allowRemote, image: kind === 'image', video: kind === 'video', image_keep: false, video_keep: false, analyze_limit: 20 });
+  if (resolved.error) { formError(form, resolved.error); return; }
+  const config = resolved.params;
+  const params = { message_id: id, part_type: kind, ocr_language: config[`${kind}_ocr_language`], vision: config[`${kind}_vision`], allow_remote: config[`${kind}_allow_remote`] };
+  if (kind === 'video') Object.assign(params, { language: config.video_language, model: config.video_model, interval: config.video_interval, ocr: config.video_ocr });
+  form.dataset.busy = 'true';
+  const submit = $('button[type="submit"]', form);
+  if (submit) submit.disabled = true;
+  try {
+    const job = await postJob('message_extract', params);
+    closeAnalyzeBatch(); closeDrawer();
+    toast(`Đã tiếp nhận tác vụ #${job.id}.`);
+    schedulePoll();
+    await navigate('jobs');
+  } catch (error) { formError(form, error.message); }
+  finally { form.dataset.busy = 'false'; if (submit) submit.disabled = false; }
+}
+function openAnalyzeBatch() {
+  const dialog = $('#analyze-batch'), content = $('#analyze-batch-content');
+  if (!list(state.collectSources).length) { toast('Chưa chọn nguồn nào để thu thập.', true); return; }
+  if (!dialog || !content) { toast('Không mở được cửa sổ cấu hình phân tích.', true); return; }
+  state.messageAnalysis = null;
+  content.innerHTML = analyzeBatchForm();
+  syncAnalyzeBatch();
+  if (!dialog.open) dialog.showModal();
+}
+function closeAnalyzeBatch() {
+  const dialog = $('#analyze-batch');
+  if (dialog?.open) dialog.close();
+}
+function syncAnalyzeBatch() {
+  const form = $('#collect-analyze-form');
+  if (!form) return;
+  const config = state.bootstrap?.config || {};
+  for (const type of ['image', 'video']) {
+    const enabled = $('[name="' + type + '"]', form)?.checked === true;
+    const keep = $('[name="' + type + '_keep"]', form)?.checked === true;
+    const panel = $('[data-config="' + type + '"]', form);
+    if (panel) panel.hidden = !enabled || keep;
+    const keepInput = $('[name="' + type + '_keep"]', form);
+    if (keepInput) keepInput.disabled = !enabled;
+    const vision = $('[name="' + type + '_vision"]', form)?.checked === true;
+    const effectiveVision = enabled && (keep ? mediaDefaults()[type].vision && config.vision_configured : vision);
+    const consent = $('[name="' + type + '_allow_remote"]', form);
+    if (consent) consent.disabled = !config.vision_remote || !effectiveVision;
+  }
+}
+function collectAnalyzeParams(raw) {
+  const defaults = mediaDefaults();
+  const config = state.bootstrap?.config || {};
+  const image = raw.image === true, video = raw.video === true;
+  if (!image && !video) return { error: 'Chọn ít nhất một loại để phân tích: ảnh hoặc video.' };
+  const limit = Math.floor(Number(raw.analyze_limit));
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > 200) return { error: 'Số phần phân tích mỗi loại phải là số nguyên trong khoảng 1–200.' };
+  const params = { image, video, analyze_limit: limit };
+  if (image) {
+    const keep = raw.image_keep === true;
+    params.image_ocr_language = keep ? defaults.image.ocr_language : String(raw.image_ocr_language || defaults.image.ocr_language);
+    params.image_vision = keep ? defaults.image.vision : raw.image_vision === true;
+    params.image_allow_remote = raw.image_allow_remote === true;
+    if (params.image_vision && !config.vision_configured) return { error: 'Chưa cấu hình thị giác cho phần ảnh; hãy tắt thị giác hoặc cấu hình trước.' };
+    if (params.image_vision && config.vision_remote && !params.image_allow_remote) return { error: 'Cần đồng ý gửi ảnh tới model từ xa cho phần ảnh.' };
+    if (!params.image_vision) params.image_allow_remote = false;
+  }
+  if (video) {
+    const keep = raw.video_keep === true;
+    params.video_language = keep ? defaults.video.language : String(raw.video_language || defaults.video.language);
+    params.video_model = keep ? defaults.video.model : String(raw.video_model || defaults.video.model);
+    params.video_interval = keep ? defaults.video.interval : Number(raw.video_interval ?? defaults.video.interval);
+    params.video_ocr = keep ? defaults.video.ocr : raw.video_ocr === true;
+    params.video_ocr_language = keep ? defaults.video.ocr_language : String(raw.video_ocr_language || defaults.video.ocr_language);
+    params.video_vision = keep ? defaults.video.vision : raw.video_vision === true;
+    params.video_allow_remote = raw.video_allow_remote === true;
+    if (params.video_vision && !config.vision_configured) return { error: 'Chưa cấu hình thị giác cho phần video; hãy tắt thị giác hoặc cấu hình trước.' };
+    if (params.video_vision && config.vision_remote && !params.video_allow_remote) return { error: 'Cần đồng ý gửi khung hình tới model từ xa cho phần video.' };
+    if (!params.video_vision) params.video_allow_remote = false;
+    if (!(params.video_interval >= 0.5 && params.video_interval <= 60)) return { error: 'Số giây mỗi khung hình phải trong khoảng 0.5–60.' };
+  }
+  return { params };
+}
+function workspaceTab(view, params = state.params) {
+  const tabs = WORKSPACE_TABS[view] || [];
+  const tab = params.get('tab');
+  if (tabs.some(([id]) => id === tab)) return tab;
+  return view !== 'collection' && params.has('analysis') && !params.has('tab') ? 'results' : tabs[0]?.[0];
+}
+function workspaceTabs(view) {
+  const active = workspaceTab(view);
+  return `<div class="collection-tabs" role="tablist" aria-label="${esc(VIEWS[view][0])}">${WORKSPACE_TABS[view].map(([id, label]) => `<button type="button" class="collection-tab" id="${view}-tab-${id}" role="tab" aria-controls="${view}-panel-${id}" aria-selected="${active === id}" tabindex="${active === id ? 0 : -1}" data-action="${view === 'collection' ? 'collection-tab' : 'workspace-tab'}" data-workspace="${view}" data-tab="${id}">${esc(label)}</button>`).join('')}</div>`;
+}
+function workspaceTabPanel(view, id, content) {
+  return `<div class="collection-tab-panel" id="${view}-panel-${id}" role="tabpanel" aria-labelledby="${view}-tab-${id}" tabindex="0"${workspaceTab(view) === id ? '' : ' hidden'}><div class="section-stack">${content}</div></div>`;
+}
+function collectionTab() { return workspaceTab('collection'); }
+function collectionTabs() { return workspaceTabs('collection'); }
+function collectionTabPanel(id, content) { return workspaceTabPanel('collection', id, content); }
+function activateWorkspaceTab(view, value, { focus = false, updateUrl = true } = {}) {
+  const tabs = WORKSPACE_TABS[view];
+  if (!tabs) return;
+  const tab = tabs.some(([id]) => id === value) ? value : tabs[0][0];
+  state.params.set('tab', tab);
+  if (updateUrl) {
+    const hash = `#${view}?${state.params.toString()}`;
+    if (location.hash !== hash) window.history.pushState(null, '', hash);
+  }
+  for (const [id] of tabs) {
+    const active = id === tab;
+    const control = $(`#${view}-tab-${id}`);
+    control?.setAttribute('aria-selected', String(active));
+    control?.setAttribute('tabindex', active ? '0' : '-1');
+    const pane = $(`#${view}-panel-${id}`);
+    if (pane) pane.hidden = !active;
+  }
+  const control = $(`#${view}-tab-${tab}`);
+  const strip = $('.collection-tabs');
+  // Reveal a linked/keyboard-selected tab without moving the page vertically.
+  if (strip && control) {
+    if (control.offsetLeft < strip.scrollLeft) strip.scrollLeft = control.offsetLeft;
+    else if (control.offsetLeft + control.offsetWidth > strip.scrollLeft + strip.clientWidth) {
+      strip.scrollLeft = control.offsetLeft + control.offsetWidth - strip.clientWidth;
+    }
+  }
+  if (focus) control?.focus({ preventScroll: true });
+  scheduleWatchPoll();
+}
+function activateCollectionTab(value, options) { activateWorkspaceTab('collection', value, options); }
+function handleWorkspaceTabKeydown(event) {
+  const control = event.target.closest('[role="tab"][data-workspace]');
+  if (!control || !['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+  const view = control.dataset.workspace || 'collection';
+  const tabs = WORKSPACE_TABS[view];
+  if (!tabs) return;
+  const index = tabs.findIndex(([id]) => id === control.dataset.tab);
+  const next = event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1
+    : (index + (event.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length;
+  event.preventDefault();
+  activateWorkspaceTab(view, tabs[next][0], { focus: true });
+}
+function handleCollectionTabKeydown(event) { handleWorkspaceTabKeydown(event); }
+function rememberCollectionDrafts() {
+  const root = $('#view-root');
+  if (root?.dataset.view !== 'collection') return;
+  const fields = $$('#collect-search-form input, #watch-form input, #watch-form textarea, #watch-form select, #collect-manual-source, #collect-global-limit, #collect-linked-groups', root);
+  for (const input of fields) {
+    if (input.id) state.collectionDrafts.set(input.id, { value: input.value, checked: input.checked });
+  }
+}
+function restoreCollectionDrafts() {
+  for (const [id, draft] of state.collectionDrafts) {
+    const input = $(`#${id}`);
+    if (!input) continue;
+    input.value = draft.value;
+    if (typeof draft.checked === 'boolean') input.checked = draft.checked;
+  }
+}
+function mediaDraftKey(view, db = state.db) { return `${db}:${view}`; }
+function rememberMediaDrafts() {
+  const root = $('#view-root');
+  const view = root?.dataset.view;
+  if (!['image', 'video'].includes(view)) return;
+  const fields = new Map();
+  for (const input of $$('form input, form textarea, form select', root)) {
+    // Consent belongs to one submission, never to a restored form snapshot.
+    if (input.id && input.name !== 'allow_remote') fields.set(input.id, { value: input.value, checked: input.checked });
+  }
+  if (!fields.size) return; // A loading skeleton must not erase the last real form snapshot.
+  state.mediaDrafts.set(mediaDraftKey(view, root.dataset.db ?? state.db), { fields, analysis: root.dataset.analysis ?? (state.params.get('analysis') || '') });
+}
+function restoreMediaDrafts() {
+  const draft = state.mediaDrafts.get(mediaDraftKey(state.view));
+  if (!draft) return;
+  for (const [id, saved] of draft.fields) {
+    const input = $(`#${id}`);
+    if (!input || input.name === 'allow_remote') continue;
+    if (id === `${state.view}-classify-id` && draft.analysis !== (state.params.get('analysis') || '')) continue;
+    // Do not resurrect a deleted file/result, or enable an unavailable provider.
+    if (input.options && ![...input.options].some((option) => option.value === saved.value)) continue;
+    input.value = saved.value;
+    if (typeof saved.checked === 'boolean') input.checked = !input.disabled && saved.checked;
+  }
+}
+function handleRouteChange() {
+  closeDrawer();
+  const next = route();
+  const withoutTab = (params) => { const copy = new URLSearchParams(params); copy.delete('tab'); copy.sort(); return copy.toString(); };
+  const tabs = WORKSPACE_TABS[next.view];
+  if (tabs && state.view === next.view
+      && $('#view-root')?.dataset.view === next.view && $(`#${next.view}-tab-${tabs[0][0]}`)
+      && withoutTab(state.params) === withoutTab(next.params)) {
+    state.params = next.params;
+    activateWorkspaceTab(next.view, workspaceTab(next.view), { updateUrl: false });
+    return;
+  }
+  return loadView();
+}
+const WATCH_STATES = Object.freeze({ queued: 'Đang chờ', backfill: 'Đang thu thập lịch sử', watching: 'Đang theo dõi tin mới', pausing: 'Đang dừng', paused: 'Đã dừng', error: 'Lỗi theo dõi' });
+function watchTimeline(item, now) {
+  const start = Date.parse(item.since), current = Date.parse(now), last = Date.parse(item.last_message_at);
+  const percent = Number.isFinite(start) && Number.isFinite(current) && current > start && Number.isFinite(last)
+    ? Math.max(0, Math.min(100, 100 * (last - start) / (current - start))) : 0;
+  return `<div class="watch-timeline"><div class="watch-time-labels"><span>Từ ${esc(date(item.since))}</span><span>Hiện tại ${esc(date(now))}</span></div><progress max="100" value="${percent.toFixed(2)}" aria-label="Mốc thời gian của tin đã lưu" aria-valuetext="${esc(item.last_message_at ? date(item.last_message_at) : 'Chưa lưu tin nào')}"></progress><div class="watch-cursor">${item.last_message_at ? `Tin gần nhất: ${esc(date(item.last_message_at))}` : 'Chưa lưu tin nào trong khoảng theo dõi.'}</div></div>`;
+}
+function watchErrorMessage(item) {
+  const messages = { interrupted: 'Máy chủ đã khởi động lại. Bấm Tiếp tục để theo dõi từ mốc đã lưu.', flood_wait: 'Telegram đang giới hạn tần suất.', source_identity_mismatch: 'Danh tính nguồn đã thay đổi. Lượt theo dõi đã dừng.', source_unavailable: 'Nguồn hoặc cơ sở dữ liệu không còn khả dụng.', watch_failed: 'Chưa thể tiếp tục theo dõi. Kiểm tra phiên Telegram rồi thử lại.' };
+  return (messages[item.error] || 'Lượt theo dõi gặp lỗi. Kiểm tra phiên Telegram và nguồn thu thập.') + (item.retry_at ? ` Thử lại sau ${date(item.retry_at)}.` : '');
+}
+function watchCard(item, now) {
+  const status = WATCH_STATES[item.status] || 'Chưa rõ trạng thái';
+  const stopped = ['paused', 'error'].includes(item.status);
+  const action = stopped ? 'watch-resume' : 'watch-pause';
+  return `<article class="watch-card" data-watch-id="${esc(item.id)}"><div class="watch-card-header"><div><h3>${esc(item.source_title || item.source_username || `Nguồn #${item.source_id}`)}</h3><span class="muted">Lượt #${esc(String(item.id).slice(0, 8))}</span></div>${badge(status, item.status === 'error' ? 'danger' : stopped ? 'neutral' : 'blue')}</div>${watchTimeline(item, now)}<div class="watch-receipt"><div><span class="muted">Số tin đã lưu</span><strong>${number(item.collected_count)}</strong></div><div class="watch-last-message"><span class="muted">Tin vừa thu thập</span><p>${esc(item.last_text ? String(item.last_text).slice(0, 600) : item.last_message_at ? 'Tin không có nội dung chữ.' : 'Đang chờ tin đầu tiên.')}</p></div></div>${item.error ? `<p class="watch-error" role="status">${esc(watchErrorMessage(item))}</p>` : ''}<div class="watch-card-actions">${button(stopped ? 'Tiếp tục theo dõi' : item.status === 'pausing' ? 'Đang dừng…' : 'Dừng theo dõi', action, `data-id="${esc(item.id)}"${item.status === 'pausing' || state.watchActions.has(String(item.id)) ? ' disabled' : ''}`, stopped)}<button type="button" class="btn watch-delete-button" data-action="watch-delete" data-id="${esc(item.id)}"${state.watchActions.has(String(item.id)) ? ' disabled' : ''}>${icon('trash')}<span>Xóa lượt</span></button></div></article>`;
+}
+function watchListMarkup() {
+  const data = state.watchesDb === state.db ? state.watches : null;
+  return list(data?.items).map((item) => watchCard(item, data.now)).join('')
+    || '<div class="watch-empty">Chưa có lượt theo dõi. Chọn nguồn và mốc bắt đầu để tạo lượt đầu tiên.</div>';
+}
+function watchPanel() {
+  return panel('Thu thập và theo dõi dài hạn', '', `<div id="watch-error" class="watch-error" role="status"${state.watchError ? '' : ' hidden'}>${esc(state.watchError)}</div><div id="watch-list" class="watch-list" aria-live="off">${watchListMarkup()}</div><div class="watch-create-action"><button type="button" class="btn watch-add-button" data-action="watch-create">${icon('plus-circle')}<span>Tạo lượt theo dõi</span></button></div>`);
+}
+function watchViewVisible() { return state.view === 'collection' && collectionTab() === 'watch' && !document.hidden; }
+function stopWatchPoll() { clearTimeout(state.watchTimer); state.watchTimer = null; }
+function scheduleWatchPoll() {
+  stopWatchPoll();
+  if (watchViewVisible() && !state.watchPolling) state.watchTimer = setTimeout(pollWatches, 2000);
+}
+function updateWatchList() {
+  const root = $('#watch-list');
+  if (!root || state.view !== 'collection') return;
+  const focused = document.activeElement?.closest('[data-action]');
+  const action = focused?.dataset.action, id = focused?.dataset.id;
+  root.innerHTML = watchListMarkup();
+  const error = $('#watch-error');
+  if (error) { error.textContent = state.watchError; error.hidden = !state.watchError; }
+  if (id && action) {
+    const controls = $$('[data-action]', root);
+    (controls.find((node) => node.dataset.id === id && node.dataset.action === action)
+      || controls.find((node) => node.dataset.id === id))?.focus({ preventScroll: true });
+  }
+}
+async function pollWatches() {
+  stopWatchPoll();
+  if (!watchViewVisible() || state.watchPolling) return;
+  state.watchPolling = true;
+  const db = state.db, revision = state.revision;
+  try {
+    const data = await api('watches');
+    if (db !== state.db || revision !== state.revision || state.view !== 'collection') return;
+    state.watches = data; state.watchesDb = db; state.watchError = '';
+    updateWatchList();
+  } catch (error) {
+    if (db === state.db && revision === state.revision) {
+      state.watchError = `Chưa cập nhật được tiến trình: ${error.message}`;
+      updateWatchList();
+    }
+  } finally { state.watchPolling = false; scheduleWatchPoll(); }
+}
+function watchCreateForm() {
+  const data = state.watchesDb === state.db ? state.watches : null;
+  const sources = list(data?.sources);
+  const labels = sources.map(messageSourceLabel);
+  const options = sources.map((source, index) => [String(source.id), labels.filter((label) => label === labels[index]).length > 1 ? `${labels[index]} (#${source.id})` : labels[index]]);
+  const now = new Date(), pad = (value) => String(value).padStart(2, '0');
+  const day = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+  const time = `${pad(now.getHours())}:${pad(now.getMinutes())}`;
+  return `<form data-form="watch-create" id="watch-create-form"><h2 id="watch-create-title">Tạo lượt theo dõi</h2><div class="form-grid">${field('watch-source', 'Tên nguồn', `<select id="watch-source" name="source_id" required>${selectOptions([['', 'Chọn nguồn'], ...options])}</select>`)}${field('watch-since-date', 'Từ ngày', textInput('watch-since-date', 'since_date', day, 'type="date" required'))}${field('watch-since-time', 'Từ giờ', textInput('watch-since-time', 'since_time', time, 'type="time" step="60" required'))}</div><p class="muted">Lấy tin từ mốc đã chọn, rồi tiếp tục theo dõi tin mới. Không chạy Jev hoặc mô hình thị giác.</p>${!sources.length ? '<p class="watch-error">Chưa có nguồn đã thu thập để chọn.</p>' : ''}<div class="form-actions"><button type="submit" class="btn btn--primary"${sources.length ? '' : ' disabled'}>Tạo lượt theo dõi</button>${button('Hủy', 'watch-create-close')}</div><p class="field-error" data-form-error role="alert" hidden></p></form>`;
+}
+function openWatchCreate(trigger) {
+  if (state.watchesDb !== state.db || !state.watches) { toast('Danh sách nguồn chưa sẵn sàng. Hãy thử lại.', true); return; }
+  state.watchCreate = { db: state.db }; state.watchTrigger = trigger;
+  $('#watch-create-content').innerHTML = watchCreateForm();
+  $('#watch-create').showModal(); $('#watch-source')?.focus();
+}
+function closeWatchCreate() { $('#watch-create')?.close(); state.watchCreate = null; }
+async function submitWatchCreate(form, raw) {
+  const context = state.watchCreate;
+  if (!context || context.db !== state.db || !$('#watch-create')?.open) { formError(form, 'Cơ sở dữ liệu đã thay đổi. Hãy mở lại cửa sổ.'); return; }
+  const source = list(state.watches?.sources).find((item) => String(item.id) === String(raw.source_id));
+  const range = collectRangeParams({ since: raw.since_date, sinceTime: raw.since_time });
+  if (!source) { formError(form, 'Chọn một nguồn trong danh sách.'); return; }
+  if (!raw.since_date || !raw.since_time || range.error) { formError(form, range.error || 'Chọn đủ ngày và giờ bắt đầu.'); return; }
+  if (Date.parse(range.params.since) > Date.now()) { formError(form, 'Mốc bắt đầu không được ở tương lai.'); return; }
+  const submit = $('[type="submit"]', form);
+  form.dataset.busy = 'true'; if (submit) submit.disabled = true;
+  try {
+    await api('watches', { method: 'POST', body: { db: context.db, source_id: Number(source.id), since: range.params.since } });
+    closeWatchCreate();
+    if (state.db === context.db) await pollWatches();
+    toast('Đã tạo lượt theo dõi.');
+  } catch (error) { formError(form, error.message); }
+  finally { form.dataset.busy = 'false'; if (submit) submit.disabled = false; }
+}
+async function changeWatchState(id, action, trigger) {
+  if (!/^[a-f0-9]{32}$/.test(String(id)) || !['pause', 'resume', 'delete'].includes(action)) return;
+  if (state.watchActions.has(id)) return;
+  const db = state.db;
+  if (action === 'delete') {
+    const item = state.watchesDb === db && list(state.watches?.items).find((watch) => watch.id === id);
+    if (!item) { toast('Danh sách lượt đã thay đổi. Hãy thử lại.', true); return; }
+    const name = item.source_title || item.source_username || `Nguồn #${item.source_id}`;
+    if (!window.confirm(`Xóa lượt theo dõi của ${name}?\nLượt đang chạy sẽ dừng. Tin đã thu thập vẫn được giữ nguyên.\nKhông thể khôi phục lượt và mốc theo dõi sau khi xóa.`)) return;
+    if (state.db !== db) return;
+  }
+  state.watchActions.add(id); trigger.disabled = true;
+  try {
+    const result = await api(`watches/${id}/${action}`, { method: 'POST', body: { db } });
+    if (action === 'delete') {
+      if (result?.deleted !== true || result.id !== id) throw new Error('Chưa xác nhận được lượt đã xóa. Hãy cập nhật danh sách rồi thử lại.');
+      if (state.db === db && state.watchesDb === db) {
+        state.watches = { ...state.watches, items: list(state.watches.items).filter((item) => item.id !== id) };
+        const focused = document.activeElement?.closest('[data-action]');
+        const restoreFocus = document.activeElement === document.body || document.activeElement === trigger || focused?.dataset.id === id;
+        updateWatchList();
+        if (restoreFocus && watchViewVisible() && !$('#watch-create')?.open) $('[data-action="watch-create"]')?.focus({ preventScroll: true });
+        toast('Đã xóa lượt theo dõi. Tin đã thu thập vẫn được giữ nguyên.');
+      }
+    }
+  } finally {
+    state.watchActions.delete(id); trigger.disabled = false;
+    if (state.db === db) await pollWatches();
+  }
+}
+async function renderCollection(signal) {
   const config = state.bootstrap?.config || {};
   if (!state.resultsLoaded) {
     state.resultsLoaded = true;
@@ -510,64 +1127,20 @@ async function renderCollection() {
       if (!state.searchResults.length) await fetchSourceResults();
     } catch (error) { state.resultsLoaded = false; }
   }
-  return `<div class="section-stack">${keyWarning()}${info('Thu thập sử dụng mạng. Khi bật Jev, nội dung tin nhắn có thể được gửi tới nhà cung cấp mô hình và phát sinh chi phí. Bạn sẽ xác nhận trước khi gửi.')}${collectSearchPanel(config)}${collectSourcesPanel()}${collectRunPanel()}${panel('Theo dõi một cửa sổ', 'Telegram API · tự dừng theo thời gian hoặc số tin mới.', `<form data-form="watch" id="watch-form"><div class="form-grid">${collectFields('watch', true)}</div><div class="info-banner"><span data-budget="watch">Ngân sách Jev: tối đa 10 yêu cầu cho 1 chu kỳ.</span></div>${formEnd('Bắt đầu theo dõi', 'Dừng tác vụ đang chạy trong mục Tác vụ.', false)}</form>`)}</div>`;
+  const db = state.db;
+  if (state.watchesDb !== db) { state.watches = null; state.watchError = ''; }
+  try {
+    const data = await api('watches', { signal });
+    if (db === state.db) { state.watches = data; state.watchesDb = db; state.watchError = ''; }
+  } catch (error) { if (error.name === 'AbortError') throw error; state.watchError = `Chưa tải được lượt theo dõi: ${error.message}`; }
+  const watch = watchPanel();
+  return `<div class="collection-workspace section-stack">${collectionTabs()}${keyWarning()}${info('Thu thập sử dụng mạng. Khi bật Jev, nội dung tin nhắn có thể được gửi tới nhà cung cấp mô hình và phát sinh chi phí. Bạn sẽ xác nhận trước khi gửi.')}${collectionTabPanel('search', collectSearchPanel(config))}${collectionTabPanel('selected', collectSourcesPanel() + collectRunPanel())}${collectionTabPanel('watch', watch)}</div>`;
 }
 function needsClassification(message) {
   return message.classification_status !== 'success' || Boolean(message.classification_stale);
 }
 function classifyMessageParams(id) {
   return { message_ids: [Number(id)], limit: 1 };
-}
-function classifyFiltersParams(filters = {}) {
-  const limit = Math.max(1, Math.min(100, Number(filters.limit) || 10));
-  const sizes = [20, 50, 100];
-  const requested = Number(filters.page_size) || 20;
-  const pageSize = sizes.includes(requested) ? requested : 20;
-  const offset = Math.max(0, Number(filters.offset) || 0);
-  return {
-    limit,
-    page_size: pageSize,
-    offset,
-    query: String(filters.query || '').slice(0, 256),
-    username: String(filters.username || '').slice(0, 100),
-    include_demo: Boolean(filters.include_demo),
-    recheck: Boolean(filters.recheck),
-  };
-}
-function classifyTable(items) {
-  const rows = list(items).map((message) => `<tr>
-    <td data-label="Nguồn"><div class="source-name">${esc(sourceHandle(message))}</div><div class="source-meta">${esc(message.channel_title || '')}</div></td>
-    <td data-label="Nội dung" class="text-cell">${esc(String(message.text || '(Tin không có nội dung chữ)').slice(0, 180))}</td>
-    <td data-label="Kết quả Jev">${labelBadge(message.label, message.classification_stale ? 'stale' : message.classification_status)}</td>
-    <td data-label="Heuristic"><span class="risk-score">${number(message.score)}</span><div class="source-meta">${esc(message.level ? LEVEL_LABELS[message.level] || message.level : 'Chưa chấm')}</div></td>
-    <td data-label="Thời gian" class="source-meta">${esc(date(message.posted_at || message.collected_at))}</td>
-    <td data-label="Hành động">${needsClassification(message) ? button('Phân loại', 'classify-message', `data-id="${esc(message.id)}"`) : '<span class="muted">Đã có nhãn</span>'}</td>
-  </tr>`).join('');
-  if (!rows) return empty('Không còn tin chưa phân loại', 'Đổi bộ lọc hoặc thu thập thêm nguồn mới.');
-  return `<div class="table-wrap"><table class="data-table classify-table"><thead><tr><th>Nguồn</th><th>Nội dung</th><th>Kết quả Jev</th><th>Heuristic</th><th>Thời gian</th><th>Hành động</th></tr></thead><tbody>${rows}</tbody></table></div>`;
-}
-async function renderClassify(signal) {
-  const filters = state.classifyFilters || (state.classifyFilters = {});
-  const params = classifyFiltersParams(filters);
-  const query = new URLSearchParams({ label: 'unclassified', limit: String(params.page_size), offset: String(params.offset) });
-  if (params.query) query.set('query', params.query);
-  if (params.username) query.set('username', params.username);
-  const [data, sources] = await Promise.all([
-    api(`messages?${query}`, { signal }),
-    api('sources', { signal }),
-  ]);
-  const options = [['', 'Tất cả nguồn']].concat(list(sources.items)
-    .filter((item) => item.username)
-    .map((item) => [item.username, `@${String(item.username).replace(/^@/, '')}`]));
-  const form = `<form id="classify-filter-form" data-form="classify-filter"><div class="form-grid">
-    ${field('classify-query', 'Tìm trong tin nhắn', textInput('classify-query', 'query', params.query, 'type="search" maxlength="256" placeholder="Nội dung cần rà soát…"'))}
-    ${field('classify-username', 'Lọc theo nguồn', `<select id="classify-username" name="username">${selectOptions(options, params.username)}</select>`)}
-    ${field('classify-limit', 'Số tin phân loại mỗi lần', textInput('classify-limit', 'limit', params.limit, 'type="number" min="1" max="100" required'), 'Mỗi tin có thể tạo một yêu cầu mô hình; có thể phát sinh chi phí.')}
-    ${field('classify-page-size', 'Số dòng mỗi trang', `<select id="classify-page-size" name="page_size">${selectOptions([['20', '20 dòng'], ['50', '50 dòng'], ['100', '100 dòng']], String(params.page_size))}</select>`)}
-    ${check('classify-demo', 'include_demo', 'Cho phép phân loại dữ liệu thử', params.include_demo)}
-    ${check('classify-recheck', 'recheck', 'Gửi lại cả tin đã có nhãn', params.recheck)}
-  </div><div class="form-actions"><button type="submit" class="btn btn--secondary">Lọc tin nhắn</button><button type="button" class="btn" data-action="classify-unclassified">Phân loại tin chưa phân loại</button></div></form>`;
-  return `<div class="section-stack">${keyWarning()}${panel('Tìm kiếm & lọc theo nguồn', 'Chỉ gửi tin nhắn đã lưu. Dữ liệu thử bị loại trừ nếu chưa bật cho phép.', form)}${panel('Bảng tin nhắn', `${number(data.total ?? list(data.items).length)} tin chưa phân loại`, `${classifyTable(data.items)}<div class="pagination"><span class="muted">${data.total ? `${number(params.offset + 1)}–${number(Math.min(params.offset + list(data.items).length, Number(data.total) || 0))}` : '0'} / ${number(data.total ?? 0)} tin</span><div class="quick-actions">${button('Trang trước', 'classify-page', `data-offset="${Math.max(0, params.offset - params.page_size)}"${params.offset === 0 ? ' disabled' : ''}`)}${button('Trang sau', 'classify-page', `data-offset="${params.offset + params.page_size}"${params.offset + params.page_size >= (Number(data.total) || 0) ? ' disabled' : ''}`)}${button('Mở kho tin nhắn', 'messages')}</div></div>`)}</div>`;
 }
 async function renderProfiles(signal) {
   const query = state.params.get('query') || '';
@@ -577,17 +1150,95 @@ async function renderProfiles(signal) {
     const hit = wanted && [item.username, item.title].some((value) => String(value || '').replace(/^@/, '').toLowerCase() === wanted);
     return `<tr${hit ? ' class="row-highlight"' : ''}><td><div class="source-name">${esc(item.title || item.username || 'Hồ sơ không có tên')}</div><div class="source-meta">${esc(item.username ? `@${String(item.username).replace(/^@/, '')}` : '')}</div></td><td>${esc(item.kind || '—')}</td><td class="text-cell">${esc(item.bio || 'Chưa có giới thiệu')}</td><td>${number(item.participants_count)}</td><td>${esc(Array.isArray(item.common_groups) ? item.common_groups.map((group) => typeof group === 'string' ? group : group.title || group.username || '').join(', ') : item.common_groups || '—')}</td><td>${esc(item.phone || 'Không công khai')}</td></tr>`;
   }).join('');
-  return `<div class="section-stack"><div class="split-grid">${panel('Tra cứu username hoặc ID', 'Chỉ dùng thông tin công khai; ID số cần backend Telegram API.', `<form data-form="lookup"><div class="form-grid">${field('lookup-users', 'Username hoặc ID cần tra cứu', textInput('lookup-users', 'username', '', 'required maxlength="100" placeholder="@username hoặc 123456789"'), 'ID số (ví dụ 123456789 hoặc -100...) chỉ tra được bằng Telegram API.', true)}${backendField('lookup')}${sessionField('lookup')}</div>${formEnd('Tra cứu hồ sơ', 'Cần mạng; kết quả sẽ được ghi vào SQLite.')}</form>`)}${panel('Tìm hồ sơ theo từ khóa', 'Gửi tác vụ tìm kiếm, không suy đoán thông tin riêng tư.', `<form data-form="search"><div class="form-grid">${field('profile-search-query', 'Từ khóa tìm kiếm', textInput('profile-search-query', 'keyword', '', 'required maxlength="200"'))}${field('profile-search-limit', 'Giới hạn kết quả', textInput('profile-search-limit', 'limit', 20, 'type="number" min="1" max="100" required'))}${field('profile-search-backend', 'Phương thức tìm kiếm', '<select id="profile-search-backend" name="backend"><option value="api">Telegram API · phiên có sẵn</option></select>')}${sessionField('profile-search')}</div>${formEnd('Tìm hồ sơ', 'Tác vụ có thể dùng mạng.', false)}</form>`)}</div>${panel('Hồ sơ đã lưu', `${number(data.total)} hồ sơ phù hợp`, `<form data-form="profiles-filter" class="toolbar">${field('profiles-filter-query', 'Tìm trong hồ sơ đã lưu', textInput('profiles-filter-query', 'query', query, 'type="search" maxlength="256"'))}<button type="submit" class="btn btn--secondary">Lọc hồ sơ</button></form>${rows ? `<div class="table-wrap"><table class="data-table"><thead><tr><th>Hồ sơ</th><th>Loại</th><th>Giới thiệu công khai</th><th>Thành viên</th><th>Nhóm chung đã lưu</th><th>Điện thoại đã lưu</th></tr></thead><tbody>${rows}</tbody></table></div>` : empty('Chưa có hồ sơ phù hợp', 'Tra cứu một username/ID hoặc đổi từ khóa lọc.')}`)}</div>`;
+  return `<div class="section-stack"><div class="split-grid">${panel('Tra cứu username hoặc ID', 'Chỉ dùng thông tin công khai qua Telegram API.', `<form data-form="lookup"><div class="form-grid">${field('lookup-users', 'Username hoặc ID cần tra cứu', textInput('lookup-users', 'username', '', 'required maxlength="100" placeholder="@username hoặc 123456789"'), 'ID số (ví dụ 123456789 hoặc -100...) chỉ tra được bằng Telegram API.', true)}</div>${formEnd('Tra cứu hồ sơ', 'Cần mạng; kết quả sẽ được ghi vào SQLite.')}</form>`)}${panel('Tìm hồ sơ theo từ khóa', 'Gửi tác vụ tìm kiếm, không suy đoán thông tin riêng tư.', `<form data-form="search"><div class="form-grid">${field('profile-search-query', 'Từ khóa tìm kiếm', textInput('profile-search-query', 'keyword', '', 'required maxlength="200"'))}${field('profile-search-limit', 'Giới hạn kết quả', textInput('profile-search-limit', 'limit', 20, 'type="number" min="1" max="100" required'))}</div>${formEnd('Tìm hồ sơ', 'Tác vụ có thể dùng mạng.', false)}</form>`)}</div>${panel('Hồ sơ đã lưu', `${number(data.total)} hồ sơ phù hợp`, `<form data-form="profiles-filter" class="toolbar">${field('profiles-filter-query', 'Tìm trong hồ sơ đã lưu', textInput('profiles-filter-query', 'query', query, 'type="search" maxlength="256"'))}<button type="submit" class="btn btn--secondary">Lọc hồ sơ</button></form>${rows ? `<div class="table-wrap"><table class="data-table"><thead><tr><th>Hồ sơ</th><th>Loại</th><th>Giới thiệu công khai</th><th>Thành viên</th><th>Nhóm chung đã lưu</th><th>Điện thoại đã lưu</th></tr></thead><tbody>${rows}</tbody></table></div>` : empty('Chưa có hồ sơ phù hợp', 'Tra cứu một username/ID hoặc đổi từ khóa lọc.')}`)}</div>`;
 }
 const OCR_LANGUAGES = [['vie+eng', 'Tiếng Việt + Tiếng Anh'], ['vie', 'Tiếng Việt'], ['eng', 'Tiếng Anh']];
-function ocrLanguageField(prefix) {
-  return field(`${prefix}-ocr-language`, 'Ngôn ngữ chữ trong ảnh (OCR)', `<select id="${prefix}-ocr-language" name="ocr_language">${selectOptions(OCR_LANGUAGES, 'vie+eng')}</select>`);
+function ocrLanguageField(prefix, value = 'vie+eng') {
+  return field(`${prefix}-ocr-language`, 'Ngôn ngữ chữ trong ảnh (OCR)', `<select id="${prefix}-ocr-language" name="ocr_language">${selectOptions(OCR_LANGUAGES, value)}</select>`);
 }
-function ocrDetails(ocr) {
-  if (!ocr || typeof ocr !== 'object') return info('Chưa có OCR cục bộ trong bản ghi này. Bản ghi cũ không tự được phân tích lại. Không có chữ OCR không đồng nghĩa nội dung an toàn.');
-  const frames = list(ocr.frames);
-  const frameRows = frames.map((frame) => `<div class="detail-block"><h4>Khung hình tại ${esc(frame.timestamp ?? '?')} giây</h4><pre class="detail-text">${esc(frame.text || 'Không nhận diện được chữ tại khung hình này.')}</pre><details><summary>Từ và độ tin cậy trong khung hình</summary><pre class="detail-text">${esc(pretty(list(frame.words)))}</pre></details></div>`).join('');
-  return `<div class="detail-block"><h3>OCR cục bộ · chữ được nhận diện</h3>${statusBadge(ocr.status)}<p class="hint">Giới hạn hiển thị: 16.000 ký tự mỗi trường. Bằng chứng OCR có thể bị cắt trong dashboard.</p><dl class="meta-list"><dt>Engine</dt><dd>${esc(ocr.provider || ocr.engine || 'Chưa ghi nhận')} ${esc(ocr.version || '')}</dd><dt>Ngôn ngữ</dt><dd>${esc(list(ocr.languages).join(' + ') || 'Chưa ghi nhận')}</dd></dl>${ocr.error_code ? `<p class="field-error">${esc(ocr.error_code)}</p>` : ''}<pre class="detail-text ocr-text">${esc(ocr.text || 'Không nhận diện được chữ. Đây không phải bằng chứng ảnh không có chữ hay nội dung an toàn.')}</pre>${frameRows}<details class="ocr-diagnostics"><summary>Engine, tiền xử lý và giới hạn OCR</summary><pre class="detail-text">${esc(pretty({ image: ocr.image, preprocessing: ocr.preprocessing, limitations: ocr.limitations, error_code: ocr.error_code, errors: ocr.errors }))}</pre></details>${info('Tesseract chỉ nhận diện chữ, không hiểu ngữ cảnh hay cảnh trong ảnh. Độ tin cậy OCR không phải điểm an toàn hoặc mức tin cậy của Jev.')}</div>`;
+function mediaSeconds(value) {
+  if (typeof value !== 'number' && !(typeof value === 'string' && /^\d+(?:\.\d+)?$/.test(value))) return null;
+  const time = Number(value);
+  return Number.isFinite(time) && time >= 0 ? time : null;
+}
+function mediaTimestamp(value) {
+  const time = mediaSeconds(value);
+  if (time === null) return 'Chưa rõ thời điểm';
+  const ticks = Math.round(time * 1000), seconds = Math.floor(ticks / 1000);
+  const hours = Math.floor(seconds / 3600), minutes = Math.floor(seconds / 60) % 60;
+  const fraction = ticks % 1000 ? `.${String(ticks % 1000).padStart(3, '0').replace(/0+$/, '')}` : '';
+  return `${hours ? `${String(hours).padStart(2, '0')}:` : ''}${String(minutes).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}${fraction}`;
+}
+const mediaText = (value) => typeof value === 'string' ? value.trim() : '';
+function mediaStageNote(stage, noun, hasText = false) {
+  if (!stage || typeof stage !== 'object') return hasText ? '' : `Chưa có kết quả ${noun}.`;
+  if (stage.status === 'error') return `${noun} gặp lỗi${stage.reason || stage.error_code ? ` (${stage.reason || stage.error_code})` : ''}.${hasText ? ' Chỉ hiển thị phần đã lưu trước lỗi.' : ' Chưa có nội dung cho phần này.'}`;
+  if (stage.status === 'skipped') return `Chưa chạy ${noun} trong bản phân tích này.`;
+  if (stage.status === 'no_audio') return 'Bản phân tích không ghi nhận luồng âm thanh.';
+  if (hasText) return '';
+  return stage.status === 'success' ? `Không có nội dung ${noun} được ghi nhận ở phần này.` : `Chưa có kết quả ${noun}.`;
+}
+function mediaDisclosure(label, content, stage, noun) {
+  const note = mediaStageNote(stage, noun, Boolean(content));
+  const state = stage?.status === 'error' ? 'Có lỗi' : stage?.status === 'skipped' ? 'Chưa chạy' : !content ? 'Chưa có nội dung' : '';
+  return `<details class="media-disclosure"><summary><span>${esc(label)}</span>${state ? `<span class="media-disclosure-state">${esc(state)}</span>` : ''}</summary><div class="media-disclosure-body">${note ? `<p class="media-evidence-note${stage?.status === 'error' ? ' media-evidence-note--error' : ''}">${esc(note)}</p>` : ''}${content}</div></details>`;
+}
+function mediaParagraphs(texts) {
+  return texts.filter(Boolean).map((text) => `<p class="media-evidence-text">${esc(text)}</p>`).join('');
+}
+function mediaAnalysisHeader(kind, analysis, classifications) {
+  return `<header class="media-result-header"><div><h3>Bản phân tích #${esc(analysis.id)}</h3>${statusBadge(analysis.status)}</div><div class="media-result-verdicts">${mediaClassifications(kind, analysis, classifications)}</div></header>${analysis.error_code ? `<p class="media-evidence-note media-evidence-note--error">${esc(analysis.error_code)} · Chỉ hiển thị nội dung đã lưu.</p>` : ''}${analysis.status === 'partial' ? '<p class="media-evidence-note">Bản phân tích thiếu một phần. Phần chưa xử lý không có nghĩa nội dung an toàn.</p>' : ''}`;
+}
+function imageDetails(analysis, classifications) {
+  const url = safeMediaUrl(analysis.source_url);
+  const visionText = list(analysis.vision?.frames).map((frame) => mediaText(frame?.description));
+  return `${mediaAnalysisHeader('image', analysis, classifications)}<figure class="media-evidence-card media-evidence-card--image">${url ? `<img class="media-evidence-image" src="${esc(url)}" alt="Ảnh của bản phân tích #${esc(analysis.id)}" loading="lazy">` : '<div class="media-evidence-missing">Ảnh gốc không còn khả dụng. Nội dung trích xuất vẫn được giữ bên dưới.</div>'}<figcaption class="media-evidence-caption">${mediaDisclosure('Văn bản OCR', mediaParagraphs([mediaText(analysis.ocr?.text)]), analysis.ocr, 'OCR')}${mediaDisclosure('Mô tả thị giác', mediaParagraphs(visionText), analysis.vision, 'thị giác')}</figcaption></figure>`;
+}
+function videoEvidence(analysis) {
+  const local = analysis.local_ocr, visual = analysis.vision, transcript = analysis.transcript;
+  const times = [...list(analysis.frames).map((f) => f?.timestamp), ...list(analysis.evidence?.frames_sampled),
+    ...list(local?.frames).map((f) => f?.timestamp), ...list(visual?.frames).map((f) => f?.timestamp)]
+    .map(mediaSeconds).filter((time) => time !== null).sort((a, b) => a - b);
+  const frames = [];
+  for (const time of times) if (!frames.length || Math.abs(time - frames.at(-1).timestamp) > 0.001) frames.push({ timestamp: time, url: '', speech: [], ocr: [], vision: [] });
+  const atTime = (time) => time === null ? null : frames.find((frame) => Math.abs(frame.timestamp - time) <= 0.001);
+  for (const raw of list(analysis.frames)) {
+    const url = safeMediaUrl(raw?.url), time = mediaSeconds(raw?.timestamp);
+    if (!url) continue;
+    const frame = atTime(time);
+    if (frame) frame.url ||= url;
+    else frames.push({ timestamp: null, url, speech: [], ocr: [], vision: [] });
+  }
+  const unassignedOcr = [], unassignedVision = [];
+  for (const [raws, key, field, unassigned] of [[list(local?.frames), 'ocr', 'text', unassignedOcr], [list(visual?.frames), 'vision', 'description', unassignedVision]]) {
+    for (const raw of raws) {
+      const text = mediaText(raw?.[field]);
+      if (!text) continue;
+      const frame = atTime(mediaSeconds(raw?.timestamp));
+      if (frame) frame[key].push(text); else unassigned.push(text);
+    }
+  }
+  const duration = mediaSeconds(analysis.sampling?.video_duration ?? analysis.evidence?.duration_seconds);
+  // Sampling timestamps, including missing thumbnails, bound speech windows. Never join by array index.
+  const timed = frames.filter((frame) => frame.timestamp !== null);
+  timed.forEach((frame, index) => { frame.end = timed[index + 1]?.timestamp ?? (duration !== null && duration > frame.timestamp ? duration : Infinity); });
+  const speechUnassigned = [];
+  for (const raw of list(transcript?.segments)) {
+    const text = mediaText(raw?.text), start = mediaSeconds(raw?.start), end = mediaSeconds(raw?.end);
+    if (!text) continue;
+    const segment = { text, start, end };
+    if (start === null || end === null || end < start) { speechUnassigned.push(segment); continue; }
+    const matching = timed.filter((frame) => end === start ? start >= frame.timestamp && start < frame.end : start < frame.end && end > frame.timestamp);
+    matching.forEach((frame) => frame.speech.push(segment));
+    // Keep segments outside sampled ranges available instead of assigning them to a nearby image.
+    if (!matching.length || start < timed[0]?.timestamp || (duration !== null && end > duration)) speechUnassigned.push(segment);
+  }
+  const fullText = !list(transcript?.segments).some((s) => mediaText(s?.text)) ? mediaText(typeof transcript === 'string' ? transcript : transcript?.text) : '';
+  const fullOcr = !list(local?.frames).some((f) => mediaText(f?.text)) ? mediaText(local?.text) : '';
+  return { frames, speechUnassigned, fullText, unassignedOcr, unassignedVision, fullOcr };
+}
+function speechParagraphs(segments) {
+  return segments.map((segment) => `<p class="media-evidence-text">${segment.start !== null && segment.end !== null && segment.end >= segment.start ? `<span class="media-segment-time">${esc(mediaTimestamp(segment.start))}–${esc(mediaTimestamp(segment.end))}</span>` : ''}${esc(segment.text)}</p>`).join('');
 }
 function mediaClassifications(kind, analysis, classifications) {
   const key = kind === 'image' ? 'image_analysis_id' : 'video_analysis_id';
@@ -598,41 +1249,95 @@ function mediaClassificationForm(kind, analyses) {
   const label = kind === 'image' ? 'ảnh' : 'video';
   return `<form data-form="${kind}_classify"><div class="form-grid">${field(`${kind}-classify-id`, 'Bản phân tích đã lưu', `<select id="${kind}-classify-id" name="${idField}" required>${selectOptions(analyses.length ? analyses.map((a) => [a.id, `#${a.id} · ${STATUS_NAMES[a.status] || a.status}`]) : [['', 'Chưa có phân tích']], state.params.get('analysis') || analyses[0]?.id)}</select>`)}</div>${formEnd(`Phân loại ${label} với Jev`, 'Một yêu cầu Jev cho bản phân tích được chọn; bản ghi thiếu một phần sẽ được đánh dấu khi gửi.')}</form>`;
 }
+function mediaLibrary(view, data) {
+  const allFiles = list(data?.files);
+  const sources = new Map(list(data?.sources).filter((source) => source && /^[1-9]\d*$/.test(String(source.id))).map((source) => [String(source.id), source]));
+  const sourceIds = (file) => list(file.source_ids).map(String).filter((id) => sources.has(id));
+  const linkedIds = new Set(allFiles.flatMap(sourceIds));
+  const options = [['', 'Tất cả nguồn']];
+  for (const [id, source] of sources) {
+    if (!linkedIds.has(id)) continue;
+    const identity = source.username ? `@${String(source.username).replace(/^@/, '')}` : `${SOURCE_KINDS[source.kind] || 'Nguồn'} ${source.telegram_id || id}`;
+    options.push([`source:${id}`, source.title ? `${source.title} · ${identity}` : identity]);
+  }
+  const labels = options.map(([, label]) => label);
+  for (const option of options) {
+    if (option[0] && labels.filter((label) => label === option[1]).length > 1) option[1] += ` · #${option[0].slice(7)}`;
+  }
+  if (allFiles.some((file) => !sourceIds(file).length)) options.push(['unlinked', 'Chưa gắn nguồn']);
+  const key = mediaDraftKey(view), saved = state.librarySources.get(key) || '';
+  const source = options.some(([value]) => value === saved) ? saved : '';
+  state.librarySources.set(key, source);
+  const files = allFiles.filter((file) => !source || (source === 'unlinked' ? !sourceIds(file).length : sourceIds(file).includes(source.slice(7))));
+  return { files, options, source };
+}
+function mediaLibraryControls(view, library, selected) {
+  const label = view === 'image' ? 'Ảnh' : 'Video';
+  return `<div class="media-library-filters">${field(`${view}-source-filter`, 'Nguồn thu thập', `<select id="${view}-source-filter">${selectOptions(library.options, library.source)}</select>`)}${field(`${view}-file-select`, label, `<select id="${view}-file-select" data-action="select-${view}"${library.files.length ? '' : ' disabled'}>${selectOptions(library.files.length ? library.files.map((file) => [file.path, view === 'image' ? file.path : (file.name || file.path)]) : [['', `Chưa có ${label.toLowerCase()}`]], selected)}</select>`)}</div>`;
+}
+async function changeMediaLibrarySource(view, value) {
+  state.librarySources.set(mediaDraftKey(view), value);
+  const { files } = mediaLibrary(view, view === 'image' ? state.images : state.videos);
+  const property = view === 'image' ? 'selectedImage' : 'selectedVideo';
+  if (!files.some((file) => file.path === state[property])) state[property] = files[0]?.path || '';
+  const path = $(`#${view}-analysis-path`);
+  if (path) path.value = state[property];
+  const db = state.db, loading = loadView({ quiet: true }), revision = state.revision;
+  await loading;
+  if (state.db === db && state.view === view && state.revision === revision) $(`#${view}-source-filter`)?.focus();
+}
 async function renderImage(signal) {
+  const revision = state.revision, db = state.db;
   const data = await api('images', { signal });
+  if (signal?.aborted || revision !== state.revision || db !== state.db) return '';
   state.images = data;
-  const files = list(data.files), analyses = list(data.analyses);
-  if (!files.some((file) => file.path === state.selectedImage)) state.selectedImage = files[0]?.path || '';
-  const selected = files.find((file) => file.path === state.selectedImage);
+  const files = list(data.files), analyses = list(data.analyses), libraryData = mediaLibrary('image', data);
+  if (!libraryData.files.some((file) => file.path === state.selectedImage)) state.selectedImage = libraryData.files[0]?.path || '';
+  const selected = libraryData.files.find((file) => file.path === state.selectedImage);
   const selectedId = state.params.get('analysis') || analyses[0]?.id;
   const analysis = analyses.find((item) => String(item.id) === String(selectedId));
   const config = state.bootstrap?.config || {};
+  const defaults = mediaDefaults();
   const preview = selected && mediaUrl(selected.path) ? `<img class="image-preview" src="${esc(mediaUrl(selected.path))}" alt="Ảnh cục bộ ${esc(selected.name)}">` : empty('Chưa có ảnh cục bộ', 'Đặt ảnh có quyền xử lý vào thư mục media rồi làm mới. Không nhận đường dẫn ngoài thư mục này.');
-  const savedPreview = analysis && safeMediaUrl(analysis.source_url) ? `<img class="image-preview" src="${esc(safeMediaUrl(analysis.source_url))}" alt="Ảnh của bản phân tích #${esc(analysis.id)}" loading="lazy">` : '';
-  const details = analysis ? `<div class="detail-grid${String(state.params.get('analysis')) === String(analysis.id) ? ' card-highlight' : ''}" id="analysis-${esc(analysis.id)}"><div class="detail-block"><h3>Bản phân tích #${esc(analysis.id)}</h3>${statusBadge(analysis.status)}<p>${esc(analysis.source_path || 'Không có media được phép')}</p>${savedPreview}<p class="hint">${esc(date(analysis.created_at))}</p><dl class="meta-list"><dt>SHA-256</dt><dd class="mono">${esc(analysis.source_sha256 || 'Chưa có')}</dd></dl>${analysis.error_code ? `<p class="field-error">${esc(analysis.error_code)}</p>` : ''}</div><div class="detail-block"><h3>Jev · đánh giá bằng chứng</h3>${mediaClassifications('image', analysis, data.classifications)}</div></div>${ocrDetails(analysis.ocr)}<div class="detail-block"><h3>Thị giác ngữ nghĩa · riêng với OCR</h3><pre class="detail-text">${esc(pretty(analysis.vision))}</pre></div><div class="detail-block"><h3>Bằng chứng và khoảng trống</h3><pre class="detail-text">${esc(pretty({ media: analysis.media, evidence: analysis.evidence }))}</pre></div>` : empty('Chưa có phân tích ảnh', 'Chạy OCR cục bộ để lưu chữ nhận diện và khoảng trống bằng chứng.');
-  return `<div class="section-stack">${keyWarning()}${info('OCR mặc định chỉ dùng Tesseract trên máy, không gọi mô hình. Bỏ qua thị giác ngữ nghĩa tạo kết quả thiếu một phần. Không có chữ nhận diện không có nghĩa ảnh an toàn.')}${!config.tesseract_available ? info('Chưa tìm thấy Tesseract trên PATH máy chủ. Nếu thiếu engine hoặc gói ngôn ngữ, tác vụ sẽ ghi lỗi rõ ràng; không tự tải gói.') : ''}<div class="split-grid">${panel('Thư viện ảnh', 'Quét tối đa 200 mục media, bỏ qua liên kết tượng trưng.', `${field('image-file-select', 'Ảnh cục bộ', `<select id="image-file-select" data-action="select-image">${selectOptions(files.length ? files.map((f) => [f.path, f.path]) : [['', 'Chưa có ảnh']], state.selectedImage)}</select>`)}${preview}`)}${panel('Đọc ảnh bằng OCR', 'PNG, JPEG, WebP · Việt + Anh mặc định · OCR 30 giây.', `<form data-form="image_analyze"><div class="form-grid">${field('image-analysis-path', 'Ảnh cần phân tích', `<select id="image-analysis-path" name="path" required>${selectOptions(files.length ? files.map((f) => [f.path, f.path]) : [['', 'Chưa có ảnh']], state.selectedImage)}</select>`)}${ocrLanguageField('image')}${check('image-vision', 'vision', 'Bật thêm thị giác ngữ nghĩa · theo cấu hình thị giác đã lưu', false, config.vision_configured ? '' : 'disabled')}${config.vision_remote ? check('image-allow-remote', 'allow_remote', 'Tôi đồng ý gửi ảnh tới model từ xa (có thể tính phí)', false, 'disabled') : ''}</div>${!config.vision_configured ? '<p class="hint">Chưa cấu hình thị giác. Để tùy chọn tắt nếu chỉ đọc chữ.</p>' : ''}${config.vision_remote ? info('Mô hình thị giác đang ở xa: ảnh sẽ rời máy này và có thể phát sinh chi phí. Cần tự xác nhận đồng ý cho từng tác vụ.') : ''}${formEnd('Chạy OCR ảnh', 'Không tự tải mô hình; quyền gửi ảnh tới endpoint từ xa phải được xác nhận riêng.')}</form>`)}</div>${panel('Phân tích ảnh đã lưu', `${number(analyses.length)} bản ghi gần đây`, `${analyses.length ? field('saved-image-analysis', 'Chọn bản phân tích', `<select id="saved-image-analysis">${selectOptions(analyses.map((a) => [a.id, `#${a.id} · ${a.source_path || 'Media không khả dụng'}`]), selectedId)}</select>`) : ''}${details}`)}${panel('Phân loại ảnh · hành động riêng', 'Jev nhận bằng chứng đã lưu; không tự gửi khi chạy OCR.', mediaClassificationForm('image', analyses))}</div>`;
+  const details = analysis ? `<div class="${String(state.params.get('analysis')) === String(analysis.id) ? 'card-highlight' : ''}" id="analysis-${esc(analysis.id)}">${imageDetails(analysis, data.classifications)}</div>` : empty('Chưa có phân tích ảnh', 'Chạy OCR cục bộ để lưu chữ nhận diện.');
+  const library = panel('Thư viện ảnh', '', `${mediaLibraryControls('image', libraryData, state.selectedImage)}${preview}`);
+  const analyze = `${keyWarning()}${info('OCR mặc định chỉ dùng Tesseract trên máy, không gọi mô hình. Bỏ qua thị giác ngữ nghĩa tạo kết quả thiếu một phần. Không có chữ nhận diện không có nghĩa ảnh an toàn.')}${!config.tesseract_available ? info('Chưa tìm thấy Tesseract trên PATH máy chủ. Nếu thiếu engine hoặc gói ngôn ngữ, tác vụ sẽ ghi lỗi rõ ràng; không tự tải gói.') : ''}${panel('Đọc ảnh bằng OCR', 'PNG, JPEG, WebP · Việt + Anh mặc định · OCR 30 giây.', `<form data-form="image_analyze"><div class="form-grid">${field('image-analysis-path', 'Ảnh cần phân tích', `<select id="image-analysis-path" name="path" required>${selectOptions(files.length ? files.map((f) => [f.path, f.path]) : [['', 'Chưa có ảnh']], state.selectedImage)}</select>`)}${ocrLanguageField('image', defaults.image.ocr_language)}${check('image-vision', 'vision', 'Bật thêm thị giác ngữ nghĩa · theo cấu hình thị giác đã lưu', config.vision_configured ? defaults.image.vision : false, config.vision_configured ? '' : 'disabled')}${config.vision_remote ? check('image-allow-remote', 'allow_remote', 'Tôi đồng ý gửi ảnh tới model từ xa (có thể tính phí)', false, 'disabled') : ''}</div>${!config.vision_configured ? '<p class="hint">Chưa cấu hình thị giác. Để tùy chọn tắt nếu chỉ đọc chữ.</p>' : ''}${config.vision_remote ? info('Mô hình thị giác đang ở xa: ảnh sẽ rời máy này và có thể phát sinh chi phí. Cần tự xác nhận đồng ý cho từng tác vụ.') : ''}${formEnd('Chạy OCR ảnh', 'Cấu hình gửi thành công được lưu làm mặc định cho lần sau. Không tự tải mô hình; quyền gửi ảnh tới endpoint từ xa phải xác nhận riêng.')}</form>`)}`;
+  const results = `${keyWarning()}${panel('Phân tích ảnh đã lưu', `${number(analyses.length)} bản ghi gần đây`, `${analyses.length ? field('saved-image-analysis', 'Chọn bản phân tích', `<select id="saved-image-analysis">${selectOptions(analyses.map((a) => [a.id, `#${a.id} · ${a.source_path || 'Media không khả dụng'}`]), selectedId)}</select>`) : ''}${details}`)}${panel('Phân loại ảnh · hành động riêng', 'Jev nhận bằng chứng đã lưu; không tự gửi khi chạy OCR.', mediaClassificationForm('image', analyses))}`;
+  return `<div class="image-workspace section-stack">${workspaceTabs('image')}${workspaceTabPanel('image', 'library', library)}${workspaceTabPanel('image', 'analyze', analyze)}${workspaceTabPanel('image', 'results', results)}</div>`;
 }
 function videoDetails(analysis, classifications) {
-  const frames = list(analysis.frames).map((frame) => {
-    const url = safeMediaUrl(frame.url);
-    return url ? `<div class="video-card"><img class="video-thumb" src="${esc(url)}" alt="Khung hình lấy mẫu tại ${esc(frame.timestamp ?? '?')} giây" loading="lazy"><span class="source-meta">${esc(frame.timestamp ?? '?')} giây</span></div>` : '';
+  const evidence = videoEvidence(analysis);
+  const cards = evidence.frames.map((frame) => {
+    const time = mediaTimestamp(frame.timestamp);
+    const speech = speechParagraphs(frame.speech);
+    const window = frame.timestamp === null ? '' : `Khoảng ${time}${Number.isFinite(frame.end) ? `–${mediaTimestamp(frame.end)}` : ' trở đi'}. Ghép theo thời gian, không gán lời nói cho cảnh.`;
+    return `<figure class="media-evidence-card" data-frame-time="${esc(frame.timestamp ?? 'unknown')}">${frame.url ? `<img class="media-evidence-image" src="${esc(frame.url)}" alt="Khung hình tại ${esc(time)}" loading="lazy">` : '<div class="media-evidence-missing">Không còn ảnh khung hình tại mốc này.</div>'}<figcaption class="media-evidence-caption"><h4 class="media-frame-time">${esc(time)}</h4>${mediaDisclosure('Văn bản giọng nói', `${speech && window ? `<p class="media-evidence-note">${esc(window)}</p>` : ''}${speech}`, analysis.transcript, 'lời nói')}${mediaDisclosure('Văn bản OCR', mediaParagraphs(frame.ocr), analysis.local_ocr, 'OCR')}${mediaDisclosure('Mô tả thị giác', mediaParagraphs(frame.vision), analysis.vision, 'thị giác')}</figcaption></figure>`;
   }).join('');
-  const matching = list(classifications).filter((item) => String(item.video_analysis_id) === String(analysis.id));
-  const verdicts = matching.map((item) => `<div class="activity-row">${labelBadge(item.label, item.status)}${statusBadge(item.status)}<span class="source-meta">${esc(item.model || '')} ${esc(item.error_code || '')}</span></div>`).join('');
-  return `<div class="detail-grid"><div class="detail-block"><h3 class="section-heading">Bản phân tích #${esc(analysis.id)}</h3>${statusBadge(analysis.status)}<p class="source-meta">${esc(analysis.source_path)} · ${esc(date(analysis.created_at))}</p>${analysis.error_code ? `<p class="field-error">${esc(analysis.error_code)}</p>` : ''}<dl class="meta-list"><dt>SHA-256</dt><dd class="mono">${esc(analysis.source_sha256 || 'Chưa có')}</dd></dl></div><div class="detail-block"><h3 class="section-heading">Kết quả mô hình Jev</h3>${verdicts || '<p class="muted">Chưa có kết quả phân loại video được lưu.</p>'}</div></div><div class="detail-block"><h3 class="section-heading">Lời nói / bản chép</h3><pre class="detail-text">${esc(analysis.transcript == null ? 'Chưa có bản chép lời nói. Không thể suy ra video không có lời nói.' : pretty(analysis.transcript))}</pre></div>${ocrDetails(analysis.local_ocr)}<div class="detail-block"><h3 class="section-heading">Quan sát thị giác</h3><pre class="detail-text">${esc(analysis.vision == null ? 'Chưa có quan sát thị giác. Các khung hình không đại diện mọi thời điểm.' : pretty(analysis.vision))}</pre></div><div class="detail-block"><h3 class="section-heading">Bằng chứng và khoảng trống</h3>${info('Lấy mẫu khung hình không bao phủ toàn bộ video. Lời nói, thị giác hoặc thời điểm không được phân tích là khoảng trống, không phải bằng chứng nội dung an toàn.')}<pre class="detail-text">${esc(pretty({ evidence: analysis.evidence, sampling: analysis.sampling }))}</pre></div>${frames ? `<div class="video-grid">${frames}</div>` : '<p class="hint">Không có khung hình có thể hiển thị trong bản phân tích này.</p>'}`;
+  const looseSpeech = speechParagraphs(evidence.speechUnassigned) + mediaParagraphs([evidence.fullText]);
+  const looseOcr = mediaParagraphs([...evidence.unassignedOcr, evidence.fullOcr]);
+  const looseVision = mediaParagraphs(evidence.unassignedVision);
+  const loose = looseSpeech || looseOcr || looseVision || !cards ? `<div class="media-unassigned">${looseSpeech || !cards ? mediaDisclosure('Giọng nói toàn video / chưa ghép thời điểm', looseSpeech, analysis.transcript, 'lời nói') : ''}${looseOcr || !cards ? mediaDisclosure('OCR chưa ghép khung hình', looseOcr, analysis.local_ocr, 'OCR') : ''}${looseVision || !cards ? mediaDisclosure('Mô tả chưa ghép khung hình', looseVision, analysis.vision, 'thị giác') : ''}</div>` : '';
+  return `${mediaAnalysisHeader('video', analysis, classifications)}${loose}${cards ? `<div class="media-evidence-grid">${cards}</div>` : '<p class="media-evidence-note">Chưa có khung hình có thể hiển thị.</p>'}`;
 }
 async function renderVideo(signal) {
+  const revision = state.revision, db = state.db;
   const data = await api('videos', { signal });
+  if (signal?.aborted || revision !== state.revision || db !== state.db) return '';
   state.videos = data;
-  const files = list(data.files), analyses = list(data.analyses);
-  if (!files.some((file) => file.path === state.selectedVideo)) state.selectedVideo = files[0]?.path || '';
-  const selected = files.find((file) => file.path === state.selectedVideo);
+  const files = list(data.files), analyses = list(data.analyses), libraryData = mediaLibrary('video', data);
+  if (!libraryData.files.some((file) => file.path === state.selectedVideo)) state.selectedVideo = libraryData.files[0]?.path || '';
+  const selected = libraryData.files.find((file) => file.path === state.selectedVideo);
   const selectedAnalysisId = state.params.get('analysis') || analyses[0]?.id;
   const selectedAnalysis = analyses.find((analysis) => String(analysis.id) === String(selectedAnalysisId));
   const fileOptions = files.map((file) => [file.path, file.name || file.path]);
   const player = selected && mediaUrl(selected.path) ? `<video class="video-thumb" controls playsinline preload="metadata" src="${esc(mediaUrl(selected.path))}" aria-label="Xem video ${esc(selected.name)}"></video><div class="source-meta">${esc(selected.name)} · ${number(selected.size)} byte · ${esc(date(selected.modified))}</div>` : empty('Chưa có video cục bộ', 'Tải một video từ đường dẫn tin nhắn Telegram để bắt đầu.');
   const config = state.bootstrap?.config || {};
-  return `<div class="section-stack">${keyWarning()}${!config.whisper_available ? info('Whisper chưa sẵn sàng trong môi trường máy chủ. Phân tích giọng nói có thể báo lỗi hoặc thiếu bước.') : ''}${!config.vision_configured ? info('Chưa có cấu hình mô hình thị giác. Bạn có thể bỏ qua; kết quả phải ghi nhận khoảng trống này ngay cả khi OCR thành công.') : ''}${config.vision_remote ? info('Mô hình thị giác đang ở xa: khung hình sẽ rời máy này và có thể phát sinh chi phí. Cần tự xác nhận đồng ý cho từng tác vụ.') : ''}<div class="split-grid">${panel('Thư viện video', `${number(files.length)} file trong thư mục media được máy chủ cho phép`, `${field('video-file-select', 'Video cục bộ', `<select id="video-file-select" data-action="select-video">${selectOptions(fileOptions.length ? fileOptions : [['', 'Chưa có video']], state.selectedVideo)}</select>`)}<div id="video-player">${player}</div>`)}${panel('Tải video từ Telegram', 'Một liên kết tin nhắn, sử dụng phiên đã đăng nhập.', `<form data-form="download"><div class="form-grid">${field('video-download-url', 'Liên kết tin nhắn chứa video', textInput('video-download-url', 'url', '', 'type="url" required placeholder="https://t.me/kenh/123"'), 'Chỉ một video, không tải playlist.', true)}${sessionField('video-download')}</div>${formEnd('Tải video', 'Dùng mạng; có thể tải file dung lượng lớn.', false)}</form>`)}</div>${panel('Phân tích lời nói và khung hình', 'Chọn file đã lưu. Lấy khung theo số giây, không tự tải model.', `<form data-form="video_analyze"><div class="form-grid">${field('video-analysis-path', 'File cần phân tích', `<select id="video-analysis-path" name="path" required>${selectOptions(fileOptions.length ? fileOptions : [['', 'Chưa có video']], state.selectedVideo)}</select>`)}${field('video-language', 'Ngôn ngữ lời nói', `<select id="video-language" name="language" required>${selectOptions([['vi', 'Tiếng Việt'], ['en', 'Tiếng Anh'], ['auto', 'Tự nhận diện']])}</select>`)}${field('video-whisper-model', 'Mô hình Whisper cục bộ', `<select id="video-whisper-model" name="model">${selectOptions([['tiny', 'Whisper tiny'], ['base', 'Whisper base']])}</select>`)}${field('video-interval', 'Số giây mỗi khung hình', textInput('video-interval', 'interval', 5, 'type="number" min="0.5" max="60" step="0.5" required'))}${check('video-ocr', 'ocr', 'Đọc chữ trong khung hình bằng Tesseract cục bộ', true)}${ocrLanguageField('video')}${check('video-vision', 'vision', 'Sử dụng mô hình thị giác', config.vision_configured, config.vision_configured ? '' : 'disabled')}</div>${formEnd('Phân tích video', 'OCR mặc định bật tại dashboard; không hiểu cảnh hoặc thay thế thị giác ngữ nghĩa.')}</form>`)}${panel('Phân loại một bản phân tích', 'Chỉ dùng analysis ID đã lưu, không gán nhãn từ tên file.', mediaClassificationForm('video', analyses))}${panel('Bản phân tích đã lưu', `${number(analyses.length)} bản phân tích · ${number(list(data.classifications).length)} kết quả phân loại`, `${analyses.length ? field('saved-video-analysis', 'Xem bản phân tích', `<select id="saved-video-analysis" data-action="select-analysis">${selectOptions(analyses.map((analysis) => [analysis.id, `#${analysis.id} · ${analysis.source_path || ''} · ${STATUS_NAMES[analysis.status] || analysis.status}`]), selectedAnalysisId)}</select>`) : ''}${selectedAnalysis ? `<div class="${String(state.params.get('analysis')) === String(selectedAnalysis.id) ? 'card-highlight' : ''}" id="analysis-${esc(selectedAnalysis.id)}">${videoDetails(selectedAnalysis, data.classifications)}</div>` : empty('Chưa có phân tích video', 'Phân tích một file trong thư viện để xem bằng chứng và trạng thái tại đây.')}`)}</div>`;
+  const defaults = mediaDefaults();
+  const library = `<div class="split-grid">${panel('Thư viện video', '', `${mediaLibraryControls('video', libraryData, state.selectedVideo)}<div id="video-player">${player}</div>`)}
+${panel('Tải video từ Telegram', 'Một liên kết tin nhắn, sử dụng phiên đã đăng nhập.', `<form data-form="download"><div class="form-grid">${field('video-download-url', 'Liên kết tin nhắn chứa video', textInput('video-download-url', 'url', '', 'type="url" required placeholder="https://t.me/kenh/123"'), 'Chỉ một video, không tải playlist.', true)}</div>${formEnd('Tải video', 'Dùng mạng; có thể tải file dung lượng lớn.', false)}</form>`)}</div>`;
+  const analyze = `${keyWarning()}${!config.whisper_available ? info('Whisper chưa sẵn sàng trong môi trường máy chủ. Phân tích giọng nói có thể báo lỗi hoặc thiếu bước.') : ''}${!config.vision_configured ? info('Chưa có cấu hình mô hình thị giác. Bạn có thể bỏ qua; kết quả phải ghi nhận khoảng trống này ngay cả khi OCR thành công.') : ''}${config.vision_remote ? info('Mô hình thị giác đang ở xa: khung hình sẽ rời máy này và có thể phát sinh chi phí. Cần tự xác nhận đồng ý cho từng tác vụ.') : ''}${panel('Phân tích lời nói và khung hình', 'Chọn file đã lưu. Lấy khung theo số giây, không tự tải model.', `<form data-form="video_analyze"><div class="form-grid">${field('video-analysis-path', 'File cần phân tích', `<select id="video-analysis-path" name="path" required>${selectOptions(fileOptions.length ? fileOptions : [['', 'Chưa có video']], state.selectedVideo)}</select>`)}${field('video-language', 'Ngôn ngữ lời nói', `<select id="video-language" name="language" required>${selectOptions([['vi', 'Tiếng Việt'], ['en', 'Tiếng Anh'], ['auto', 'Tự nhận diện']], defaults.video.language)}</select>`)}${field('video-whisper-model', 'Mô hình Whisper cục bộ', `<select id="video-whisper-model" name="model">${selectOptions([['tiny', 'Whisper tiny'], ['base', 'Whisper base']], defaults.video.model)}</select>`)}${field('video-interval', 'Số giây mỗi khung hình', textInput('video-interval', 'interval', defaults.video.interval, 'type="number" min="0.5" max="60" step="0.5" required'))}${check('video-ocr', 'ocr', 'Đọc chữ trong khung hình bằng Tesseract cục bộ', defaults.video.ocr)}${ocrLanguageField('video', defaults.video.ocr_language)}${check('video-vision', 'vision', 'Sử dụng mô hình thị giác', config.vision_configured ? defaults.video.vision : false, config.vision_configured ? '' : 'disabled')}</div>${formEnd('Phân tích video', 'Cấu hình gửi thành công được lưu làm mặc định cho lần sau. OCR không thay thế thị giác ngữ nghĩa.')}</form>`)}`;
+  const results = `${keyWarning()}${panel('Bản phân tích đã lưu', `${number(analyses.length)} bản phân tích · ${number(list(data.classifications).length)} kết quả phân loại`, `${analyses.length ? field('saved-video-analysis', 'Xem bản phân tích', `<select id="saved-video-analysis" data-action="select-analysis">${selectOptions(analyses.map((analysis) => [analysis.id, `#${analysis.id} · ${analysis.source_path || ''} · ${STATUS_NAMES[analysis.status] || analysis.status}`]), selectedAnalysisId)}</select>`) : ''}${selectedAnalysis ? `<div class="${String(state.params.get('analysis')) === String(selectedAnalysis.id) ? 'card-highlight' : ''}" id="analysis-${esc(selectedAnalysis.id)}">${videoDetails(selectedAnalysis, data.classifications)}</div>` : empty('Chưa có phân tích video', 'Phân tích một file trong thư viện để xem bằng chứng và trạng thái tại đây.')}`)}${panel('Phân loại một bản phân tích', 'Chỉ dùng analysis ID đã lưu, không gán nhãn từ tên file.', mediaClassificationForm('video', analyses))}`;
+  return `<div class="video-workspace section-stack">${workspaceTabs('video')}${workspaceTabPanel('video', 'library', library)}${workspaceTabPanel('video', 'analyze', analyze)}${workspaceTabPanel('video', 'results', results)}</div>`;
 }
 function activeJob(job) { return ['queued', 'pending', 'running', 'cancelling'].includes(job.status); }
 function firstChannel(raw) {
@@ -642,6 +1347,7 @@ export function jobResultTarget(job) {
   const params = job?.params || {};
   switch (job?.kind) {
     case 'collect':
+    case 'collect_analyze':
     case 'watch': {
       const username = firstChannel(params.channels);
       return { view: 'messages', params: username ? { username, highlight: 'source' } : {}, label: 'Xem tin đã thu thập' };
@@ -663,16 +1369,18 @@ export function jobResultTarget(job) {
       return { view: 'profiles', params: query ? { query, highlight: query } : {}, label: 'Xem hồ sơ đã tra' };
     }
     case 'download':
-      return { view: 'video', params: {}, label: 'Xem video đã tải' };
+      return { view: 'video', params: { tab: 'library' }, label: 'Xem video đã tải' };
+    case 'message_extract':
+      return { view: 'messages', params: { ids: params.message_id }, label: 'Xem các phần của tin' };
     case 'image_analyze':
     case 'image_classify': {
       const analysis = params.image_id ? { analysis: params.image_id } : {};
-      return { view: 'image', params: analysis, label: 'Xem kết quả ảnh' };
+      return { view: 'image', params: { ...analysis, tab: 'results' }, label: 'Xem kết quả ảnh' };
     }
     case 'video_analyze':
     case 'video_classify': {
       const analysis = params.analysis_id ? { analysis: params.analysis_id } : {};
-      return { view: 'video', params: analysis, label: 'Xem kết quả video' };
+      return { view: 'video', params: { ...analysis, tab: 'results' }, label: 'Xem kết quả video' };
     }
     case 'db_backup':
       return { view: 'settings', params: {}, label: 'Xem dữ liệu và sao lưu' };
@@ -692,7 +1400,7 @@ function jobParamsShort(job) {
   if (typeof params.keyword === 'string' && params.keyword.trim()) add('từ khoá', params.keyword.trim());
   if (typeof params.path === 'string' && params.path.trim()) add('file', String(params.path).split('/').pop());
   if (typeof params.url === 'string' && params.url.trim()) add('link', String(params.url).split('/').pop());
-  for (const [key, label] of [['limit', 'tối đa'], ['cycles', 'số tin'], ['minutes', 'phút'], ['analysis_id', 'bản phân tích'], ['image_id', 'bản phân tích'], ['message_id', 'tin'], ['run_id', 'lượt chạy']]) {
+  for (const [key, label] of [['limit', 'tối đa'], ['since', 'từ'], ['until', 'đến'], ['cycles', 'số tin'], ['minutes', 'phút'], ['analysis_id', 'bản phân tích'], ['image_id', 'bản phân tích'], ['message_id', 'tin'], ['run_id', 'lượt chạy']]) {
     if (params[key] !== undefined && params[key] !== null && params[key] !== '') add(label, params[key]);
   }
   if (params.jev) add('Jev', params.jev_limit ? `tối đa ${params.jev_limit}` : 'bật');
@@ -700,7 +1408,7 @@ function jobParamsShort(job) {
   if (params.vision) add('thị giác', 'bật');
   for (const [key, value] of Object.entries(params)) {
     if (skip.has(key) || parts.length >= 4) break;
-    if (['channels', 'username', 'keyword', 'path', 'url', 'limit', 'cycles', 'minutes', 'analysis_id', 'image_id', 'message_id', 'run_id', 'jev', 'jev_limit', 'ocr', 'vision'].includes(key)) continue;
+    if (['channels', 'username', 'keyword', 'path', 'url', 'limit', 'since', 'until', 'cycles', 'minutes', 'analysis_id', 'image_id', 'message_id', 'run_id', 'jev', 'jev_limit', 'ocr', 'vision'].includes(key)) continue;
     const text = typeof value === 'object' && value !== null ? JSON.stringify(value) : String(value);
     if (text && text !== 'false') parts.push(`${key}: ${text}`);
   }
@@ -820,7 +1528,7 @@ async function pollJobs() {
       const focusAction = focused?.dataset.action, focusId = focused?.dataset.id;
       $('#view-root').innerHTML = jobsMarkup();
       if (focusAction) $$('[data-action]', $('#view-root')).find((node) => node.dataset.action === focusAction && node.dataset.id === focusId)?.focus({ preventScroll: true });
-    } else if (finished && revision === state.revision && ['overview', 'messages', 'sources', 'video', 'image', 'profiles', 'classify'].includes(state.view)) {
+    } else if (finished && revision === state.revision && ['overview', 'messages', 'sources', 'video', 'image', 'profiles'].includes(state.view)) {
       await loadView({ quiet: true });
     }
   } catch (error) { toast(`Không cập nhật được tác vụ: ${error.message}`, true); }
@@ -854,7 +1562,10 @@ function closeDrawer() {
   if (drawer?.open) drawer.close();
   state.drawerTrigger?.focus({ preventScroll: true });
 }
-async function openMessage(id, trigger) {
+function messagePartsDetail(message, selectedKind = '') {
+  return messageParts(message).map((part) => `<section class="message-part-detail${part.kind === selectedKind ? ' is-selected' : ''}"><h3>${MESSAGE_TYPES[part.kind]}</h3><div class="quick-actions">${labelBadge(part.label, part.classification_stale ? 'stale' : part.classification_status)}${part.provider ? `<span class="part-provider">${esc(part.provider)}</span>` : ''}</div>${part.content ? `<pre class="detail-text">${esc(part.content)}</pre>` : ''}${messagePartNotice(part) ? `<p class="part-notice${part.status === 'error' ? ' part-notice--error' : ''}">${esc(messagePartNotice(part))}</p>` : ''}${part.content_truncated ? `<p class="part-notice">Nội dung hiển thị đã rút gọn.${part.analysis_id ? ' Mở bản phân tích để xem đầy đủ.' : ''}</p>` : ''}${part.analysis_id ? button('Mở bản phân tích', 'message-part-result', `data-part-type="${part.kind}" data-analysis-id="${esc(part.analysis_id)}"`) : ''}${messagePartActions(message, part)}</section>`).join('');
+}
+async function openMessage(id, trigger, selectedKind = '') {
   const revision = ++state.drawerRevision;
   const db = state.db;
   state.drawerTrigger = trigger;
@@ -869,7 +1580,7 @@ async function openMessage(id, trigger) {
     if (revision !== state.drawerRevision || db !== state.db || !drawer.open) return;
     const message = data.message || {};
     const url = externalUrl(message.url);
-    content.innerHTML = `<div class="section-stack"><div><p class="section-heading">Tin nhắn #${esc(message.id || id)}</p><h2 id="message-detail-title">${esc(message.channel || message.username || 'Chi tiết nội dung')}</h2><div class="quick-actions">${demoBadge(message.namespace)}${labelBadge(message.label, message.classification_stale ? 'stale' : message.classification_status)}</div></div><div class="detail-text">${esc(message.text || '(Không có nội dung chữ)')}</div><dl class="meta-list"><dt>Username</dt><dd>${esc(message.username || '—')}</dd><dt>Đăng lúc</dt><dd>${esc(date(message.posted_at))}</dd><dt>Thu thập lúc</dt><dd>${esc(date(message.collected_at))}</dd><dt>Telegram message ID</dt><dd>${esc(message.message_id ?? '—')}</dd><dt>Heuristic (không phải Jev)</dt><dd>${number(message.score)} · ${esc(levelLabel(message.level))} · ${esc(message.heuristic_category || '')}</dd><dt>Mô hình Jev</dt><dd>${esc(message.classification_model || 'Chưa có')}</dd></dl>${url ? `<a class="btn btn--secondary" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${icon('external', 16)} Mở tin nhắn gốc</a>` : ''}${panel('Lịch sử phân loại Jev', 'Bản ghi từ cơ sở dữ liệu; nhãn là tín hiệu cần người duyệt, không phải kết luận pháp lý.', list(data.classifications).length ? list(data.classifications).map((classification) => `<div class="detail-block">${statusBadge(classification.status)} ${labelBadge(classification.label, classification.status)}<pre class="detail-text">${esc(pretty(classification))}</pre></div>`).join('') : '<p class="muted">Chưa có lịch sử phân loại.</p>')}${panel('Phân tích heuristic', 'Quy tắc và mô hình được giữ riêng.', `<pre class="detail-text">${esc(pretty(data.analyses || []))}</pre>`)}${data.entity ? panel('Nguồn đã lưu', '', `<pre class="detail-text">${esc(pretty(data.entity))}</pre>`) : ''}</div>`;
+    content.innerHTML = `<div class="section-stack"><div><p class="section-heading">Tin nhắn #${esc(message.id || id)}</p><h2 id="message-detail-title">${esc(message.channel || message.username || 'Chi tiết nội dung')}</h2><div class="quick-actions">${demoBadge(message.namespace)}<span class="message-origin">${messageParts(message).length} phần xử lý riêng</span></div></div>${messagePartsDetail(message, selectedKind)}<dl class="meta-list"><dt>Username</dt><dd>${esc(message.username || '—')}</dd><dt>Đăng lúc</dt><dd>${esc(date(message.posted_at))}</dd><dt>Thu thập lúc</dt><dd>${esc(date(message.collected_at))}</dd><dt>Telegram message ID</dt><dd>${esc(message.message_id ?? '—')}</dd><dt>Heuristic (không phải Jev)</dt><dd>${number(message.score)} · ${esc(levelLabel(message.level))} · ${esc(message.heuristic_category || '')}</dd><dt>Mô hình Jev</dt><dd>${esc(message.classification_model || 'Chưa có')}</dd></dl>${url ? `<a class="btn btn--secondary" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${icon('external', 16)} Mở tin nhắn gốc</a>` : ''}${panel('Lịch sử phân loại Jev', 'Bản ghi từ cơ sở dữ liệu; nhãn là tín hiệu cần người duyệt, không phải kết luận pháp lý.', list(data.classifications).length ? list(data.classifications).map((classification) => `<div class="detail-block">${statusBadge(classification.status)} ${labelBadge(classification.label, classification.status)}<pre class="detail-text">${esc(pretty(classification))}</pre></div>`).join('') : '<p class="muted">Chưa có lịch sử phân loại.</p>')}${panel('Phân tích heuristic', 'Quy tắc và mô hình được giữ riêng.', `<pre class="detail-text">${esc(pretty(data.analyses || []))}</pre>`)}${data.entity ? panel('Nguồn đã lưu', '', `<pre class="detail-text">${esc(pretty(data.entity))}</pre>`) : ''}</div>`;
     drawer.setAttribute('aria-labelledby', 'message-detail-title');
   } catch (error) { if (revision === state.drawerRevision) content.innerHTML = `<div role="alert">${info(error.message)}</div>`; }
 }
@@ -915,12 +1626,18 @@ async function submitForm(event) {
   if (form.dataset.busy === 'true' || !form.reportValidity()) return;
   const kind = form.dataset.form;
   const params = values(form);
+  if (['collect', 'watch', 'lookup', 'search', 'collect-search', 'download'].includes(kind)) {
+    // Ignore stale controls; Telegram connection choices belong to the server.
+    delete params.backend; delete params.session;
+  }
   if (kind === 'messages-filter' || kind === 'profiles-filter') {
     Object.keys(params).forEach((key) => { if (params[key] === '') delete params[key]; });
     await navigate(kind === 'messages-filter' ? 'messages' : 'profiles', params); return;
   }
   const errorNode = $('[data-form-error]', form);
   if (errorNode) { errorNode.hidden = true; errorNode.textContent = ''; }
+  if (kind === 'message-analyze') { await submitMessageAnalysis(form, params); return; }
+  if (kind === 'watch-create') { await submitWatchCreate(form, params); return; }
   const config = state.bootstrap?.config || {};
   let visionBody = null;
   let telegramBody = null;
@@ -965,15 +1682,66 @@ async function submitForm(event) {
     if (!/^[0-9a-fA-F]{32}$/.test(hash)) { formError(form, 'api_hash phải đúng 32 ký tự hex (0-9, a-f).'); return; }
     if (!window.confirm('Lưu api_id/api_hash vào json_folder/tg_api.json (quyền 0600, không mã hoá)? CLI đọc file này để đăng nhập Telegram; dashboard không đăng nhập thay.')) return;
     telegramBody = { api_id: apiId, api_hash: hash };
+  } else if (kind === 'collect-source') {
+    const context = state.sourceCollect;
+    if (!context || context.db !== state.db || !$('#collect-source')?.open) { formError(form, 'Cấu hình đã hết hiệu lực. Đóng và mở lại từ nguồn dữ liệu.'); return; }
+    const limit = sourceCollectLimit(params.limit);
+    if (!limit) { formError(form, 'Số tin phải là số nguyên từ 1 đến 1000.'); return; }
+    const range = collectRangeParams(state.sourceCollectRange);
+    if (range.error) { formError(form, range.error); return; }
+    const rangeLabel = collectRangeLabel(state.sourceCollectRange);
+    const linkedGroups = params.linked_groups === true;
+    if (!window.confirm(`Thu thập thêm tối đa ${limit} tin từ ${context.label}?\n${rangeLabel ? `Khoảng thời gian: ${rangeLabel}.` : 'Lấy tin mới nhất của nguồn.'}\nTác vụ dùng Telegram API, bật Jev (tối đa ${limit} yêu cầu) và có thể phát sinh chi phí.`)) return;
+    form.dataset.busy = 'true';
+    const submit = $('button[type="submit"]', form);
+    if (submit) submit.disabled = true;
+    try {
+      const job = await postJob('collect', { ...sourceCollectParams(context.handle, limit), linked_groups: linkedGroups, ...range.params });
+      closeSourceCollect();
+      toast(`Đã tiếp nhận tác vụ #${job.id}.`);
+      schedulePoll();
+      await navigate('jobs');
+    } catch (error) { formError(form, error.message); }
+    finally { form.dataset.busy = 'false'; if (submit) submit.disabled = false; }
+    return;
+  } else if (kind === 'collect-analyze') {
+    const result = collectAnalyzeParams(params);
+    if (result.error) { formError(form, result.error); return; }
+    const sources = list(state.collectSources).map((source) => ({ ...source, limit: collectLimit(source.limit) }));
+    if (!sources.length) { formError(form, 'Chưa chọn nguồn nào để thu thập.'); return; }
+    const range = collectRangeParams();
+    if (range.error) { formError(form, range.error); return; }
+    const linkedGroups = $('input[name="linked_groups"]')?.checked ?? true;
+    const types = [result.params.image ? 'ảnh' : '', result.params.video ? 'video' : ''].filter(Boolean).join(' và ');
+    const rangeLabel = collectRangeLabel();
+    if (!window.confirm(`Gửi ${sources.length} tác vụ vừa thu thập vừa phân tích ${types}?\n${rangeLabel ? `Khoảng thời gian: ${rangeLabel}.` : 'Lấy tin mới nhất của mỗi nguồn.'}\nMỗi nguồn tối đa 1000 yêu cầu Jev mỗi lần chạy.\nPhân tích ảnh/video có thể gọi mô hình và phát sinh chi phí.\nKết quả được ghi vào cơ sở dữ liệu đang chọn.`)) return;
+    let sent = 0;
+    try {
+      for (const source of sources) {
+        await postJob('collect_analyze', { channels: source.username, limit: source.limit, jev: true, jev_limit: Math.min(MAX_COLLECT_LIMIT, source.limit), linked_groups: linkedGroups, ...result.params, ...range.params });
+        sent += 1;
+      }
+    } catch (error) {
+      state.collectSources = state.collectSources.slice(sent);
+      closeAnalyzeBatch();
+      if (state.view === 'collection') await loadView({ quiet: true });
+      schedulePoll();
+      toast(`Đã gửi ${number(sent)}/${number(sources.length)} tác vụ. ${error.message}`, true);
+      return;
+    }
+    state.collectSources = [];
+    closeAnalyzeBatch();
+    schedulePoll();
+    toast(`Đã gửi ${number(sent)} tác vụ thu thập và phân tích.`);
+    await navigate('jobs');
+    return;
   } else if (kind === 'collect-search') {
     const keyword = String(params.keyword || '').trim();
-    const limit = Number(params.limit);
-    const session = String(params.session || '').trim();
+    const limit = 20; // Keep the existing search default without exposing another control.
     if (!keyword) { formError(form, 'Nhập từ khóa cần tìm nguồn.'); return; }
-    if (!Number.isInteger(limit) || limit < 1 || limit > 100) { formError(form, 'Giới hạn kết quả phải là số nguyên trong khoảng 1..100.'); return; }
     if (!config.api_configured) { formError(form, 'Chưa cấu hình api_id/api_hash. Mở Cài đặt để nhập trước khi tìm nguồn bằng Telegram API.'); return; }
     if (!window.confirm('Tìm nguồn bằng Telegram API?\nTác vụ dùng mạng và phiên CLI đã đăng nhập; kết quả được lưu vào cơ sở dữ liệu đang chọn.')) return;
-    searchParams = { keyword, limit, backend: 'api', session };
+    searchParams = { keyword, limit };
   } else {
     if (['collect', 'watch'].includes(kind)) {
       params.channels = String(params.channels || '').trim();
@@ -981,6 +1749,7 @@ async function submitForm(event) {
       if (kind === 'watch') {
         delete params.limit; delete params.backend;
         const infinite = $('[name="infinite"]', form)?.checked === true;
+        delete params.infinite; // UI-only checkbox; the API accepts once instead.
         params.once = !infinite;
         params.cycles = Number(params.cycles);
         if (!Number.isInteger(params.cycles) || params.cycles < 0 || params.cycles > 1000) { formError(form, 'Số tin mới phải là 0..1000 (0 = không giới hạn).'); return; }
@@ -1045,18 +1814,6 @@ async function submitForm(event) {
       await bootstrap();
       toast('Đã lưu api_id/api_hash; chưa kiểm chứng với Telegram');
       await loadView();
-    } else if (kind === 'classify-filter') {
-      state.classifyFilters = classifyFiltersParams({
-        query: form.elements.query?.value,
-        username: form.elements.username?.value,
-        limit: form.elements.limit?.value,
-        page_size: form.elements.page_size?.value,
-        offset: 0,
-        include_demo: form.elements.include_demo?.checked,
-        recheck: form.elements.recheck?.checked,
-      });
-      await loadView();
-      return;
     } else if (kind === 'collect-search') {
       const job = await postJob('search', searchParams);
       state.searchJobId = String(job.id);
@@ -1066,6 +1823,11 @@ async function submitForm(event) {
       schedulePoll();
     } else {
       await createJob(kind, params);
+      if (['image_analyze', 'video_analyze'].includes(kind)) saveMediaDefaults(kind, params);
+      if (kind === 'image_analyze') {
+        const consent = $('[name="allow_remote"]', form);
+        if (consent) consent.checked = false;
+      }
     }
   } catch (error) {
     params.jev_key = '';
@@ -1084,10 +1846,6 @@ function syncFormOptions() {
     const enabled = $('[name="jev"]', form)?.checked;
     const budgetInput = $('[name="jev_limit"]', form);
     if (budgetInput) budgetInput.disabled = !enabled;
-    if (prefix === 'collect') {
-      const session = $('[name="session"]', form);
-      if (session) session.disabled = $('[name="backend"]', form)?.value !== 'api';
-    }
     if (prefix === 'watch') {
       const infinite = $('[name="infinite"]', form)?.checked === true;
       const minutes = $('[name="minutes"]', form);
@@ -1125,17 +1883,36 @@ async function handleAction(event) {
   try {
     if (Object.hasOwn(VIEWS, action)) { await navigate(action); return; }
     if (action === 'collect') { await navigate('collection'); return; }
+    if (action === 'watch-create') { openWatchCreate(target); return; }
+    if (action === 'watch-create-close') { closeWatchCreate(); return; }
+    if (['watch-pause', 'watch-resume', 'watch-delete'].includes(action)) { await changeWatchState(target.dataset.id, action.slice('watch-'.length), target); return; }
+    if (action === 'overview-source' || action === 'overview-chart') {
+      if (state.view !== 'overview' || state.overviewDb !== state.db || !state.overview) return;
+      if (action === 'overview-source') {
+        const id = target.dataset.sourceId || '';
+        if (id && !list(state.overview.sources).some((source) => String(source.id) === id)) return;
+        state.overviewSource = id;
+      } else {
+        if (!['bar', 'pie'].includes(target.dataset.chart)) return;
+        state.overviewChart = target.dataset.chart;
+      }
+      updateOverviewChart();
+      return;
+    }
+    if (action === 'collection-tab') { activateCollectionTab(target.dataset.tab); return; }
+    if (action === 'collect-analyze') { openAnalyzeBatch(); return; }
+    if (action === 'analyze-batch-close') { closeAnalyzeBatch(); return; }
+    if (action === 'workspace-tab' && target.dataset.workspace === state.view) { activateWorkspaceTab(state.view, target.dataset.tab); return; }
     if (action === 'collect-find-groups') {
       const picked = $$('#view-root input[name="source-pick"]:checked')
         .map((node) => state.searchResults[Number(node.dataset.index)]).filter(Boolean)
         .filter((item) => String(item.kind || '').toLowerCase() === 'channel');
       if (!picked.length) { toast('Chọn ít nhất một nguồn loại Kênh trong kết quả tìm kiếm.', true); return; }
-      const session = $('form[data-form="collect-search"] [name="session"]')?.value || '';
       const channels = picked.map((item) => item.username
         || (item.telegram_id ? `-${1000000000000 + Number(item.telegram_id)}` : '')).filter(Boolean);
       if (!channels.length) { toast('Các kênh đã chọn chưa có username/ID để dò group.', true); return; }
       try {
-        const job = await postJob('linked_groups', { channels: channels.join(','), backend: 'api', session });
+        const job = await postJob('linked_groups', { channels: channels.join(',') });
         state.linkedJobId = job?.id || '';
         schedulePoll();
         if (state.view === 'collection') await loadView({ quiet: true });
@@ -1163,12 +1940,19 @@ async function handleAction(event) {
       $$('#view-root input[name="source-pick"]').forEach((node) => { node.checked = false; });
       const selectAll = $('#collect-select-all');
       if (selectAll) selectAll.checked = false;
+      activateCollectionTab('selected');
       await loadView({ quiet: true });
       toast(`Đã thêm ${number(added)} nguồn vào danh sách chọn.`);
       return;
     }
     if (action === 'collect-select-all') {
       $$('#view-root input[name="source-pick"]').forEach((node) => { node.checked = target.checked === true; });
+      return;
+    }
+    if (action === 'collect-clear-range') {
+      state.collectRange = { since: '', until: '', sinceTime: '', untilTime: '' };
+      await loadView({ quiet: true });
+      toast('Đã xóa khoảng thời gian; lần thu thập sau lấy tin mới nhất.');
       return;
     }
     if (action === 'collect-apply-limit') {
@@ -1185,10 +1969,33 @@ async function handleAction(event) {
     }
     if (action === 'collect-selected') { await startSelectedCollection(); return; }
     if (action === 'retry') { await refresh(); return; }
-    if (action === 'message') { await openMessage(target.dataset.id, target); return; }
-    if (action === 'classify-page') {
-      state.classifyFilters = { ...(state.classifyFilters || {}), offset: Math.max(0, Number(target.dataset.offset) || 0) };
-      await loadView();
+    if (action === 'message') { await openMessage(target.dataset.id, target, target.dataset.partType); return; }
+    if (action === 'message-part-result') {
+      const kind = target.dataset.partType, id = Number(target.dataset.analysisId);
+      if (!['image', 'video'].includes(kind) || !Number.isSafeInteger(id) || id < 1) return;
+      closeDrawer();
+      await navigate(kind, { tab: 'results', analysis: id });
+      return;
+    }
+    if (action === 'extract-message-part' || action === 'classify-message-part') {
+      const id = Number(target.dataset.id), kind = target.dataset.partType;
+      if (!Number.isSafeInteger(id) || id < 1 || !['image', 'video'].includes(kind)) return;
+      const config = state.bootstrap?.config || {};
+      let jobKind, params;
+      if (action === 'extract-message-part') {
+        openMessageAnalysis(id, kind, target);
+        return;
+      } else {
+        const aid = Number(target.dataset.analysisId), partial = target.dataset.analysisStatus === 'partial';
+        if (!Number.isSafeInteger(aid) || aid < 1 || !['ready', 'partial'].includes(target.dataset.analysisStatus)) return;
+        if (!config.jev_configured) { toast('Cấu hình Jev trong Cài đặt trước khi phân loại.', true); return; }
+        if (!window.confirm(`Phân loại riêng bằng chứng ${kind === 'image' ? 'ảnh' : 'video'} này bằng Jev?\nKhông gửi caption của dòng Text. Có thể phát sinh chi phí: tối đa 1 yêu cầu.${partial ? '\nBằng chứng thiếu một phần; tiếp tục là chấp nhận các giới hạn đã ghi.' : ''}`)) return;
+        jobKind = kind === 'image' ? 'image_classify' : 'video_classify';
+        params = kind === 'image' ? { image_id: aid, allow_partial: partial } : { analysis_id: aid, allow_partial: partial };
+      }
+      target.disabled = true;
+      try { await createJob(jobKind, params); closeDrawer(); }
+      finally { target.disabled = false; }
       return;
     }
     if (action === 'classify-message') {
@@ -1197,21 +2004,7 @@ async function handleAction(event) {
       await createJob('classify', classifyMessageParams(id));
       return;
     }
-    if (action === 'classify-unclassified') {
-      const form = $('form[data-form="classify-filter"]');
-      if (!form) return;
-      const { page_size: _pageSize, offset: _offset, ...params } = classifyFiltersParams({
-        query: form.elements.query?.value,
-        username: form.elements.username?.value,
-        limit: form.elements.limit?.value,
-        include_demo: form.elements.include_demo?.checked,
-        recheck: form.elements.recheck?.checked,
-      });
-      if (!window.confirm(`Phân loại tối đa ${params.limit} tin chưa có nhãn?\nCó thể phát sinh chi phí; nhãn là tín hiệu cần người duyệt, không phải kết luận.`)) return;
-      await createJob('classify', params);
-      return;
-    }
-    if (action === 'source-messages') { await navigate('messages', { username: target.dataset.username }); return; }
+    if (action === 'source-messages') { await navigate('messages', { source: target.dataset.id }); return; }
     if (action === 'delete-source') {
       const id = Number(target.dataset.id);
       const label = target.dataset.label || `#${id}`;
@@ -1235,15 +2028,14 @@ async function handleAction(event) {
       return;
     }
     if (action === 'source-collect') {
-      const handle = target.dataset.handle;
-      const label = target.dataset.label || handle;
-      const raw = window.prompt(`Số tin tối đa cần thu thập thêm từ ${label} (1–1000):`, '20');
-      if (raw === null) return;
-      const limit = sourceCollectLimit(raw);
-      if (!limit) { toast('Số tin phải là số nguyên từ 1 đến 1000.', true); return; }
-      const params = sourceCollectParams(handle, limit);
-      if (!window.confirm(`Thu thập thêm tối đa ${limit} tin mới nhất từ ${label}?\nTác vụ dùng Telegram API, bật Jev (tối đa ${params.jev_limit} yêu cầu) và có thể phát sinh chi phí.`)) return;
-      await createJob('collect', params);
+      openSourceCollect(target.dataset.handle, target.dataset.label || target.dataset.handle, target);
+      return;
+    }
+    if (action === 'collect-source-close') { closeSourceCollect(); return; }
+    if (action === 'source-collect-clear-range') {
+      state.sourceCollectRange = { since: '', until: '', sinceTime: '', untilTime: '' };
+      const content = $('#collect-source-content');
+      if (content) content.innerHTML = sourceCollectForm();
       return;
     }
     if (action === 'label-filter' || action === 'page') {
@@ -1299,6 +2091,7 @@ async function handleAction(event) {
 function bindShell() {
   if ($('#global-query')) $('#global-query').maxLength = 256;
   document.addEventListener('click', handleAction);
+  document.addEventListener('keydown', handleWorkspaceTabKeydown);
   document.addEventListener('submit', submitForm);
   document.addEventListener('input', (event) => {
     if (event.target.closest('form[data-form="collect"],form[data-form="watch"]')) syncFormOptions();
@@ -1310,10 +2103,17 @@ function bindShell() {
     if (target.closest('form[data-form="collect"],form[data-form="watch"]')) syncFormOptions();
     if (target.closest('form[data-form="image_analyze"],form[data-form="video_analyze"]')) syncFormOptions();
     if (target.closest('form[data-form="vision"]')) syncVisionForm(target.closest('form[data-form="vision"]'));
-    if (target.id === 'image-file-select') { state.selectedImage = target.value; loadView({ quiet: true }); }
-    if (target.id === 'saved-image-analysis') navigate('image', { analysis: target.value });
-    if (target.id === 'video-file-select') { state.selectedVideo = target.value; loadView({ quiet: true }); }
-    if (target.id === 'saved-video-analysis') navigate('video', { analysis: target.value });
+    if (target.dataset?.collectRange) {
+      const key = target.dataset.collectRange;
+      if (target.closest?.('form[data-form="collect-source"]')) state.sourceCollectRange[key] = target.value;
+      else state.collectRange[key] = target.value;
+    }
+    if (target.id === 'image-source-filter') changeMediaLibrarySource('image', target.value);
+    if (target.id === 'video-source-filter') changeMediaLibrarySource('video', target.value);
+    if (target.id === 'image-file-select') { state.selectedImage = target.value; const path = $('#image-analysis-path'); if (path) path.value = target.value; loadView({ quiet: true }); }
+    if (target.id === 'saved-image-analysis') navigate('image', { analysis: target.value, tab: 'results' });
+    if (target.id === 'video-file-select') { state.selectedVideo = target.value; const path = $('#video-analysis-path'); if (path) path.value = target.value; loadView({ quiet: true }); }
+    if (target.id === 'saved-video-analysis') navigate('video', { analysis: target.value, tab: 'results' });
   });
   $('#brand-home')?.addEventListener('click', (event) => { event.preventDefault(); navigate('overview'); });
   $('#refresh-button')?.addEventListener('click', refresh);
@@ -1331,15 +2131,37 @@ function bindShell() {
     const open = document.body.classList.toggle('nav-open');
     $('#mobile-menu').setAttribute('aria-expanded', String(open));
   });
+  $('#watch-create-close')?.addEventListener('click', closeWatchCreate);
+  $('#watch-create')?.addEventListener('click', (event) => { if (event.target === $('#watch-create')) closeWatchCreate(); });
+  $('#watch-create')?.addEventListener('close', () => {
+    state.watchCreate = null;
+    state.watchTrigger?.focus?.({ preventScroll: true }); state.watchTrigger = null;
+  });
+  $('#collect-source-close')?.addEventListener('click', closeSourceCollect);
+  $('#collect-source')?.addEventListener('click', (event) => { if (event.target === $('#collect-source')) closeSourceCollect(); });
+  $('#collect-source')?.addEventListener('close', () => {
+    const trigger = state.sourceCollectTrigger;
+    state.sourceCollect = null;
+    state.sourceCollectTrigger = null;
+    trigger?.focus?.();
+  });
+  $('#analyze-batch-close')?.addEventListener('click', closeAnalyzeBatch);
+  $('#analyze-batch')?.addEventListener('click', (event) => { if (event.target === $('#analyze-batch')) closeAnalyzeBatch(); });
+  $('#analyze-batch')?.addEventListener('change', syncAnalyzeBatch);
+  $('#analyze-batch')?.addEventListener('close', () => {
+    state.messageAnalysis = null;
+    state.analysisTrigger?.focus({ preventScroll: true });
+    state.analysisTrigger = null;
+  });
   $('#drawer-close')?.addEventListener('click', closeDrawer);
   $('#drawer')?.addEventListener('click', (event) => { if (event.target === $('#drawer')) { const bounds = $('#drawer').getBoundingClientRect(); if (event.clientX < bounds.left || event.clientX > bounds.right || event.clientY < bounds.top || event.clientY > bounds.bottom) closeDrawer(); } });
   $('#drawer')?.addEventListener('close', () => { ++state.drawerRevision; state.drawerTrigger?.focus({ preventScroll: true }); });
-  window.addEventListener('hashchange', () => { closeDrawer(); loadView(); });
+  window.addEventListener('hashchange', handleRouteChange);
   document.addEventListener('visibilitychange', () => {
-    if (document.hidden) stopPoll();
-    else if (state.jobs.some(activeJob)) pollJobs();
+    if (document.hidden) { stopPoll(); stopWatchPoll(); }
+    else { if (state.jobs.some(activeJob)) pollJobs(); if (watchViewVisible()) pollWatches(); }
   });
-  window.addEventListener('pagehide', () => { stopPoll(); state.controller?.abort(); });
+  window.addEventListener('pagehide', () => { stopPoll(); stopWatchPoll(); state.controller?.abort(); });
 }
 async function start() {
   bindShell();

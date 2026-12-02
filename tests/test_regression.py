@@ -77,14 +77,14 @@ class TestScoring(unittest.TestCase):
                 self.assertEqual(analyze(without_analysis(post)), post["analysis"])
 
     def test_demo_level_distribution(self):
-        """Bộ mẫu mới: 9 Normal / 3 Suspicious / 5 High-risk (kêu gọi/đe doạ)."""
+        """Bộ mẫu sau khi sửa bộ chấm: 8 Normal / 4 Suspicious / 5 High-risk."""
         levels = [p["analysis"]["level"] for p in POSTS_TG["posts"]]
-        self.assertEqual(levels.count("Normal"), 9)
-        self.assertEqual(levels.count("Suspicious"), 3)
+        self.assertEqual(levels.count("Normal"), 8)
+        self.assertEqual(levels.count("Suspicious"), 4)
         self.assertEqual(levels.count("High-risk"), 5)
         flagged = sum(1 for lv in levels if lv != "Normal")
-        self.assertEqual(flagged, 8)
-        self.assertEqual(round(flagged / len(levels) * 100, 1), 47.1)
+        self.assertEqual(flagged, 9)
+        self.assertEqual(round(flagged / len(levels) * 100, 1), 52.9)
 
     def test_level_thresholds(self):
         for score, expected in [(0, "Normal"), (24, "Normal"), (25, "Suspicious"),

@@ -181,6 +181,13 @@ chọn có thư mục vẫn tương đối với **cwd người gọi**; tên JS
   `requires_review` và `context` (`reporting`/`neutral`).
 - Phê bình, chính kiến hợp pháp (`criticism`) được tách khỏi lời kêu gọi hành động; nội dung
   tường thuật/cảnh báo bị hạ điểm và gắn `context="reporting"`.
+- Bộ chấm xét theo từng câu: phủ định ("đừng", "không nên") chỉ hạ đúng câu chứa hành động,
+  nên một câu vô can không xoá lời kêu gọi ở câu khác. Từ đa nghĩa ("xử lý hồ sơ", "đánh giá",
+  "thanh toán hoá đơn", "chặt chẽ") không bị coi là kêu gọi, và hành động nằm trong ngoặc kép
+  được xem là trích dẫn.
+- `evidence` lấy riêng cho caption và OCR (`evidence_detail` ghi nguồn), nên ảnh có chữ kêu gọi
+  vẫn giữ bằng chứng dù caption khác. Tin chưa chấm không cộng vào `flagged` của nhóm: nhóm
+  báo `levels` với "Chưa phân tích" và thêm `unanalyzed`.
 - Lịch sử phân loại (batch, rubric, model, thời điểm) được lưu để audit; người duyệt có thẩm
   quyền quyết định và có thể sửa/ghi đè khi xử lý — hệ thống không tự kết luận thay.
 
@@ -193,7 +200,7 @@ chọn có thư mục vẫn tương đối với **cwd người gọi**; tên JS
 - [DB](<data/>) và [JSON](<json_folder/>) có thể chứa dữ liệu cá nhân, không mã hoá.
   Không chia sẻ [credential](<json_folder/tg_api.json>) hay [phiên Telethon](<sessions/>):
   ai có phiên có thể chiếm quyền tài khoản. Chỉ thu thập dữ liệu bạn được phép xử lý.
-- Suite hiện tại: **495 test** (venv API đạt toàn bộ; Python hệ thống bỏ qua 9 test cần
+- Suite hiện tại: **555 test** (venv API đạt toàn bộ; Python hệ thống bỏ qua 9 test cần
   Telethon/thị giác). Mốc lịch sử trước khi đổi trọng tâm: **467 test** thành
   công trong venv API, Python hệ thống chạy cùng suite với 2 test cần Telethon được bỏ qua;
   khi đó có thêm 83 test cho OCR/ảnh/video/collector/dashboard và contract frontend 10 route

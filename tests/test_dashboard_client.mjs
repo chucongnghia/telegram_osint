@@ -5,14 +5,31 @@ import vm from 'node:vm';
 
 const source = await readFile(new URL('../src/telegram_demo/dashboard/app.js', import.meta.url), 'utf8');
 const shell = await readFile(new URL('../src/telegram_demo/dashboard/index.html', import.meta.url), 'utf8');
-const topbar = shell.match(/<header class="topbar">([\s\S]*?)<\/header>/)?.[1];
-assert(topbar, 'topbar remains available for sidebar navigation');
-for (const id of ['global-search', 'global-query', 'database-select', 'refresh-button']) {
-  assert(shell.includes(`id="${id}"`), `#${id} stays in the shell`);
+const styles = await readFile(new URL('../src/telegram_demo/dashboard/style.css', import.meta.url), 'utf8');
+const sharedFieldRule = styles.match(/^\.field \{([^}]+)\}/m)?.[1] || '';
+assert(sharedFieldRule.includes('display: grid') && sharedFieldRule.includes('grid-template-columns: min(40%,160px) minmax(0,1fr)'), 'all shared fields keep labels beside their controls');
+assert(sharedFieldRule.includes('--control-width: 280px') && sharedFieldRule.includes('max-width: 532px'), 'text fields stay compact rather than stretching across a panel');
+assert(styles.includes('.field:has(> input[type=number]) { --control-width: 112px; }'), 'numeric inputs use a short width');
+assert(styles.includes('.field { grid-template-columns: 112px minmax(0,1fr); gap: 10px; }'), 'phone layouts retain side-by-side labels without a fixed desktop width');
+assert(!styles.includes('.field { display: flex; flex-direction: column'), 'shared fields no longer stack labels above inputs');
+assert(styles.includes('.message-table { table-layout: fixed; min-width: 1000px; }'), 'message columns reserve space for content and processing actions');
+assert(styles.includes('.message-table th:nth-child(1) { width: 12%; }') && styles.includes('.message-table th:nth-child(3) { width: 35%; }'), 'source column stays narrow so message content gets the widest share');
+assert(styles.includes('.message-table th:nth-child(5) { width: 8%; }'), 'heuristic column keeps its full header readable');
+assert(styles.includes('.message-table { table-layout: auto; min-width: 0; }'), 'mobile message cards do not retain the desktop table width');
+console.log('PASS compact horizontal fields and bounded multipart table/mobile layout');
+const removedControls = new Set(['#global-search', '#global-query', '#database-select', '#refresh-button']);
+assert(!shell.includes('class="topbar"'), 'empty topbar is removed so content starts at the top');
+for (const selector of removedControls) {
+  assert(!shell.includes(`id="${selector.slice(1)}"`), `${selector} is removed from the shell`);
 }
-assert(topbar.includes('account-button') && topbar.includes('topbar-actions'), 'database controls and settings shortcut remain');
-assert(topbar.includes('id="mobile-menu"') && topbar.includes('id="sidebar-toggle"'), 'sidebar controls remain');
-console.log('PASS topbar keeps search, database controls, and sidebar toggles');
+assert(!shell.includes('account-button') && !shell.includes('topbar-actions'), 'removed shortcuts leave no empty wrapper');
+const sidebar = shell.match(/<aside\b[^>]*id="sidebar"[^>]*>([\s\S]*?)<\/aside>/)?.[1];
+const sidebarHeader = sidebar?.match(/<div class="sidebar-header">([\s\S]*?)<\/div>/)?.[1];
+assert(sidebarHeader?.includes('id="brand-home"') && sidebarHeader.includes('id="sidebar-toggle"'), 'collapse button sits beside the brand inside the sidebar');
+assert.equal((shell.match(/id="sidebar-toggle"/g) || []).length, 1, 'collapse button is not duplicated');
+assert(/<div class="workspace-shell">\s*<main/.test(shell), 'no header occupies space above the workspace');
+assert(/<div class="page-heading hero"[^>]*>\s*<button[^>]*id="mobile-menu"/.test(shell), 'mobile navigation is inline with the page heading');
+console.log('PASS content starts at the top and sidebar owns the collapse button');
 const nodes = new Map();
 const requests = [];
 const timers = new Map();
@@ -30,12 +47,16 @@ function element() {
     setAttribute(name, value) { attrs.set(name, value); },
     removeAttribute(name) { attrs.delete(name); },
     getAttribute(name) { return attrs.get(name); },
-    addEventListener() {}, querySelector() { return null; }, querySelectorAll() { return []; },
+    focus() { document.activeElement = this; }, scrollIntoView() {},
+    showModal() { this.open = true; }, close() { this.open = false; },
+    addEventListener() {}, closest() { return null; }, querySelector() { return null; }, querySelectorAll() { return []; },
   };
 }
 const document = {
   readyState: 'loading', hidden: false, body: element(), addEventListener() {},
   querySelector(selector) {
+    assert(!/\[name="(?:backend|session)"\]/.test(selector), 'client never queries obsolete Telegram controls');
+    if (removedControls.has(selector)) return null;
     if (!nodes.has(selector)) nodes.set(selector, element());
     return nodes.get(selector);
   },
@@ -55,10 +76,15 @@ const fixtures = {
   overview: {
     counts: { messages: 1, entities: 1, classified: 0, flagged: 0 },
     daily: [{ day: '2026-11-17', count: 1 }],
-    sources: [{ title: hostile, username: 'fixture', message_count: 1 }],
+    labels: [],
+    sources: [{ id: 1, title: hostile, username: 'fixture', message_count: 1, classified_count: 0, labels: [] }],
     recent_messages: [message], recent_runs: [{ source: hostile, backend: 'web' }],
   },
-  messages: { items: [message], total: 1, offset: 0 },
+  messages: { items: [message], total: 1, offset: 0, sources: [
+    { id: 1, title: hostile, username: 'fixture', kind: 'channel' },
+    { id: 7, title: 'Trùng tên', username: '', kind: 'chat' },
+    { id: 8, title: 'Trùng tên', username: '', kind: 'chat' },
+  ] },
   sources: { items: [{ title: hostile, username: 'fixture', kind: hostile, message_count: 1 }], total: 1 },
   profiles: { items: [{ title: hostile, bio: hostile, common_groups: [hostile], phone: hostile }], total: 1 },
   images: {
@@ -78,20 +104,32 @@ const fixtures = {
     classifications: [{ id: 2, video_analysis_id: 1, status: 'error', error_code: hostile }],
   },
   jobs: { items: [{ id: 'saved', kind: 'collect', status: 'failed', logs: [hostile], params: { channels: hostile } }] },
+  watches: { now: '2026-12-02T12:00:00Z', sources: [{ id: 1, title: hostile, username: 'fixture', kind: 'channel' }], items: [] },
   'search-results': { items: [{ run_id: 9, username: 'from-search', title: 'Từ khóa', kind: 'channel', telegram_id: 900, keywords: ['k'] }], total: 1 },
 };
 const location = { origin: 'http://127.0.0.1:9999', hash: '#overview' };
 const context = vm.createContext({
   document, location, URL, URLSearchParams, AbortController, Intl, console,
-  window: { addEventListener() {}, confirm() { confirmations += 1; return confirmed; } },
+  window: {
+    addEventListener() {}, confirm() { confirmations += 1; return confirmed; },
+    history: {
+      pushState(_data, _unused, hash) { location.hash = hash; },
+      replaceState(_data, _unused, hash) { location.hash = hash; },
+    },
+  },
   FormData: class { constructor(form) { return form.entries; } },
   setTimeout(callback, delay) { const id = ++nextTimer; timers.set(id, { callback, delay }); return id; },
   clearTimeout(id) { timers.delete(id); },
   fetch: async (url, options) => {
     requests.push({ url: new URL(url), options });
-    const key = new URL(url).pathname.split('/')[2];
+    const pathname = new URL(url).pathname;
+    const key = pathname.split('/')[2];
+    const deleteWatch = pathname.match(/^\/api\/watches\/([a-f0-9]{32})\/delete$/);
+    if (deleteWatch && options.method === 'POST' && responseStatus === 200) {
+      fixtures.watches = { ...fixtures.watches, items: fixtures.watches.items.filter(item => item.id !== deleteWatch[1]) };
+    }
     const payload = options.method === 'POST'
-      ? (key === 'delete-source'
+      ? (deleteWatch ? { deleted: true, id: deleteWatch[1] } : key === 'delete-source'
         ? { deleted: { entity: { username: 'alpha' }, messages: 3, classifications: 2 }, stats: {} }
         : key === 'delete-message'
           ? { deleted: { message_id: 9, entity_id: 1, messages: 1, classifications: 1 }, stats: {} }
@@ -107,13 +145,24 @@ const context = vm.createContext({
 vm.runInContext(source.replace(/^export (?=(?:async )?function)/gm, '') + `
   globalThis.clientTest = {
     state, api, showPageError, renderOverview, renderMessages, renderSources,
-    renderCollection, renderClassify, renderProfiles, renderVideo, renderImage, ocrDetails, confirmJob, renderJobs,
-    renderSettings, externalUrl, mediaUrl, safeMediaUrl, labelBadge, messageRows,
-    jobDetail, jobParamsShort, jobsMarkup, submitForm, schedulePoll, stopPoll, sourceDisplay,
+    renderCollection, renderProfiles, renderVideo, renderImage, mediaSeconds, mediaTimestamp, mediaStageNote, imageDetails, videoDetails, videoEvidence, confirmJob, renderJobs,
+    renderSettings, externalUrl, mediaUrl, safeMediaUrl, labelBadge, messageRows, messageParts, messagePartsDetail, messageTable,
+    jobDetail, jobParamsShort, jobsMarkup, submitForm, schedulePoll, stopPoll, sourceDisplay, messageSourceSelect,
     syncFormOptions, syncVisionForm, handleAction, sourceCollectHandle, sourceCollectLimit, sourceCollectParams, sourcesRows,
-    needsClassification, classifyMessageParams, classifyFiltersParams, classifyTable,
-    addCollectSources, applyCollectLimit, collectLimit, sourceKindLabel, startSelectedCollection,
+    needsClassification, classifyMessageParams,
+    overviewLabelValues, labelBarChart, labelPieChart, overviewChartMarkup, overviewSourceTable, updateOverviewChart,
+    addCollectSources, applyCollectLimit, collectFields, collectLimit, sourceKindLabel, startSelectedCollection,
+    collectRangeParams, collectRangeLabel, collectSourcesPanel,
     telegramApiPanel, telegramApiStatus, loadSourceResults, jobResultTarget, firstChannel,
+    collectionTab, activateCollectionTab, handleCollectionTabKeydown, handleRouteChange,
+    rememberCollectionDrafts, restoreCollectionDrafts,
+    workspaceTab, activateWorkspaceTab, handleWorkspaceTabKeydown, rememberMediaDrafts, restoreMediaDrafts, route, loadView, bindShell,
+    mediaDefaults, saveMediaDefaults, mediaDefaultsSummary, analyzeBatchForm, collectAnalyzeParams,
+    collectRunPanel, openAnalyzeBatch, closeAnalyzeBatch, syncAnalyzeBatch,
+    messageAnalysisForm, openMessageAnalysis,
+    mediaLibrary, mediaLibraryControls, changeMediaLibrarySource,
+    watchCard, watchTimeline, watchPanel, watchCreateForm, openWatchCreate, closeWatchCreate,
+    submitWatchCreate, changeWatchState, pollWatches, scheduleWatchPoll, stopWatchPoll,
   };`, context, { filename: 'dashboard/app.js' });
 const client = context.clientTest;
 await vm.runInContext('bootstrap()', context);
@@ -124,7 +173,7 @@ client.state.bootstrap = fixtures.bootstrap;
 client.state.db = 'fixture.db';
 
 const rendered = {};
-for (const name of ['Overview', 'Messages', 'Sources', 'Collection', 'Classify', 'Profiles', 'Video', 'Image', 'Jobs', 'Settings']) {
+for (const name of ['Overview', 'Messages', 'Sources', 'Collection', 'Profiles', 'Video', 'Image', 'Jobs', 'Settings']) {
   const html = await client[`render${name}`]();
   rendered[name] = html;
   assert.equal(typeof html, 'string', `${name} renders HTML`);
@@ -154,12 +203,33 @@ for (const label of newLabels) {
 }
 assert(!labelSelectHtml.includes('scam_indicators') && !labelTabsHtml.includes('scam_indicators'),
   'legacy scam label is absent from the Jev label filters');
+const sourceSelectHtml = rendered.Messages.match(/<select id="messages-source"[^>]*>([\s\S]*?)<\/select>/)?.[1] || '';
+assert(sourceSelectHtml, 'source filter renders as a native list');
+assert(sourceSelectHtml.includes('Mọi nguồn'), 'the list starts with all sources');
+assert.deepEqual([...sourceSelectHtml.matchAll(/<option value="([^"]*)"/g)].map((match) => match[1]), ['', '1', '7', '8'],
+  'the list offers every collected source by id');
+assert(!sourceSelectHtml.includes('<script id=pwn>') && sourceSelectHtml.includes('&lt;script id=pwn&gt;'),
+  'source labels are escaped');
+assert(sourceSelectHtml.includes('(#7)') && sourceSelectHtml.includes('(#8)'), 'duplicate source labels keep their ids');
+assert(!rendered.Messages.includes('name="username"'), 'the free-text source field is gone');
 assert(rendered.Overview.includes('Kết quả Jev') && rendered.Overview.includes('Cần xem xét'),
   'overview uses the new Jev card labels');
 assert(!rendered.Overview.includes('Dấu hiệu lừa đảo'), 'overview no longer shows the old scam card');
+client.state.params = new URLSearchParams('source=7');
+assert(/<option value="7" selected/.test(client.messageSourceSelect(fixtures.messages)), 'the chosen source stays selected');
+client.state.params = new URLSearchParams('username=fixture');
+assert(/<option value="1" selected/.test(client.messageSourceSelect(fixtures.messages)), 'a legacy username link preselects its source');
+client.state.params = new URLSearchParams();
+assert.equal((client.messageSourceSelect({ sources: [] }).match(/<option/g) || []).length, 1,
+  'without stored sources only the all-sources choice remains');
+const filterForm = form('messages-filter', [['query', 'canh bao'], ['source', '7'], ['label', '']]);
+location.hash = '#overview';
+await client.submitForm({ target: filterForm, preventDefault() {} });
+assert.equal(location.hash, '#messages?query=canh+bao&source=7', 'the filter sends the chosen source id and drops empty fields');
+client.state.params = new URLSearchParams();
 console.log('PASS Jev label filters expose all seven incitement labels');
 assert.deepEqual([...client.messageRows([message]).matchAll(/<td\b[^>]*data-label="([^"]+)"/g)].map(match => match[1]),
-  ['Nguồn', 'Nội dung', 'Jev', 'Heuristic', 'Thời gian', 'Chi tiết']);
+  ['Nguồn', 'Loại', 'Nội dung', 'Jev', 'Heuristic', 'Thời gian', 'Chi tiết']);
 for (const [value, expected] of [
   ['/home/kali/recon/demo/data/telegram.sqlite', 'telegram.sqlite'],
   ['C:\\Users\\local\\runs.json', 'runs.json'],
@@ -172,29 +242,103 @@ for (const [value, expected] of [
 const originalRuns = fixtures.overview.recent_runs;
 fixtures.overview.recent_runs = [{ source: '/home/kali/private/runs.sqlite', backend: 'web' }, { source: 'Tin tức / cảnh báo' }];
 const compactRuns = await client.renderOverview();
-assert(compactRuns.includes('runs.sqlite'));
 assert(!compactRuns.includes('/home/kali/private/'));
-assert(compactRuns.includes('Tin tức / cảnh báo'));
+assert(!compactRuns.includes('Nhịp thu thập'), 'overview replaces the old timeline with classification distributions');
+assert(compactRuns.includes('overview-source-table') && compactRuns.includes('overview-chart-content'));
 fixtures.overview.recent_runs = originalRuns;
 console.log('PASS mobile message cell labels and compact filesystem source names');
+
+// Overview selection and chart toggles use the same cached dataset, never jobs or models.
+{
+  const previous = fixtures.overview;
+  const data = {
+    counts: { messages: 12, entities: 3, classified: 6, flagged: 2 },
+    labels: [{ label: 'criticism', count: 4 }, { label: 'threat', count: 2 }],
+    sources: [
+      { id: 91, title: hostile, username: 'same', namespace: 'demo', message_count: 8, classified_count: 4, labels: [{ label: 'criticism', count: 4 }] },
+      { id: 92, title: hostile, username: 'same', message_count: 3, classified_count: 2, labels: [{ label: 'threat', count: 2 }] },
+      { id: 93, title: 'Chưa có nhãn', message_count: 1, classified_count: 0, labels: [] },
+    ], recent_messages: [{ id: 301, has_photo: true, text: '' }],
+  };
+  fixtures.overview = data;
+  client.state.view = 'overview'; client.state.overviewSource = ''; client.state.overviewChart = 'bar';
+  const html = await client.renderOverview();
+  assert(html.includes('Số tin nhắn') && html.includes('Nhãn phân loại'), 'bar chart axes show message counts by classification label');
+  assert(html.includes('aria-label="Dạng biểu đồ"') && html.includes('data-chart="pie"'));
+  assert(html.includes('data-source-id="91"') && html.includes('data-source-id="92"'), 'same-named sources retain independent IDs');
+  assert(!html.includes('<script id=pwn>'));
+  assert(!html.includes('Đang tải ảnh') && html.includes('Chưa đọc chữ trong ảnh.'), 'overview uses explicit pending extraction, never an unresolved media loader');
+  for (const label of newLabels) assert(html.includes(label), `chart legend retains ${label}, including zero counts`);
+  const root = document.querySelector('#view-root'); root.innerHTML = 'preserve full page';
+  const chart = document.querySelector('#overview-chart-content');
+  const event = (dataset) => ({ target: { closest: (selector) => selector === '[data-action]' ? { dataset, tagName: 'BUTTON' } : null } });
+  const savedValues = client.overviewLabelValues([{ label: 'other', count: 16 }, { label: 'reporting_warning', count: 2 }, { label: hostile, count: 1 }]);
+  assert.equal(savedValues.reduce((sum, item) => sum + item.count, 0), 19, 'saved labels outside the new rubric must not disappear from totals');
+  const savedChart = client.labelBarChart(savedValues, hostile);
+  assert(savedChart.includes('Nội dung khác') && savedChart.includes('Tường thuật'));
+  assert(!savedChart.includes('<script id=pwn>'), 'historical label keys and source names are escaped');
+  const before = requests.length, beforeConfirmations = confirmations;
+  await client.handleAction(event({ action: 'overview-source', sourceId: '92' }));
+  assert.equal(client.state.overviewSource, '92');
+  assert(chart.innerHTML.includes('2 / 3 tin đã phân loại'));
+  assert(chart.innerHTML.includes('data-label="threat" data-count="2"'));
+  assert(chart.innerHTML.includes('data-label="criticism" data-count="0"'), 'source distribution never leaks counts from another source');
+  assert(!chart.innerHTML.includes('<script id=pwn>'), 'selected source heading and descriptions are escaped');
+  const sourceValues = JSON.stringify(client.overviewLabelValues(data.sources[1].labels));
+  await client.handleAction(event({ action: 'overview-chart', chart: 'pie' }));
+  assert.equal(client.state.overviewChart, 'pie'); assert.equal(client.state.overviewSource, '92');
+  assert(chart.innerHTML.includes('overview-pie') && chart.innerHTML.includes('<circle cx="160"'), 'single-label pie renders a complete circle');
+  assert.equal(JSON.stringify(client.overviewLabelValues(data.sources[1].labels)), sourceValues, 'chart mode preserves all category counts');
+  await client.handleAction(event({ action: 'overview-source', sourceId: '' }));
+  assert(chart.innerHTML.includes('Tất cả nguồn') && chart.innerHTML.includes('6 / 12 tin đã phân loại'));
+  assert(chart.innerHTML.includes('<path d="M160,160'), 'multiple-label pie uses wedges');
+  await client.handleAction(event({ action: 'overview-source', sourceId: '93' }));
+  assert(chart.innerHTML.includes('Chưa có kết quả Jev hiện hành để vẽ biểu đồ tròn.'));
+  assert(!chart.innerHTML.includes('NaN') && !chart.innerHTML.includes('Infinity'));
+  await client.handleAction(event({ action: 'overview-chart', chart: 'bar' }));
+  assert(chart.innerHTML.includes('các nhãn đều có 0 tin') && chart.innerHTML.includes('1 tin chưa có nhãn hiện hành'));
+  await client.handleAction(event({ action: 'overview-source', sourceId: '9999' }));
+  await client.handleAction(event({ action: 'overview-chart', chart: 'invalid' }));
+  assert.equal(client.state.overviewSource, '93'); assert.equal(client.state.overviewChart, 'bar');
+  assert.equal(requests.length, before, 'source selection and chart toggles do not call APIs');
+  assert.equal(confirmations, beforeConfirmations, 'read-only chart interactions do not create model jobs');
+  assert.equal(root.innerHTML, 'preserve full page', 'chart-only updates preserve the source controls and keyboard focus');
+  await client.renderOverview(); assert.equal(client.state.overviewSource, '93', 'quiet reload keeps an existing source selection');
+  fixtures.overview = { ...data, sources: data.sources.slice(0, 2) };
+  await client.renderOverview(); assert.equal(client.state.overviewSource, '', 'removed sources reset to aggregate instead of stale data');
+  client.state.overviewSource = '91'; client.state.db = 'other.db';
+  await client.renderOverview(); assert.equal(client.state.overviewSource, '', 'database changes reset source identity');
+  client.state.db = 'fixture.db';
+  fixtures.overview = { counts: { messages: 0 }, sources: [], labels: [] };
+  const blank = await client.renderOverview();
+  assert(blank.includes('Chưa có nguồn chứa tin nhắn') && blank.includes('0 / 0 tin đã phân loại'));
+  const limited = client.overviewSourceTable({ sources: Array.from({ length: 12 }, (_, index) => ({ id: index + 1, message_count: 1, classified_count: 0 })) });
+  assert.equal((limited.match(/data-overview-source=/g) || []).length, 8, 'prominent source table is bounded to eight sources');
+  fixtures.overview = previous;
+  client.state.overviewSource = ''; client.state.overviewChart = 'bar';
+  await client.renderOverview();
+  console.log('PASS overview aggregate/source counts, bar/pie parity, empty states and read-only interactions');
+}
 const allowedJobFields = {
-  collect: ['backend', 'channels', 'limit', 'session', 'jev', 'jev_limit', 'demo'],
-  watch: ['channels', 'session', 'jev', 'jev_limit', 'minutes', 'cycles', 'once', 'infinite'],
-  classify: ['limit', 'query', 'username', 'include_demo', 'recheck'],
-  lookup: ['username', 'limit', 'backend', 'session'],
-  search: ['keyword', 'limit', 'backend', 'session'],
-  'collect-search': ['keyword', 'limit', 'backend', 'session'],
-  download: ['url', 'session'],
+  collect: ['channels', 'limit', 'jev', 'jev_limit', 'demo'],
+  watch: ['channels', 'jev', 'jev_limit', 'minutes', 'cycles', 'once'],
+  lookup: ['username', 'limit'],
+  search: ['keyword', 'limit'],
+  'collect-search': ['keyword'],
+  download: ['url'],
   video_analyze: ['path', 'vision', 'language', 'model', 'interval', 'ocr', 'ocr_language'],
   image_analyze: ['path', 'ocr_language', 'vision', 'allow_remote'],
   image_classify: ['image_id', 'allow_partial', 'recheck'],
   video_classify: ['analysis_id', 'allow_partial', 'recheck'],
 };
-for (const html of Object.values(rendered)) {
+for (const [view, html] of [...Object.entries(rendered), ['CollectFields', client.collectFields('collect')]]) {
+  assert(!/<(?:input|select|textarea)\b[^>]*\bname="(?:backend|session)"/.test(html), `${view} has no Telegram backend/session fields`);
+  assert(!/\bid="[^"]*-(?:backend|session)"/.test(html), `${view} has no obsolete Telegram control IDs`);
   for (const [, kind, contents] of html.matchAll(/<form\b[^>]*data-form="([^"]+)"[^>]*>([\s\S]*?)<\/form>/g)) {
     if (!allowedJobFields[kind]) continue;
     for (const [, name] of contents.matchAll(/<(?:input|select|textarea)\b[^>]*\bname="([^"]+)"/g)) {
-      assert(allowedJobFields[kind].includes(name), `${kind} renders only backend-supported parameter ${name}`);
+      const uiOnly = kind === 'watch' && name === 'infinite'; // Converted to once before POST.
+      assert(uiOnly || allowedJobFields[kind].includes(name), `${kind} renders only supported API or explicitly UI-only field ${name}`);
     }
   }
 }
@@ -204,13 +348,10 @@ function control(html, id) {
   return match[0];
 }
 assert(!rendered.Collection.includes('id="watch-limit"'), 'watch has no history limit control');
-for (const id of ['watch-budget']) assert(control(rendered.Collection, id).includes('max="1000"'));
-assert(control(rendered.Classify, 'classify-limit').includes('max="100"'));
-assert(control(rendered.Collection, 'watch-minutes').includes('max="1440"'));
-assert(control(rendered.Collection, 'watch-cycles').includes('max="1000"'));
-assert(control(rendered.Collection, 'watch-cycles').includes('min="0"'));
-assert(control(rendered.Collection, 'watch-infinite').includes('name="infinite"'));
-assert(!control(rendered.Collection, 'watch-budget').includes('max="100"'), 'watch Jev budget allows 1000');
+assert(!rendered.Collection.includes('id="watch-form"'), 'legacy continuous watch form is removed');
+assert(!rendered.Collection.includes('Theo dõi liên tục'), 'longterm watch replaces the old label');
+assert(rendered.Collection.includes('Thu thập và theo dõi dài hạn'));
+assert(rendered.Collection.includes('data-action="watch-create"'), 'creation remains below the list');
 assert(control(rendered.Collection, 'collect-global-limit').includes('max="1000"'));
 assert(control(rendered.Video, 'video-interval').includes('max="60"'));
 assert(control(rendered.Video, 'video-interval').includes('min="0.5"'));
@@ -218,7 +359,7 @@ assert(rendered.Video.includes('Số giây mỗi khung hình'));
 assert(rendered.Video.includes('Sử dụng mô hình thị giác'));
 assert(!rendered.Video.includes('video-skip-vision'), 'the skip-vision checkbox is gone');
 assert(!rendered.Collection.includes('https://t.me/kenh_khac'));
-for (const [view, id] of [['Messages', 'messages-query'], ['Classify', 'classify-query'], ['Profiles', 'profiles-filter-query']]) {
+for (const [view, id] of [['Messages', 'messages-query'], ['Profiles', 'profiles-filter-query']]) {
   assert(control(rendered[view], id).includes('maxlength="256"'), `${id} respects backend text cap`);
 }
 const language = rendered.Video.match(/<select id="video-language"[^>]*>([\s\S]*?)<\/select>/);
@@ -233,15 +374,15 @@ for (const [view, prefix] of [['Image', 'image'], ['Video', 'video']]) {
 assert(control(rendered.Video, 'video-ocr').includes('checked'), 'new dashboard video jobs default OCR ON');
 assert(!control(rendered.Image, 'image-vision').includes('checked'), 'semantic image vision remains explicit opt-in');
 assert(rendered.Image.includes('class="image-preview"'));
-assert(rendered.Image.includes('tesseract'), 'OCR engine provenance renders');
 assert(!rendered.Image.includes('Vị trí pixel') && !rendered.Image.includes('"left"'),
   'raw word boxes with pixel coordinates are not rendered');
-assert(rendered.Image.includes('Tesseract chỉ nhận diện chữ'));
-assert(rendered.Image.includes('vision_skipped'));
-assert(rendered.Video.includes('Khung hình tại 1.2 giây'));
-assert(client.ocrDetails(null).includes('không đồng nghĩa nội dung an toàn'));
-assert(client.ocrDetails({ status: 'success', text: '', words: [] }).includes('không có chữ hay nội dung an toàn'));
-console.log('PASS image/video OCR details, partial gaps, defaults, field allowlists, and constrained languages');
+assert(!rendered.Image.includes('OCR chỉ nhận diện chữ'), 'redundant image result note is gone');
+assert(!rendered.Image.includes('đồng nghĩa ảnh an toàn'), 'image note does not duplicate the safety caveat');
+assert(rendered.Image.includes('Chưa chạy thị giác'));
+assert(rendered.Video.includes('00:01.2'));
+assert(client.mediaStageNote(null, 'OCR').includes('Chưa có kết quả'));
+assert(client.mediaStageNote({ status: 'success', text: '' }, 'OCR').includes('Không có nội dung'));
+console.log('PASS compact image/video disclosures, partial gaps, defaults, field allowlists, and constrained languages');
 assert(client.messageRows([message]).includes('&lt;script id=pwn&gt;'));
 assert(client.messageRows([message]).includes('Kết quả cũ'));
 assert(client.messageRows([message]).includes('Rủi ro cao'), 'heuristic level is translated for display');
@@ -306,6 +447,7 @@ function form(kind, entries, extra = {}) {
     entries, dataset: { form: kind }, reportValidity() { return true; },
     closest() { return this; },
     querySelector(selector) {
+      assert(!/\[name="(?:backend|session)"\]/.test(selector), 'forms never query obsolete Telegram controls');
       if (selector === '[data-form-error]') return error;
       if (selector === '[data-form-status]') return status;
       if (selector === 'button[type="submit"]') return submit;
@@ -314,7 +456,7 @@ function form(kind, entries, extra = {}) {
     querySelectorAll() { return []; },
   };
 }
-const watch = form('watch', [['channels', '@fixture\n@second'], ['cycles', 3], ['minutes', 5], ['limit', 10], ['backend', 'web']]);
+const watch = form('watch', [['channels', '@fixture\n@second'], ['cycles', 3], ['minutes', 5], ['infinite', false], ['limit', 10], ['backend', 'web'], ['session', 'obsolete-session']]);
 await client.submitForm({ target: watch, preventDefault() {} });
 const created = requests.findLast(request => request.options.method === 'POST' && request.options.body.includes('"kind":"watch"'));
 assert(created, 'watch sends an actual job request');
@@ -325,18 +467,35 @@ assert.equal(body.params.channels, '@fixture\n@second');
 assert.equal(body.params.once, true, 'watch defaults to a finite window');
 assert.equal(body.params.minutes, 5, 'finite window is in minutes');
 assert(!Object.hasOwn(body.params, 'limit'), 'watch drops unsupported history limit defensively');
-assert(!Object.hasOwn(body.params, 'backend'), 'watch lets backend choose API internally');
+assert(!Object.hasOwn(body.params, 'backend'), 'watch lets the server choose API internally');
+assert(!Object.hasOwn(body.params, 'session'), 'watch lets the server choose a logged-in session');
 for (const name of Object.keys(body.params)) assert(allowedJobFields.watch.includes(name), `watch payload supports ${name}`);
 assert.equal(body.params.cycles, 3, 'cycles remains max-new-message cap');
-const infiniteWatch = form('watch', [['channels', '@fixture'], ['cycles', 0], ['minutes', 5]], { '[name="infinite"]': { checked: true } });
+assert(!Object.hasOwn(body.params, 'infinite'), 'finite watch strips the UI-only checkbox parameter');
+const infiniteWatch = form('watch', [['channels', '@fixture'], ['infinite', 'on'], ['cycles', 0], ['minutes', 5]], { '[name="infinite"]': { checked: true } });
 await client.submitForm({ target: infiniteWatch, preventDefault() {} });
 const infiniteBody = JSON.parse(requests.findLast(request => request.options.method === 'POST' && request.options.body.includes('"kind":"watch"')).options.body);
 assert.equal(infiniteBody.params.once, false, 'infinite watch drops --watch-once');
 assert(!Object.hasOwn(infiniteBody.params, 'minutes'), 'infinite watch sends no window');
 assert.equal(infiniteBody.params.cycles, 0, 'cycles 0 means unlimited new messages');
+assert(!Object.hasOwn(infiniteBody.params, 'infinite'), 'infinite watch sends once:false, never the UI-only infinite parameter');
+for (const name of Object.keys(infiniteBody.params)) assert(allowedJobFields.watch.includes(name), `infinite watch payload supports ${name}`);
 assert(confirmations > 0, 'network job requires browser confirmation');
 const mediaPosts = () => requests.filter((request) => request.options.method === 'POST' && /"kind":"(?:image|video)_/.test(request.options.body));
 const submit = (item) => client.submitForm({ target: item, preventDefault() {} });
+for (const [kind, entries, expected] of [
+  ['collect', [['channels', '@fixture'], ['limit', 12]], { channels: '@fixture', limit: 12 }],
+  ['lookup', [['username', '123456789']], { username: '123456789' }],
+  ['search', [['keyword', 'fixture'], ['limit', 12]], { keyword: 'fixture', limit: 12 }],
+  ['download', [['url', 'https://t.me/fixture/12']], { url: 'https://t.me/fixture/12' }],
+]) {
+  const before = requests.length;
+  await submit(form(kind, [...entries, ['backend', 'web'], ['session', 'obsolete-session']]));
+  const post = requests.slice(before).find((request) => request.options.method === 'POST' && JSON.parse(request.options.body).kind === kind);
+  assert(post, `${kind} submits a job with stale controls present`);
+  assert.deepEqual(JSON.parse(post.options.body).params, expected, `${kind} strips obsolete backend/session values`);
+}
+console.log('PASS Telegram forms omit backend/session despite stale form entries');
 let mediaCount = mediaPosts().length;
 const localOcr = form('image_analyze', [['path', 'poster.png'], ['ocr_language', 'vie+eng'], ['vision', false]]);
 const confirmsBeforeOcr = confirmations;
@@ -636,28 +795,115 @@ client.state.view = 'collection';
 client.state.searchResults = [];
 client.state.searchJobId = '';
 client.state.collectSources = [];
+client.state.params = new URLSearchParams();
 const collectionHtml = await client.renderCollection();
+const collectionTabIds = ['search', 'selected', 'watch'];
+function assertCollectionTabs(html, expected) {
+  assert(html.includes('role="tablist" aria-label="Thu thập dữ liệu"'));
+  assert.equal((html.match(/role="tab"/g) || []).length, 3);
+  assert.equal((html.match(/role="tabpanel"/g) || []).length, 3);
+  for (const id of collectionTabIds) {
+    const control = html.match(new RegExp(`<button[^>]*id="collection-tab-${id}"[^>]*>`))?.[0];
+    const pane = html.match(new RegExp(`<div[^>]*id="collection-panel-${id}"[^>]*>`))?.[0];
+    assert(control && pane, `${id} has a tab and panel`);
+    assert(control.includes(`aria-controls="collection-panel-${id}"`));
+    assert(control.includes(`aria-selected="${id === expected}"`));
+    assert(control.includes(`tabindex="${id === expected ? 0 : -1}"`));
+    assert(pane.includes(`aria-labelledby="collection-tab-${id}"`));
+    assert.equal(/\shidden(?:\s|>)/.test(pane), id !== expected, `only ${expected} content is visible`);
+  }
+}
+assertCollectionTabs(collectionHtml, 'search');
+for (const tab of ['selected', 'watch']) {
+  client.state.params = new URLSearchParams({ tab });
+  assertCollectionTabs(await client.renderCollection(), tab);
+}
+client.state.params = new URLSearchParams({ tab: '<invalid>' });
+assertCollectionTabs(await client.renderCollection(), 'search');
+client.state.params = new URLSearchParams();
+const requestsBeforeTabs = requests.length;
+const rootBeforeTabs = document.querySelector('#view-root');
+rootBeforeTabs.dataset.view = 'collection';
+rootBeforeTabs.innerHTML = 'existing collection DOM';
+const watchDraft = document.querySelector('#watch-channels');
+watchDraft.id = 'watch-channels'; watchDraft.value = '@saved-draft';
+const selectedBeforeTabs = client.state.collectSources;
+const searchBeforeTabs = client.state.searchResults;
+const mobileTabs = document.querySelector('.collection-tabs');
+mobileTabs.clientWidth = 342; mobileTabs.scrollLeft = 0;
+Object.assign(document.querySelector('#collection-tab-search'), { offsetLeft: 0, offsetWidth: 179 });
+Object.assign(document.querySelector('#collection-tab-watch'), { offsetLeft: 322, offsetWidth: 135 });
+const tabClick = { dataset: { action: 'collection-tab', tab: 'watch' }, tagName: 'BUTTON' };
+tabClick.closest = (selector) => selector === '[data-action]' ? tabClick : null;
+await client.handleAction({ target: tabClick });
+assert.equal(location.hash, '#collection?tab=watch', 'tab URL can be refreshed or shared');
+assert.equal(client.collectionTab(), 'watch');
+assert.equal(mobileTabs.scrollLeft, 115, 'active tab is revealed within the narrow strip');
+assert.equal(document.querySelector('#collection-panel-watch').hidden, false);
+assert.equal(document.querySelector('#collection-panel-search').hidden, true);
+assert.equal(document.querySelector('#collection-tab-watch').getAttribute('aria-selected'), 'true');
+assert.equal(document.querySelector('#collection-tab-watch').getAttribute('tabindex'), '0');
+assert.equal(document.querySelector('#collection-tab-search').getAttribute('tabindex'), '-1');
+assert.equal(watchDraft.value, '@saved-draft', 'switching tabs preserves typed watch input');
+assert.equal(client.state.collectSources, selectedBeforeTabs, 'switching tabs retains selected sources');
+assert.equal(client.state.searchResults, searchBeforeTabs, 'switching tabs retains search results');
+assert.equal(rootBeforeTabs.innerHTML, 'existing collection DOM', 'tab click does not rebuild forms');
+function tabKey(tab, key, expected) {
+  let prevented = false;
+  const target = { dataset: { tab }, closest() { return this; } };
+  client.handleCollectionTabKeydown({ target, key, preventDefault() { prevented = true; } });
+  assert(prevented);
+  assert.equal(client.collectionTab(), expected);
+  assert.equal(document.activeElement, document.querySelector(`#collection-tab-${expected}`));
+}
+tabKey('watch', 'ArrowRight', 'search');
+assert.equal(mobileTabs.scrollLeft, 0, 'first tab scrolls back into view without scrolling the page');
+tabKey('search', 'ArrowLeft', 'watch');
+tabKey('watch', 'Home', 'search');
+tabKey('search', 'End', 'watch');
+location.hash = '#collection?tab=selected';
+client.handleRouteChange();
+assert.equal(client.collectionTab(), 'selected', 'browser back/forward restores the requested tab');
+assert.equal(document.querySelector('#collection-panel-selected').hidden, false);
+assert.equal(rootBeforeTabs.innerHTML, 'existing collection DOM', 'history navigation keeps drafts in place');
+rootBeforeTabs.querySelectorAll = () => [watchDraft];
+client.rememberCollectionDrafts();
+watchDraft.value = '';
+client.restoreCollectionDrafts();
+assert.equal(watchDraft.value, '@saved-draft', 'quiet redraw after job updates restores form drafts');
+rootBeforeTabs.querySelectorAll = () => [];
+client.state.collectionDrafts.clear();
+assert.equal(requests.length, requestsBeforeTabs, 'tab navigation sends no network or paid requests');
+client.state.params = new URLSearchParams();
+location.hash = '#collection';
+console.log('PASS collection tabs: visibility, keyboard, URL/history, preserved drafts, and no requests');
 assert(collectionHtml.includes('Tìm nguồn theo từ khóa'));
 assert(collectionHtml.includes('Nguồn đã chọn'));
 assert(collectionHtml.includes('Thu thập &amp; phân loại'));
 assert(collectionHtml.includes('<form data-form="collect-search"'));
-assert(collectionHtml.includes('data-form="watch"'), 'watch panel survives the redesign');
+assert(collectionHtml.includes('id="watch-list"'), 'durable watch list replaces the legacy form');
 assert(control(collectionHtml, 'collect-search-keyword').includes('maxlength="200"'));
 assert(control(collectionHtml, 'collect-search-keyword').includes('required'));
-assert(control(collectionHtml, 'collect-search-limit').includes('max="100"'));
-assert(control(collectionHtml, 'collect-search-limit').includes('value="20"'));
-const searchBackendSelect = collectionHtml.match(/<select id="collect-search-backend"[^>]*>([\s\S]*?)<\/select>/);
-assert(searchBackendSelect, 'search backend is a constrained select');
-assert(searchBackendSelect[1].includes('value="api" selected'));
-assert(!searchBackendSelect[1].includes('value="web"'), 'search backend is fixed to the API');
-assert(control(collectionHtml, 'collect-session').includes('name="session"'));
+assert(!collectionHtml.includes('collect-search-limit'), 'source search has no result limit control');
+const compactSearchForm = collectionHtml.match(/<form\b[^>]*data-form="collect-search"[^>]*>([\s\S]*?)<\/form>/)?.[1];
+assert(compactSearchForm);
+assert(!compactSearchForm.includes('name="limit"'), 'result limit is not a hidden field either');
+assert(compactSearchForm.includes('<div class="field collect-search-field"><label for="collect-search-keyword">Từ khóa</label><input'), 'keyword label and input share the inline field');
+const searchActions = compactSearchForm.match(/<div class="collect-search-actions">([\s\S]*?)<\/div>/)?.[1];
+assert.equal((searchActions?.match(/<button\b/g) || []).length, 3, 'all three search actions share one row');
+assert(searchActions.includes('type="submit">Tìm nguồn</button>'));
+assert(searchActions.includes('data-action="collect-add"'));
+assert(searchActions.includes('data-action="collect-find-groups"'));
+assert.equal((searchActions.match(/type="button"/g) || []).length, 2, 'adding sources and finding groups never submit the search form');
+assert(!collectionHtml.includes('collect-search-backend'), 'source search has no method selector');
+assert(!collectionHtml.includes('name="session"'), 'collection and watch have no session selectors');
 assert(control(collectionHtml, 'collect-global-limit').includes('max="1000"'));
 assert(collectionHtml.includes('Không có nguồn mới phù hợp'));
 assert(collectionHtml.includes('chỉ hiện nguồn mới'));
 assert(collectionHtml.includes('Chưa chọn nguồn nào — tìm theo từ khóa rồi thêm.'));
 assert(collectionHtml.includes('data-action="collect-selected" disabled'));
 assert(!collectionHtml.includes('Chưa cấu hình api_id/api_hash'), 'configured API hides the settings note');
-const searchForm = form('collect-search', [['keyword', ' tin tức '], ['limit', '25'], ['backend', 'api'], ['session', 'tg_session']]);
+const searchForm = form('collect-search', [['keyword', ' tin tức '], ['limit', '25'], ['backend', 'web'], ['session', 'obsolete-session']]);
 const requestsBeforeSearch = requests.length;
 const confirmationsBeforeSearch = confirmations;
 await submit(searchForm);
@@ -666,9 +912,17 @@ assert(searchPost, 'search form creates a search job');
 const searchPayload = JSON.parse(searchPost.options.body);
 assert.equal(searchPayload.kind, 'search');
 assert.equal(searchPayload.db, 'fixture.db');
-assert.deepEqual(searchPayload.params, { keyword: 'tin tức', limit: 25, backend: 'api', session: 'tg_session' });
+assert.deepEqual(searchPayload.params, { keyword: 'tin tức', limit: 20 }, 'source search keeps the default and ignores obsolete limit/backend/session entries');
 assert.equal(confirmations, confirmationsBeforeSearch + 1, 'search requires confirmation before network use');
 assert.equal(client.state.searchJobId, 'new-job');
+client.state.searchJobId = '';
+client.state.jobs = [];
+client.stopPoll();
+const beforeKeywordOnly = requests.length;
+await submit(form('collect-search', [['keyword', 'nguồn mới']]));
+const keywordOnlyPost = requests.slice(beforeKeywordOnly).find((request) => request.options.method === 'POST' && request.options.body.includes('"kind":"search"'));
+assert(keywordOnlyPost, 'keyword-only search submits without a limit field');
+assert.deepEqual(JSON.parse(keywordOnlyPost.options.body).params, { keyword: 'nguồn mới', limit: 20 });
 client.state.searchJobId = '';
 client.state.jobs = [];
 client.stopPoll();
@@ -701,6 +955,11 @@ assert(control(sourcesHtml, 'collect-source-limit-1').includes('value="777"'));
 assert(sourcesHtml.includes('Thu thập đã chọn (2)'));
 assert(!sourcesHtml.includes('data-action="collect-selected" disabled'));
 assert(sourcesHtml.includes('data-action="collect-remove"') && sourcesHtml.includes('data-username="alpha"'));
+assert(control(sourcesHtml, 'collect-range-since').includes('type="date"') && control(sourcesHtml, 'collect-range-since').includes('data-collect-range="since"'), 'collection range offers a from-date');
+assert(control(sourcesHtml, 'collect-range-until').includes('data-collect-range="until"'), 'collection range offers a to-date');
+assert(control(sourcesHtml, 'collect-range-since-time').includes('type="time"') && control(sourcesHtml, 'collect-range-since-time').includes('data-collect-range="sinceTime"'), 'collection range offers an optional from-time');
+assert(control(sourcesHtml, 'collect-range-until-time').includes('data-collect-range="untilTime"'), 'collection range offers an optional to-time');
+assert(sourcesHtml.includes('data-action="collect-clear-range"'), 'collection range can be cleared');
 assert(sourcesHtml.includes('id="collect-manual-source"'), 'manual source field is available');
 assert(sourcesHtml.includes('data-action="collect-add-manual"'), 'manual add button is available');
 assert(sourcesHtml.includes('id="collect-linked-groups"') && sourcesHtml.includes('name="linked_groups" checked'), 'linked groups are collected by default');
@@ -730,8 +989,6 @@ console.log('PASS delete source and message actions post the expected payloads')
 console.log('PASS collection panels, search job payload, and global per-source limits');
 
 client.state.collectSources = [{ username: 'alpha', title: 'Alpha', kind: 'user', limit: 999 }, { username: 'beta', title: 'Beta', kind: 'channel', limit: 1000 }];
-const sessionSelectNode = document.querySelector('form[data-form="collect-search"] [name="session"]');
-sessionSelectNode.value = 'tg_session';
 client.state.view = 'collection';
 const requestsBeforeCollect = requests.length;
 const collectTarget = { dataset: { action: 'collect-selected' }, disabled: false, tagName: 'BUTTON' };
@@ -744,8 +1001,8 @@ assert.deepEqual(collectBodies.map((body) => body.params.channels), ['alpha', 'b
 assert.deepEqual(collectBodies.map((body) => body.params.limit), [999, 1000]);
 for (const collectBody of collectBodies) {
   assert.equal(collectBody.db, 'fixture.db');
-  assert.equal(collectBody.params.backend, 'api');
-  assert.equal(collectBody.params.session, 'tg_session');
+  assert(!Object.hasOwn(collectBody.params, 'backend'), 'selected collection uses the server default backend');
+  assert(!Object.hasOwn(collectBody.params, 'session'), 'selected collection uses the server-selected session');
   assert.equal(collectBody.params.jev, true);
   assert.equal(collectBody.params.jev_limit, Math.min(1000, collectBody.params.limit));
   assert.equal(collectBody.params.linked_groups, true, 'discussion groups are collected by default');
@@ -754,6 +1011,40 @@ for (const collectBody of collectBodies) {
 assert.equal(client.state.collectSources.length, 0, 'selection clears after all jobs are accepted');
 assert.equal(location.hash, '#jobs', 'successful submission navigates to jobs');
 console.log('PASS two selected sources submit two collect jobs with capped Jev budgets');
+
+client.state.collectSources = [{ username: 'alpha', title: 'Alpha', kind: 'user', limit: 30 }];
+client.state.collectRange = { since: '2026-12-01', until: '2026-12-02' };
+client.state.view = 'collection';
+const rangedBefore = requests.length;
+await client.handleAction({ target: collectTarget });
+const rangedPosts = requests.slice(rangedBefore).filter((request) => request.options.method === 'POST' && JSON.parse(request.options.body).kind === 'collect');
+assert.equal(rangedPosts.length, 1, 'a ranged collection still submits one job');
+const rangedParams = JSON.parse(rangedPosts[0].options.body).params;
+assert.equal(rangedParams.since, new Date(2026, 11, 1).toISOString(), 'start date becomes the local midnight instant');
+assert.equal(rangedParams.until, new Date(2026, 11, 3).toISOString(), 'end date covers the whole chosen day');
+assert.equal(client.state.collectRange.since, '2026-12-01', 'the chosen range stays in the tab');
+assert.deepEqual(JSON.parse(JSON.stringify(client.collectRangeParams({ since: '', until: '' }).params)), {}, 'an empty range sends no bounds');
+assert.match(client.collectRangeParams({ since: '2026-12-05', until: '2026-12-02' }).error, /trước mốc kết thúc/);
+assert.match(client.collectRangeParams({ since: '2026-02-31', until: '' }).error, /không hợp lệ/);
+assert.deepEqual(
+  JSON.parse(JSON.stringify(client.collectRangeParams({ since: '2026-12-01', sinceTime: '09:00', until: '2026-12-02', untilTime: '17:30' }).params)),
+  { since: new Date(2026, 11, 1, 9, 0).toISOString(), until: new Date(2026, 11, 2, 17, 31).toISOString() },
+  'times narrow the range and the end time includes its whole minute',
+);
+assert.match(client.collectRangeParams({ sinceTime: '09:00', until: '' }).error, /Chọn ngày bắt đầu/);
+assert.match(client.collectRangeParams({ since: '2026-12-01', until: '2026-12-02', untilTime: '25:00' }).error, /HH:MM/);
+client.state.collectSources = [{ username: 'alpha', title: 'Alpha', kind: 'user', limit: 30 }];
+client.state.collectRange = { since: '2026-12-05', until: '2026-12-02' };
+const invalidRangeBefore = requests.length;
+await client.handleAction({ target: collectTarget });
+assert.equal(requests.slice(invalidRangeBefore).filter((request) => request.options.method === 'POST').length, 0, 'an inverted range is rejected before sending');
+assert.equal(client.state.collectSources.length, 1, 'a rejected range keeps the selection');
+client.state.collectSources = [];
+client.state.collectRange = { since: '', until: '' };
+assert.equal(client.collectRangeLabel(), '');
+assert.equal(client.collectRangeLabel({ since: '2026-12-01', until: '2026-12-02' }), 'từ 01/12/2026 đến hết 02/12/2026');
+assert.equal(client.collectRangeLabel({ since: '2026-12-01', sinceTime: '09:00', until: '2026-12-02', untilTime: '17:30' }), 'từ 01/12/2026 09:00 đến 02/12/2026 17:30');
+console.log('PASS collection time range validates, sends local-day instants and keeps the selection on error');
 
 client.state.collectSources = [];
 client.state.searchResults = [
@@ -797,12 +1088,19 @@ client.state.collectSources = [];
 const pickedNodes = [{ dataset: { index: '0' }, checked: true }, { dataset: { index: '3' }, checked: true }];
 const originalQuerySelectorAll = document.querySelectorAll;
 document.querySelectorAll = (selector) => selector.startsWith('#view-root input[name="source-pick"]') ? pickedNodes : [];
+location.hash = '#collection';
+client.state.view = 'collection';
+client.state.params = new URLSearchParams();
 const addTarget = { dataset: { action: 'collect-add' }, disabled: false, tagName: 'BUTTON' };
 addTarget.closest = (selector) => selector === '[data-action]' ? addTarget : null;
+const requestsBeforeSelection = requests.length;
 await client.handleAction({ target: addTarget });
+assert.equal(requests.slice(requestsBeforeSelection).filter((request) => request.options?.method === 'POST').length, 0, 'selecting candidates stays a draft; only collection submits a persisted-source job');
 document.querySelectorAll = originalQuerySelectorAll;
 assert.equal(client.state.collectSources.length, 1, 'collect-add dedupes checked usernames');
 assert.equal(client.state.collectSources[0].username, 'evil');
+assert.equal(location.hash, '#collection?tab=selected', 'adding search results opens the selected-source subpage');
+assert.equal(client.collectionTab(), 'selected');
 assert(pickedNodes.every((node) => node.checked === false), 'checked result rows are cleared after adding');
 client.state.collectSources = [];
 client.state.searchResults = [];
@@ -817,7 +1115,6 @@ client.state.searchResults = [
 const findPicks = [{ dataset: { index: '0' }, checked: true }, { dataset: { index: '1' }, checked: true }, { dataset: { index: '2' }, checked: true }];
 const oldFindQSA = document.querySelectorAll;
 document.querySelectorAll = (selector) => selector.startsWith('#view-root input[name="source-pick"]') ? findPicks : [];
-document.querySelector('form[data-form="collect-search"] [name="session"]').value = 'tg_session';
 const requestsBeforeFind = requests.length;
 const findTarget = { dataset: { action: 'collect-find-groups' }, disabled: false, tagName: 'BUTTON' };
 findTarget.closest = (selector) => selector === '[data-action]' ? findTarget : null;
@@ -827,7 +1124,7 @@ const findPosts = requests.slice(requestsBeforeFind).filter((request) => request
 assert.equal(findPosts.length, 1, 'one discovery job is posted');
 const findBody = JSON.parse(findPosts[0].options.body);
 assert.equal(findBody.params.channels, 'chanA,-1000000000333', 'only channel rows are used, with marked ids as fallback');
-assert.equal(findBody.params.session, 'tg_session');
+assert.deepEqual(findBody.params, { channels: 'chanA,-1000000000333' }, 'linked-group discovery omits backend/session');
 assert.equal(client.state.linkedJobId, 'new-job', 'the client tracks the discovery job');
 client.state.linkedJobId = '';
 client.state.searchResults = [];
@@ -862,8 +1159,8 @@ assert.equal(JSON.stringify(client.jobResultTarget({ kind: 'lookup', params: { u
 assert.equal(client.jobResultTarget({ kind: 'search', params: { keyword: 'binh' } }).params.highlight, 'binh');
 assert.equal(client.jobResultTarget({ kind: 'collect', params: { channels: '@alpha' } }).params.highlight, 'source');
 assert.equal(client.jobResultTarget({ kind: 'download', params: {} }).view, 'video');
-assert.equal(JSON.stringify(client.jobResultTarget({ kind: 'image_classify', params: { image_id: 5 } }).params), JSON.stringify({ analysis: 5 }));
-assert.equal(JSON.stringify(client.jobResultTarget({ kind: 'video_analyze', params: { analysis_id: 7 } }).params), JSON.stringify({ analysis: 7 }));
+assert.equal(JSON.stringify(client.jobResultTarget({ kind: 'image_classify', params: { image_id: 5 } }).params), JSON.stringify({ analysis: 5, tab: 'results' }));
+assert.equal(JSON.stringify(client.jobResultTarget({ kind: 'video_analyze', params: { analysis_id: 7 } }).params), JSON.stringify({ analysis: 7, tab: 'results' }));
 assert.equal(client.jobResultTarget({ kind: 'db_backup', params: {} }).view, 'settings');
 assert.equal(client.jobResultTarget({ kind: 'unknown', params: {} }), null);
 const jobsHtml = await client.renderJobs();
@@ -899,12 +1196,15 @@ client.state.expandedJobs.clear();
 client.state.jobs = [];
 client.state.view = 'overview';
 const photoRow = client.messageRows([{ id: 77, channel: 'x', text: '', has_photo: 1, url: 'https://t.me/x/77' }]);
-assert(photoRow.includes('data-media-id="77"') && photoRow.includes('Đang tải ảnh'), 'photo messages render a media placeholder');
-assert(!photoRow.includes('(Tin không có nội dung chữ)'), 'media-only rows do not claim there is no text');
+assert(photoRow.includes('data-part-type="image"') && photoRow.includes('Chưa đọc chữ trong ảnh.'), 'photo messages have an OCR-only pending part');
+assert(!photoRow.includes('data-media-id') && !photoRow.includes('<img'), 'message browsing does not load previews');
 const videoRow = client.messageRows([{ id: 78, channel: 'x', text: 'mô tả ngắn', has_video: 1, url: 'https://t.me/x/78' }]);
-assert(videoRow.includes('Đang tải video') && videoRow.includes('mô tả ngắn'), 'video rows keep their caption');
+assert.equal((videoRow.match(/<tr /g) || []).length, 2, 'caption plus video become separate rows');
+assert(videoRow.includes('Chưa có nội dung từ mô hình thị giác.') && videoRow.includes('mô tả ngắn'));
+assert.equal((videoRow.match(/mô tả ngắn/g) || []).length, 1, 'caption appears only in text part');
 assert(client.messageRows([{ id: 79, channel: 'x', text: 'chữ thôi' }]).includes('chữ thôi'));
-console.log('PASS message rows show media placeholders with fallbacks');
+assert(!source.includes('hydrateMessageMedia'), 'no preview network requests are triggered by opening messages');
+console.log('PASS message rows split captions from image/video extraction');
 
 console.log('PASS jobs table lists tasks with result navigation and a raw detail log');
 client.state.jobs = [{ id: 'job-abc12345', kind: 'collect', status: 'failed', created_at: '2026-11-20T14:05:00Z',
@@ -938,15 +1238,68 @@ assert(sourceRows.includes('data-action="source-collect"'), 'row has a collect b
 assert(sourceRows.includes('Thu thập thêm'));
 assert(sourceRows.includes('data-handle="@kenh_a"'));
 assert(sourceRows.includes('data-handle="-1000000000042"'), 'channel without username uses a marked id');
-assert(JSON.stringify(client.sourceCollectParams('@kenh_a')) === JSON.stringify({ channels: '@kenh_a', backend: 'api', limit: 20, jev: true, jev_limit: 20 }));
-assert(JSON.stringify(client.sourceCollectParams('@kenh_a', 150)) === JSON.stringify({ channels: '@kenh_a', backend: 'api', limit: 150, jev: true, jev_limit: 150 }), 'custom limit is honoured');
+assert(JSON.stringify(client.sourceCollectParams('@kenh_a')) === JSON.stringify({ channels: '@kenh_a', limit: 20, jev: true, jev_limit: 20 }));
+assert(JSON.stringify(client.sourceCollectParams('@kenh_a', 150)) === JSON.stringify({ channels: '@kenh_a', limit: 150, jev: true, jev_limit: 150 }), 'custom limit is honoured');
 assert(client.sourceCollectLimit('7') === 7 && client.sourceCollectLimit('1000') === 1000);
 assert(client.sourceCollectLimit('0') === 0 && client.sourceCollectLimit('1001') === 0 && client.sourceCollectLimit('abc') === 0, 'invalid limits are rejected');
 assert(client.sourceCollectHandle({ kind: 'user', telegram_id: 7 }) === '7');
 assert(client.sourceCollectHandle({}) === '');
 assert(!/data-handle=""/.test(sourceRows), 'no empty handle button');
+const sourceCollectTarget = { dataset: { action: 'source-collect', handle: '@kenh_a', label: 'Kênh A' }, disabled: false, tagName: 'BUTTON' };
+sourceCollectTarget.closest = (selector) => selector === '[data-action]' ? sourceCollectTarget : null;
+context.window.prompt = () => { throw new Error('per-source collection must not use a prompt'); };
+const beforeSourceCollect = requests.length;
+const confirmationsBeforeDialog = confirmations;
+await client.handleAction({ target: sourceCollectTarget });
+assert.equal(requests.length, beforeSourceCollect, 'opening the collection dialog sends nothing');
+assert.equal(confirmations, confirmationsBeforeDialog, 'opening the collection dialog asks for no confirmation');
+assert(nodes.get('#collect-source').open, 'the collection dialog opens');
+const collectSourceHtml = nodes.get('#collect-source-content').innerHTML;
+assert(collectSourceHtml.includes('data-form="collect-source"'), 'the collection dialog renders its own form');
+assert(collectSourceHtml.includes('name="limit"') && collectSourceHtml.includes('value="20"'), 'the dialog defaults to 20 messages');
+assert(collectSourceHtml.includes('name="linked_groups"') && /name="linked_groups"[^>]*checked/.test(collectSourceHtml), 'linked groups stay on by default');
+assert(collectSourceHtml.includes('data-collect-range="since"') && collectSourceHtml.includes('data-collect-range="until"'),
+  'the dialog offers the time range');
+assert(collectSourceHtml.includes('>Bắt đầu thu thập<') && collectSourceHtml.includes('>Hủy<'), 'the dialog has start and cancel actions');
+delete context.window.prompt;
+client.state.sourceCollectRange = { since: '2026-12-01', until: '2026-12-02', sinceTime: '09:00', untilTime: '17:30' };
+const beforeSourceSubmit = requests.length;
+await submit(form('collect-source', [['limit', '150'], ['linked_groups', true]]));
+const sourceCollectPost = requests.slice(beforeSourceSubmit).find((request) => request.options.method === 'POST' && JSON.parse(request.options.body).kind === 'collect');
+assert(sourceCollectPost, 'per-source collection sends a job from the dialog');
+assert.deepEqual(JSON.parse(sourceCollectPost.options.body).params, {
+  channels: '@kenh_a', limit: 150, jev: true, jev_limit: 150, linked_groups: true,
+  since: new Date(2026, 11, 1, 9, 0).toISOString(), until: new Date(2026, 11, 2, 17, 31).toISOString(),
+}, 'per-source collection sends the configured range and omits backend/session');
+assert.equal(client.state.collectRange.since, '' , 'the per-source dialog leaves the collection tab start date alone');
+assert.equal(client.state.collectRange.until, '', 'the per-source dialog leaves the collection tab end date alone');
+await client.handleAction({ target: sourceCollectTarget });
+client.state.sourceCollectRange = { since: '', until: '', sinceTime: '', untilTime: '' };
+const beforeBadLimit = requests.length;
+await submit(form('collect-source', [['limit', '0'], ['linked_groups', true]]));
+assert.equal(requests.length, beforeBadLimit, 'an invalid limit is rejected before sending');
+client.state.sourceCollectRange = { since: '2026-12-05', until: '2026-12-01', sinceTime: '', untilTime: '' };
+const beforeBadRange = requests.length;
+await submit(form('collect-source', [['limit', '20'], ['linked_groups', false]]));
+assert.equal(requests.length, beforeBadRange, 'a reversed range is rejected before sending');
+client.state.sourceCollectRange = { since: '', until: '', sinceTime: '', untilTime: '' };
+const beforeUnlinked = requests.length;
+await submit(form('collect-source', [['limit', '20'], ['linked_groups', false]]));
+const unlinkedPost = requests.slice(beforeUnlinked).find((request) => request.options.method === 'POST' && JSON.parse(request.options.body).kind === 'collect');
+assert(unlinkedPost && JSON.parse(unlinkedPost.options.body).params.linked_groups === false,
+  'unchecking linked groups is sent for this source only');
+const dialogAction = (action) => {
+  const target = { dataset: { action }, disabled: false, tagName: 'BUTTON' };
+  target.closest = (selector) => selector === '[data-action]' ? target : null;
+  return target;
+};
+await client.handleAction({ target: dialogAction('source-collect-clear-range') });
+assert.equal(JSON.stringify(client.state.sourceCollectRange), JSON.stringify({ since: '', until: '', sinceTime: '', untilTime: '' }),
+  'the clear action resets the dialog range');
+await client.handleAction({ target: dialogAction('collect-source-close') });
+assert(!nodes.get('#collect-source').open, 'the cancel action closes the dialog');
 
-console.log('PASS classify page filters by source and classifies unlabelled messages');
+console.log('PASS message classification stays available without a standalone classify page');
 assert(client.needsClassification({ classification_status: 'error' }));
 assert(client.needsClassification({ classification_status: 'success', classification_stale: true }));
 assert(!client.needsClassification({ classification_status: 'success' }));
@@ -954,19 +1307,799 @@ const unlabelledRow = client.messageRows([{ id: 9, channel: 'kenh', text: 'Tin A
 assert(unlabelledRow.includes('data-action="classify-message"'), 'unlabelled message offers classification');
 const labelledRow = client.messageRows([{ id: 10, channel: 'kenh', text: 'Tin B', score: 0, level: 'Normal', classification_status: 'success' }]);
 assert(!labelledRow.includes('data-action="classify-message"'), 'labelled message hides the action');
-const classifyHtml = client.classifyTable([{ id: 11, channel: 'kenh', channel_title: 'Kênh', text: 'Tin C', score: 42, level: 'Suspicious' }]);
-for (const heading of ['Nguồn', 'Nội dung', 'Kết quả Jev', 'Heuristic', 'Thời gian', 'Hành động']) {
-  assert(classifyHtml.includes(`<th>${heading}</th>`), `classify table has ${heading}`);
-}
-assert(classifyHtml.includes('data-action="classify-message"'));
 assert(JSON.stringify(client.classifyMessageParams(11)) === JSON.stringify({ message_ids: [11], limit: 1 }));
-assert(JSON.stringify(client.classifyFiltersParams({ limit: '500', query: ' x ', username: '@kenh' })) === JSON.stringify({ limit: 100, page_size: 20, offset: 0, query: ' x ', username: '@kenh', include_demo: false, recheck: false }));
-assert(client.classifyFiltersParams({ page_size: '50', offset: '40' }).page_size === 50);
-assert(client.classifyFiltersParams({ page_size: '50', offset: '40' }).offset === 40);
-assert(client.classifyFiltersParams({ page_size: '999' }).page_size === 20);
-assert(client.classifyFiltersParams({ offset: '-5' }).offset === 0);
-assert(client.classifyFiltersParams({ limit: '0' }).limit === 10);
-assert(client.classifyFiltersParams({}).username === '');
 
+// Media workspaces reuse the accessible collection tab contract without rebuilding forms.
+const mediaTabs = ['library', 'analyze', 'results'];
+function assertMediaTabs(html, kind, expected) {
+  assert.equal((html.match(/class="collection-tabs"/g) || []).length, 1);
+  assert.equal((html.match(/role="tab"/g) || []).length, 3);
+  assert.equal((html.match(/role="tabpanel"/g) || []).length, 3);
+  for (const id of mediaTabs) {
+    const tab = html.match(new RegExp(`<button[^>]*id="${kind}-tab-${id}"[^>]*>`))?.[0];
+    const pane = html.match(new RegExp(`<div[^>]*id="${kind}-panel-${id}"[^>]*>`))?.[0];
+    assert(tab && pane, `${kind}/${id} exposes paired tab and panel`);
+    assert(tab.includes('class="collection-tab"') && pane.includes('class="collection-tab-panel"'));
+    assert(tab.includes(`aria-controls="${kind}-panel-${id}"`));
+    assert(tab.includes(`aria-selected="${id === expected}"`));
+    assert(tab.includes(`tabindex="${id === expected ? 0 : -1}"`));
+    assert(pane.includes(`aria-labelledby="${kind}-tab-${id}"`));
+    assert.equal(/\shidden(?:\s|>)/.test(pane), id !== expected, `${kind} shows only ${expected}`);
+  }
+}
+function mediaPane(html, kind, tab) {
+  const start = html.indexOf(`<div class="collection-tab-panel" id="${kind}-panel-${tab}"`);
+  const end = html.indexOf('<div class="collection-tab-panel"', start + 1);
+  assert(start >= 0);
+  return html.slice(start, end < 0 ? html.length : end);
+}
+for (const [kind, render, labels] of [
+  ['image', client.renderImage, ['Thư viện ảnh', 'Phân tích ảnh', 'Kết quả đã lưu']],
+  ['video', client.renderVideo, ['Thư viện và tải video', 'Phân tích video', 'Kết quả đã lưu']],
+]) {
+  client.state.view = kind;
+  for (const [params, expected] of [
+    [{}, 'library'], [{ tab: 'analyze' }, 'analyze'], [{ tab: 'results' }, 'results'],
+    [{ analysis: '1' }, 'results'], [{ analysis: '1', tab: 'library' }, 'library'],
+    [{ tab: 'invalid' }, 'library'],
+  ]) {
+    client.state.params = new URLSearchParams(params);
+    const html = await render();
+    assertMediaTabs(html, kind, expected);
+    for (const label of labels) assert(html.includes(`>${label}</button>`));
+    const library = mediaPane(html, kind, 'library');
+    const analyze = mediaPane(html, kind, 'analyze');
+    const results = mediaPane(html, kind, 'results');
+    assert(library.includes(`id="${kind}-file-select"`));
+    assert(!library.includes(`data-form="${kind}_analyze"`) && !library.includes(`data-form="${kind}_classify"`));
+    assert(!library.includes('id="analysis-1"'), 'saved analysis is not in the library pane');
+    assert(analyze.includes(`data-form="${kind}_analyze"`));
+    assert(!analyze.includes(`data-form="${kind}_classify"`) && !analyze.includes('id="analysis-1"'));
+    assert(results.includes('id="analysis-1"') && results.includes(`data-form="${kind}_classify"`));
+    assert(results.includes('media-disclosure') && !results.includes('Bằng chứng và khoảng trống'), 'saved results show readable text, not raw evidence JSON');
+    assert(!results.includes(`data-form="${kind}_analyze"`) && !results.includes(`id="${kind}-file-select"`));
+    if (kind === 'video') {
+      assert(library.includes('data-form="download"') && library.includes('<video'));
+      assert(!analyze.includes('data-form="download"') && !results.includes('data-form="download"'));
+    } else assert(library.includes('class="image-preview"'));
+  }
+  const root = document.querySelector('#view-root');
+  root.dataset.view = kind;
+  root.dataset.db = client.state.db;
+  root.dataset.analysis = '1';
+  root.innerHTML = `existing ${kind} DOM`;
+  client.state.params = new URLSearchParams({ analysis: '1', tab: 'library' });
+  location.hash = `#${kind}?analysis=1&tab=library`;
+  const before = requests.length;
+  const beforeRevision = client.state.revision;
+  const beforeConfirms = confirmations;
+  const selected = client.state[kind === 'image' ? 'selectedImage' : 'selectedVideo'];
+  const draftInput = document.querySelector(`#${kind}-ocr-language`);
+  draftInput.value = 'eng';
+  const click = { dataset: { action: 'workspace-tab', workspace: kind, tab: 'analyze' }, tagName: 'BUTTON' };
+  click.closest = (selector) => selector === '[data-action]' ? click : null;
+  await client.handleAction({ target: click });
+  assert.equal(location.hash, `#${kind}?analysis=1&tab=analyze`);
+  assert.equal(document.querySelector(`#${kind}-panel-analyze`).hidden, false);
+  assert.equal(document.querySelector(`#${kind}-panel-results`).hidden, true);
+  for (const [tab, key, expected] of [
+    ['analyze', 'ArrowRight', 'results'], ['results', 'ArrowRight', 'library'],
+    ['library', 'ArrowLeft', 'results'], ['results', 'Home', 'library'], ['library', 'End', 'results'],
+  ]) {
+    let prevented = false;
+    const target = { dataset: { workspace: kind, tab }, closest() { return this; } };
+    client.handleWorkspaceTabKeydown({ target, key, preventDefault() { prevented = true; } });
+    assert(prevented);
+    assert.equal(client.workspaceTab(kind), expected);
+    assert.equal(document.activeElement, document.querySelector(`#${kind}-tab-${expected}`));
+  }
+  location.hash = `#${kind}?tab=library&analysis=1`;
+  await client.handleRouteChange();
+  assert.equal(client.workspaceTab(kind), 'library', 'history restores media tab with reordered params');
+  location.hash = `#${kind}?analysis=1`;
+  await client.handleRouteChange();
+  assert.equal(client.workspaceTab(kind), 'results', 'legacy deep link opens saved results without another fetch');
+  assert.equal(root.innerHTML, `existing ${kind} DOM`, 'click, keyboard, and history never rebuild media controls');
+  assert.equal(draftInput.value, 'eng');
+  assert.equal(client.state[kind === 'image' ? 'selectedImage' : 'selectedVideo'], selected);
+  assert.equal(client.state.params.get('analysis'), '1');
+  assert.equal(client.state.revision, beforeRevision, 'tab navigation does not abort or restart API requests');
+  assert.equal(requests.length, before, 'tab navigation never calls local/Telegram/model APIs');
+  assert.equal(confirmations, beforeConfirms, 'tabs never start classification or prompt for a model call');
+}
+console.log('PASS media panes: exclusive visibility, roles, no API/rebuild, keyboard, history, and analysis deep links');
+
+// Simulate replacement of actual form nodes on quiet polling/full-history redraws.
+const mediaRoot = document.querySelector('#view-root');
+let rootHtml = mediaRoot.innerHTML;
+const originalRootQuery = mediaRoot.querySelectorAll;
+for (const kind of ['image', 'video']) {
+  const property = kind === 'image' ? 'images' : 'videos';
+  const oldFixture = fixtures[property];
+  const extension = kind === 'image' ? 'png' : 'mp4';
+  const first = kind === 'image' ? 'poster.png' : 'clip.mp4';
+  const second = `second.${extension}`;
+  fixtures[property] = { ...oldFixture,
+    files: [...oldFixture.files, { path: second, name: second }],
+    analyses: [...oldFixture.analyses, { ...oldFixture.analyses[0], id: 2 }],
+  };
+  const fields = new Map();
+  function mediaField(id, name, value, options, checked) {
+    const input = element();
+    Object.assign(input, { id, name, value });
+    if (options) input.options = options.map((value) => ({ value }));
+    if (checked !== undefined) input.checked = checked;
+    fields.set(id, input); nodes.set(`#${id}`, input);
+    return input;
+  }
+  const path = mediaField(`${kind}-analysis-path`, 'path', second, [first, second]);
+  const ocrLanguage = mediaField(`${kind}-ocr-language`, 'ocr_language', 'eng', ['vie+eng', 'vie', 'eng']);
+  const vision = mediaField(`${kind}-vision`, 'vision', '', null, true);
+  const classification = mediaField(`${kind}-classify-id`, kind === 'image' ? 'image_id' : 'analysis_id', '2', ['1', '2']);
+  const consent = mediaField(`${kind}-allow-remote`, 'allow_remote', '', null, true);
+  const extra = kind === 'video' ? [
+    mediaField('video-download-url', 'url', 'https://t.me/draft/99'),
+    mediaField('video-language', 'language', 'auto', ['vi', 'en', 'auto']),
+    mediaField('video-whisper-model', 'model', 'base', ['tiny', 'base']),
+    mediaField('video-interval', 'interval', '2.5'),
+    mediaField('video-ocr', 'ocr', '', null, false),
+  ] : [];
+  Object.defineProperty(mediaRoot, 'innerHTML', { configurable: true,
+    get() { return rootHtml; },
+    set(html) {
+      rootHtml = html;
+      if (!html.includes(`id="${kind}-tab-library"`)) return;
+      path.value = first; ocrLanguage.value = 'vie+eng'; vision.checked = false;
+      classification.value = client.state.params.get('analysis') || '1'; consent.checked = false;
+      for (const input of extra) { input.value = ''; if (input.checked !== undefined) input.checked = true; }
+    },
+  });
+  mediaRoot.querySelectorAll = () => [...fields.values()];
+  mediaRoot.dataset.view = kind; mediaRoot.dataset.db = 'fixture.db'; mediaRoot.dataset.analysis = '1';
+  client.state.view = kind;
+  client.state.params = new URLSearchParams({ analysis: '1', tab: 'analyze' });
+  location.hash = `#${kind}?analysis=1&tab=analyze`;
+  client.state.bootstrap.config = { ...baseVisionConfig, vision_configured: true, vision_remote: true };
+  await client.loadView({ quiet: true });
+  assert.equal(path.value, second, 'analysis file selection survives quiet job/poll rerender');
+  assert.equal(ocrLanguage.value, 'eng');
+  assert.equal(vision.checked, true, 'explicit vision draft survives only when provider remains enabled');
+  assert.equal(consent.checked, false, 'remote upload consent is never restored or auto-enabled');
+  assert.equal(classification.value, '2', 'chosen Jev result ID survives polling');
+  if (kind === 'video') {
+    assert.equal(extra[0].value, 'https://t.me/draft/99');
+    assert.equal(extra[1].value, 'auto'); assert.equal(extra[2].value, 'base');
+    assert.equal(extra[3].value, '2.5'); assert.equal(extra[4].checked, false);
+  }
+  location.hash = '#overview'; await client.handleRouteChange();
+  path.value = first; ocrLanguage.value = 'vie';
+  location.hash = `#${kind}?analysis=1&tab=analyze`; await client.handleRouteChange();
+  assert.equal(path.value, second, 'history leaving/re-entering media restores the form draft');
+  assert.equal(ocrLanguage.value, 'eng');
+  location.hash = `#${kind}?analysis=2`; await client.handleRouteChange();
+  assert.equal(client.workspaceTab(kind), 'results');
+  assert.equal(classification.value, '2', 'new deep link wins over the old result selection draft');
+  classification.value = '1'; client.rememberMediaDrafts();
+  location.hash = `#${kind}?analysis=1&tab=results`; await client.handleRouteChange();
+  assert.equal(classification.value, '1');
+  // Deleted choices and changed providers must not be revived by a stale snapshot.
+  path.value = second; vision.checked = true; client.rememberMediaDrafts();
+  path.options = [{ value: first }]; path.value = first; vision.disabled = true;
+  client.restoreMediaDrafts();
+  assert.equal(path.value, first, 'deleted media cannot be restored into a select');
+  assert.equal(vision.checked, false, 'draft restoration never enables unavailable vision');
+  path.value = first; client.state.db = 'other.db'; client.restoreMediaDrafts();
+  assert.equal(path.value, first, 'media drafts are isolated by database');
+  client.state.db = 'fixture.db';
+  fixtures[property] = oldFixture;
+  client.state[property] = oldFixture;
+  client.state.mediaDrafts.clear();
+  Object.defineProperty(mediaRoot, 'innerHTML', { configurable: true, writable: true, value: rootHtml });
+}
+mediaRoot.querySelectorAll = originalRootQuery;
+client.state.bootstrap.config = baseVisionConfig;
+console.log('PASS media drafts survive polling/history while remote consent, deleted choices, provider gates, and DB isolation stay safe');
+
+// A late media response must not mutate cached analyses or selected files after navigation.
+const originalFetch = context.fetch;
+for (const [kind, render, property, selection] of [
+  ['image', client.renderImage, 'images', 'selectedImage'], ['video', client.renderVideo, 'videos', 'selectedVideo'],
+]) {
+  for (const staleReason of ['revision', 'database', 'aborted']) {
+    let resolveResponse;
+    const controller = new AbortController();
+    const cached = client.state[property];
+    const selected = client.state[selection];
+    const oldDb = client.state.db;
+    let responseReady;
+    const ready = new Promise((resolve) => { responseReady = resolve; });
+    context.fetch = async () => ({ ok: true, status: 200, json: () => new Promise((resolve) => { resolveResponse = resolve; responseReady(); }) });
+    const pending = render(controller.signal);
+    await ready;
+    assert(resolveResponse, 'test controls a pending media response without network');
+    if (staleReason === 'revision') client.state.revision += 1;
+    if (staleReason === 'database') client.state.db = 'changed.db';
+    if (staleReason === 'aborted') controller.abort();
+    resolveResponse({ files: [{ path: 'stale-only' }], analyses: [{ id: 999 }] });
+    assert.equal(await pending, '', `${kind} rejects ${staleReason} stale response`);
+    assert.equal(client.state[property], cached);
+    assert.equal(client.state[selection], selected);
+    client.state.db = oldDb;
+  }
+}
+context.fetch = originalFetch;
+console.log('PASS stale media responses cannot replace selected files or analysis caches');
+
+// Result navigation preserves saved IDs, library targets, and the active results pane.
+for (const kind of ['image', 'video']) {
+  const idField = kind === 'image' ? 'image_id' : 'analysis_id';
+  for (const action of ['analyze', 'classify']) {
+    assert.deepEqual(JSON.parse(JSON.stringify(client.jobResultTarget({ kind: `${kind}_${action}`, params: { [idField]: 77 } }).params)),
+      { analysis: 77, tab: 'results' });
+    assert.equal(client.jobResultTarget({ kind: `${kind}_${action}`, params: {} }).params.tab, 'results');
+  }
+}
+assert.equal(client.jobResultTarget({ kind: 'download' }).params.tab, 'library');
+const listeners = new Map();
+const originalAddEvent = document.addEventListener;
+document.addEventListener = (name, fn) => listeners.set(name, fn);
+client.bindShell(); document.addEventListener = originalAddEvent;
+assert.equal(typeof listeners.get('keydown'), 'function', 'generic workspace keyboard handler is wired');
+for (const kind of ['image', 'video']) {
+  listeners.get('change')({ target: { id: `saved-${kind}-analysis`, value: '2', closest() { return null; } } });
+  assert.equal(location.hash, `#${kind}?analysis=2&tab=results`, 'saved-result selection preserves results tab');
+}
+console.log('PASS media job/result selection links target the correct pane and retain analysis IDs');
+
+// The old route safely canonicalizes; standalone renderer/filter/bulk handlers no longer exist.
+assert(!shell.includes('data-view="classify"'), 'standalone classify navigation is removed');
+for (const removed of ['renderClassify', 'classifyFiltersParams', 'classifyTable', 'classify-filter', 'classify-page', 'classify-unclassified']) {
+  assert(!source.includes(removed), `${removed} standalone GUI code is removed`);
+}
+assert(!source.includes('Phân loại với Jev'), 'the obsolete standalone GUI title is gone');
+location.hash = '#classify?query=ignored&tab=watch';
+const legacy = client.route();
+assert.equal(legacy.view, 'messages');
+assert.equal(legacy.params.get('label'), 'unclassified');
+assert.equal(location.hash, '#messages?label=unclassified', 'legacy route replaces history with the safe message filter');
+await client.loadView({ quiet: true });
+assert.equal(client.state.view, 'messages');
+assert(!document.querySelector('#view-root').innerHTML.includes('data-form="classify-filter"'));
+console.log('PASS removed classify GUI and legacy route canonicalization');
+
+// Actual Jev actions, budgets, partial-evidence gates and explicit confirmations remain operational.
+const classifyTarget = { dataset: { action: 'classify-message', id: '11' }, tagName: 'BUTTON' };
+classifyTarget.closest = (selector) => selector === '[data-action]' ? classifyTarget : null;
+const beforeMessageJev = requests.length;
+confirmed = false; await client.handleAction({ target: classifyTarget });
+assert.equal(requests.length, beforeMessageJev, 'cancelled message Jev confirmation sends no job');
+confirmed = true; await client.handleAction({ target: classifyTarget });
+const classifyPost = requests.slice(beforeMessageJev).find((request) => request.options.method === 'POST');
+assert.deepEqual(JSON.parse(classifyPost.options.body), { kind: 'classify', db: 'fixture.db', params: { message_ids: [11], limit: 1 } });
+client.state.bootstrap.config = { ...baseVisionConfig, jev_configured: true };
+client.state.videos = fixtures.videos;
+for (const status of ['partial', 'ready']) {
+  fixtures.videos.analyses[0].status = status;
+  await submit(form('video_classify', [['analysis_id', '1']]));
+  const payload = JSON.parse(mediaPosts().at(-1).options.body);
+  assert.equal(payload.kind, 'video_classify');
+  assert.deepEqual(payload.params, status === 'partial' ? { analysis_id: 1, allow_partial: true } : { analysis_id: 1 });
+}
+fixtures.videos.analyses[0].status = 'partial';
+const beforeInvalidJev = mediaPosts().length;
+await submit(form('video_classify', [['analysis_id', '9999']]));
+assert.equal(mediaPosts().length, beforeInvalidJev, 'invalid result IDs cannot invoke Jev');
+let promptText = '';
+const oldConfirm = context.window.confirm;
+context.window.confirm = (text) => { promptText = text; return true; };
+client.confirmJob('classify', { limit: 1 }); assert(promptText.includes('tối đa 1 yêu cầu Jev'));
+client.confirmJob('video_classify', { analysis_id: 1 }); assert(promptText.includes('Ngân sách: 1 yêu cầu Jev'));
+client.state.bootstrap.config = { ...baseVisionConfig, vision_configured: true, vision_remote: true };
+const oneShotConsent = { checked: true };
+await submit(form('image_analyze', [['path', 'poster.png'], ['ocr_language', 'eng'], ['vision', true], ['allow_remote', true]],
+  { '[name="allow_remote"]': oneShotConsent }));
+assert.equal(oneShotConsent.checked, false, 'successful remote analysis clears consent for the next submission');
+context.window.confirm = oldConfirm;
+client.state.bootstrap.config = baseVisionConfig;
+client.stopPoll();
+console.log('PASS message/video Jev actions, explicit confirmation, budgets, result validation, partial evidence, and one-shot consent');
+
+// Multipart presentation and processing never reuse the caption label for OCR or video.
+{
+  const mixed = { id: 501, channel: hostile, text: 'CAPTION_ONLY', score: 98, level: 'High-risk', parts: [
+    { id: '501:text', kind: 'text', content: 'CAPTION_ONLY', status: 'ready', label: 'threat', classification_status: 'success' },
+    { id: '501:image', kind: 'image', content: `OCR_ONLY ${hostile}`, status: 'ready', analysis_id: 601, analysis_status: 'partial', provider: 'tesseract' },
+    { id: '501:video', kind: 'video', content: '[5s] VISION_ONLY', status: 'ready', analysis_id: 701, analysis_status: 'partial', provider: 'gemini' },
+  ] };
+  const html = client.messageRows([mixed]);
+  const rows = html.match(/<tr\b[\s\S]*?<\/tr>/g);
+  assert.equal(rows.length, 3);
+  for (const [index, kind, ownContent] of [[0, 'text', 'CAPTION_ONLY'], [1, 'image', 'OCR_ONLY'], [2, 'video', 'VISION_ONLY']]) {
+    assert(rows[index].includes(`data-part-type="${kind}"`) && rows[index].includes(ownContent));
+    assert.equal((rows[index].match(/data-label=/g) || []).length, 7);
+    if (index > 0) {
+      assert(!rows[index].includes('CAPTION_ONLY') && !rows[index].includes('Đe doạ'), 'media rows do not inherit caption or text Jev label');
+      assert(!rows[index].includes('98'), 'whole-message heuristic is not assigned to a part');
+    }
+  }
+  assert(!html.includes('<script id=pwn>'));
+  for (const status of ['pending', 'empty', 'error']) {
+    const noEvidence = client.messageRows([{ ...mixed, parts: [{ kind: 'video', status, analysis_id: 701, analysis_status: 'partial', content: '' }] }]);
+    assert(!noEvidence.includes('data-action="classify-message-part"'), 'missing semantic extraction cannot be classified using unrelated modalities');
+  }
+  const failedStage = client.messagePartsDetail({ ...mixed, parts: [{ kind: 'image', status: 'partial', analysis_status: 'error', error_code: 'stage_failed', content: 'saved OCR' }] });
+  assert(failedStage.includes('stage_failed') && failedStage.includes('bị lỗi'));
+  const truncatedText = client.messagePartsDetail({ ...mixed, parts: [{ kind: 'text', status: 'ready', content: 'long text', content_truncated: true }] });
+  assert(truncatedText.includes('đã rút gọn') && !truncatedText.includes('Mở bản phân tích'));
+  assert(client.messagePartsDetail(mixed, 'video').includes('VISION_ONLY'));
+  assert(client.messageTable([mixed]).includes('<th scope="col">Loại</th>'));
+  for (const [status, expected] of [['pending', 'Chưa đọc chữ'], ['error', 'Không hoàn tất OCR'], ['empty', 'không đồng nghĩa'], ['partial', 'thiếu một phần']]) {
+    const row = client.messageRows([{ ...mixed, parts: [{ kind: 'image', status, content: '', error_code: hostile }] }]);
+    assert(row.toLowerCase().includes(expected.toLowerCase()));
+    assert(!row.includes('CAPTION_ONLY') && !row.includes('<script id=pwn>'));
+  }
+  const target = (dataset) => { const node = { dataset, tagName: 'BUTTON', disabled: false }; node.closest = (selector) => selector === '[data-action]' ? node : null; return node; };
+  const posts = () => requests.filter((request) => request.options.method === 'POST' && request.url.pathname === '/api/jobs');
+  client.state.jobs = []; client.state.db = 'fixture.db';
+  client.state.bootstrap.config = { jev_configured: true, vision_configured: true, vision_remote: true };
+  const extract = target({ action: 'extract-message-part', id: '501', partType: 'video' });
+  let before = posts().length;
+  const previousConfirmations = confirmations;
+  await client.handleAction({ target: extract });
+  assert.equal(posts().length, before, 'opening video configuration never starts a job');
+  assert.equal(confirmations, previousConfirmations, 'configuration replaces the old native confirmation');
+  assert.equal(document.querySelector('#analyze-batch').open, true);
+  assert.match(document.querySelector('#analyze-batch-content').innerHTML, /Cấu hình phân tích video/);
+  const videoEntries = [['video_language', 'en'], ['video_model', 'base'], ['video_interval', 10], ['video_ocr', false], ['video_ocr_language', 'eng'], ['video_vision', true]];
+  assert(!document.querySelector('#analyze-batch-content').innerHTML.includes('name="video_allow_remote"'), 'video dialog has no separate permission checkbox');
+  const invalidInterval = form('message-analyze', [...videoEntries.filter(([key]) => key !== 'video_interval'), ['video_interval', 0]]);
+  await submit(invalidInterval);
+  assert.equal(posts().length, before, 'zero cannot silently fall back to a valid interval');
+  await client.handleAction({ target: target({ action: 'analyze-batch-close' }) });
+  assert.equal(document.querySelector('#analyze-batch').open, false);
+  assert.equal(posts().length, before, 'canceling sends no request');
+  await client.handleAction({ target: extract });
+  assert(!document.querySelector('#analyze-batch-content').innerHTML.includes('name="video_allow_remote"'), 'reopening keeps the simplified dialog');
+  await submit(form('message-analyze', videoEntries));
+  assert.deepEqual(JSON.parse(posts().at(-1).options.body), { kind: 'message_extract', db: 'fixture.db', params: { message_id: 501, part_type: 'video', ocr_language: 'eng', vision: true, allow_remote: true, language: 'en', model: 'base', interval: 10, ocr: false } });
+  assert.equal(document.querySelector('#analyze-batch').open, false, 'success closes configuration');
+  assert.equal(extract.disabled, false);
+  before = posts().length;
+  await client.handleAction({ target: target({ action: 'extract-message-part', id: '501', partType: 'image' }) });
+  assert.equal(posts().length, before, 'opening image configuration also sends nothing');
+  assert.match(document.querySelector('#analyze-batch-content').innerHTML, /Cấu hình phân tích ảnh/);
+  assert(!document.querySelector('#analyze-batch-content').innerHTML.includes('name="video_model"'));
+  await submit(form('message-analyze', [['image_ocr_language', 'vie'], ['image_vision', true]]));
+  assert.equal(posts().length, before + 1, 'choosing image vision and submitting authorizes the remote endpoint');
+  assert.deepEqual(JSON.parse(posts().at(-1).options.body), { kind: 'message_extract', db: 'fixture.db', params: { message_id: 501, part_type: 'image', ocr_language: 'vie', vision: true, allow_remote: true } });
+  assert.equal(document.querySelector('#analyze-batch').open, false);
+  await client.handleAction({ target: target({ action: 'extract-message-part', id: '501', partType: 'image' }) });
+  await submit(form('message-analyze', [['image_ocr_language', 'vie'], ['image_vision', false], ['image_allow_remote', true]]));
+  assert.deepEqual(JSON.parse(posts().at(-1).options.body), { kind: 'message_extract', db: 'fixture.db', params: { message_id: 501, part_type: 'image', ocr_language: 'vie', vision: false, allow_remote: false } });
+  client.state.bootstrap.config.vision_remote = false;
+  await client.handleAction({ target: target({ action: 'extract-message-part', id: '501', partType: 'image' }) });
+  await submit(form('message-analyze', [['image_ocr_language', 'vie'], ['image_vision', true], ['image_allow_remote', true]]));
+  assert.equal(JSON.parse(posts().at(-1).options.body).params.allow_remote, false, 'local vision never inherits a remote permission flag');
+  client.state.bootstrap.config.vision_remote = true;
+  client.state.jobs = [{ kind: 'message_extract', status: 'running', params: { db: 'fixture.db', message_id: 501, part_type: 'video' } }];
+  before = posts().length;
+  await client.handleAction({ target: extract });
+  assert.equal(posts().length, before, 'an active part extraction cannot open a new config');
+  assert.equal(document.querySelector('#analyze-batch').open, false);
+  client.state.jobs = [];
+  client.state.bootstrap.config.vision_configured = false;
+  await client.handleAction({ target: extract });
+  assert.equal(posts().length, before, 'unconfigured vision can open offline configuration without a job');
+  assert.equal(document.querySelector('#analyze-batch').open, true);
+  assert.match(document.querySelector('#analyze-batch-content').innerHTML, /name="video_vision" disabled/);
+  const unavailable = form('message-analyze', videoEntries);
+  await submit(unavailable);
+  assert.equal(posts().length, before, 'choosing vision cannot bypass a missing provider');
+  assert.match(unavailable.querySelector('[data-form-error]').textContent, /Chưa cấu hình/);
+  const stale = form('message-analyze', [...videoEntries.filter(([key]) => key !== 'video_vision'), ['video_vision', false]]);
+  client.state.db = 'other.db';
+  await submit(stale);
+  assert.match(stale.querySelector('[data-form-error]').textContent, /hết hiệu lực/);
+  assert.equal(posts().length, before);
+  client.state.db = 'fixture.db';
+  const offline = form('message-analyze', [...videoEntries.filter(([key]) => key !== 'video_vision'), ['video_vision', false]]);
+  responseStatus = 400;
+  await submit(offline);
+  assert.equal(document.querySelector('#analyze-batch').open, true, 'backend rejection retains the configuration for correction');
+  assert.equal(offline.dataset.busy, 'false');
+  assert.equal(offline.querySelector('button[type="submit"]').disabled, false);
+  assert.equal(offline.querySelector('[data-form-error]').hidden, false);
+  responseStatus = 200;
+  await submit(offline);
+  assert.equal(JSON.parse(posts().at(-1).options.body).params.vision, false, 'offline ASR/OCR can run without a vision model');
+  before = posts().length;
+  const classify = target({ action: 'classify-message-part', id: '501', partType: 'image', analysisId: '601', analysisStatus: 'partial' });
+  confirmed = false; await client.handleAction({ target: classify });
+  assert.equal(posts().length, before);
+  confirmed = true; await client.handleAction({ target: classify });
+  assert.deepEqual(JSON.parse(posts().at(-1).options.body), { kind: 'image_classify', db: 'fixture.db', params: { image_id: 601, allow_partial: true } });
+  before = posts().length;
+  await client.handleAction({ target: target({ ...classify.dataset, analysisId: '-1' }) });
+  assert.equal(posts().length, before, 'invalid media analysis cannot send Jev');
+  assert.deepEqual(JSON.parse(JSON.stringify(client.jobResultTarget({ kind: 'message_extract', params: { message_id: 501 } }))), { view: 'messages', params: { ids: 501 }, label: 'Xem các phần của tin' });
+  client.state.bootstrap.config = baseVisionConfig;
+  client.state.jobs = []; client.stopPoll();
+  console.log('PASS multipart isolation, vision selection authorizes only submitted message extraction, offline/provider gates and dedicated Jev jobs');
+}
+
+for (const request of requests.filter((item) => item.options.method === 'POST' && item.url.pathname === '/api/jobs')) {
+  const payload = JSON.parse(request.options.body);
+  if (!['collect', 'watch', 'lookup', 'search', 'download', 'linked_groups'].includes(payload.kind)) continue;
+  assert(!Object.hasOwn(payload.params, 'backend'), `${payload.kind} never sends a backend`);
+  assert(!Object.hasOwn(payload.params, 'session'), `${payload.kind} never sends a session`);
+}
+// Combined collect + analyze: saved analysis defaults, dialog overrides, and the
+// untouched collect-only button.
+{
+  let stored = '';
+  context.window.localStorage = { getItem: () => stored || null, setItem: (_key, value) => { stored = value; } };
+  assert.deepEqual(JSON.parse(JSON.stringify(client.mediaDefaults().image)), { ocr_language: 'vie+eng', vision: false });
+  assert.deepEqual(JSON.parse(JSON.stringify(client.mediaDefaults().video)), { language: 'vi', model: 'tiny', interval: 5, ocr: true, ocr_language: 'vie+eng', vision: true });
+  client.saveMediaDefaults('image_analyze', { ocr_language: 'eng', vision: true });
+  client.saveMediaDefaults('video_analyze', { language: 'en', model: 'base', interval: 7.5, ocr: false, ocr_language: 'eng', vision: false });
+  assert.equal(JSON.parse(stored).image.vision, true);
+  assert.equal(JSON.parse(stored).video.interval, 7.5);
+  assert.equal(client.mediaDefaults().video.ocr, false);
+  stored = JSON.stringify({ image: { ocr_language: 'xx', vision: 'yes' }, video: { language: 'zz', model: 'huge', interval: 900, ocr: 'no' } });
+  const guarded = client.mediaDefaults();
+  assert.equal(guarded.image.ocr_language, 'vie+eng', 'unknown OCR language falls back');
+  assert.equal(guarded.image.vision, false, 'non-boolean vision flag falls back');
+  assert.equal(guarded.video.language, 'vi');
+  assert.equal(guarded.video.model, 'tiny');
+  assert.equal(guarded.video.interval, 5, 'out-of-range interval falls back');
+  assert.equal(guarded.video.ocr, true);
+
+  stored = JSON.stringify({ image: { ocr_language: 'vie', vision: false }, video: { language: 'en', model: 'base', interval: 10, ocr: true, ocr_language: 'eng', vision: false } });
+  const imageForm = await client.renderImage();
+  const videoForm = await client.renderVideo();
+  assert(imageForm.includes('<option value="vie" selected>'), 'image OCR select reuses the saved default');
+  assert(videoForm.includes('<option value="en" selected>') && videoForm.includes('<option value="base" selected>'), 'video form reuses saved language and model');
+  assert(videoForm.includes('name="interval" value="10"'), 'video form reuses the saved frame interval');
+  assert(imageForm.includes('name="ocr_language"'), 'image form still submits the saved OCR language');
+  const savedBeforeDialog = stored;
+  const singleImage = client.messageAnalysisForm('image', 501), singleVideo = client.messageAnalysisForm('video', 501);
+  assert.match(singleImage, /<option value="vie" selected>/, 'message image config starts with saved OCR language');
+  assert(singleVideo.includes('<option value="en" selected>') && singleVideo.includes('<option value="base" selected>'), 'message video config starts with saved language/model');
+  assert(singleVideo.includes('name="video_interval" value="10"'), 'message video config starts with saved interval');
+  assert(!singleVideo.includes('name="video_keep"'), 'single-message settings are directly editable');
+  assert.equal(stored, savedBeforeDialog, 'opening a dialog never rewrites the global defaults');
+  console.log('PASS saved analysis configuration becomes the default for both analyze pages');
+
+  const baseConfig = client.state.bootstrap.config;
+  client.state.bootstrap.config = { ...baseConfig, jev_configured: true, vision_configured: true, vision_remote: true };
+  client.state.collectSources = [{ username: 'alpha', title: 'Alpha', kind: 'channel', limit: 40 }, { username: 'beta', title: 'Beta', kind: 'user', limit: 5 }];
+  const panel = client.collectRunPanel();
+  assert(panel.includes('data-action="collect-selected"'), 'collect-only button stays available');
+  assert(panel.includes('data-action="collect-analyze"'), 'combined button is offered next to it');
+  assert(panel.includes('Thu thập &amp; phân tích (2)') || panel.includes('Thu thập & phân tích (2)'), 'combined button shows the source count');
+
+  client.openAnalyzeBatch();
+  const dialogHtml = document.querySelector('#analyze-batch-content').innerHTML;
+  assert.equal((dialogHtml.match(/name="image_keep"/g) || []).length, 1, 'image config can be kept');
+  assert.equal((dialogHtml.match(/name="video_keep"/g) || []).length, 1, 'video config can be kept');
+  assert(dialogHtml.includes('checked> Giữ cấu hình hiện tại'), 'keep options start checked');
+  assert(dialogHtml.includes('data-config="image" hidden'), 'override fields stay hidden while keeping current config');
+  assert(dialogHtml.includes('name="image_allow_remote"') && dialogHtml.includes('name="video_allow_remote"'), 'remote vision consent is explicit per media type');
+  console.log('PASS the combined action opens a keep-or-configure dialog');
+
+  const before = requests.length;
+  await submit(form('collect-analyze', [
+    ['image', true], ['image_keep', true], ['analyze_limit', 30],
+    ['video', true], ['video_keep', false], ['video_language', 'en'], ['video_model', 'base'],
+    ['video_interval', 10], ['video_ocr', true], ['video_ocr_language', 'eng'], ['video_vision', false],
+  ]));
+  const combined = requests.slice(before).filter((request) => request.options.method === 'POST' && JSON.parse(request.options.body).kind === 'collect_analyze');
+  assert.equal(combined.length, 2, 'one combined job per selected source');
+  const bodies = combined.map((request) => JSON.parse(request.options.body));
+  assert.deepEqual(bodies.map((body) => body.params.channels), ['alpha', 'beta']);
+  for (const body of bodies) {
+    assert.equal(body.params.image, true);
+    assert.equal(body.params.image_ocr_language, 'vie', 'kept image config comes from the analyze page defaults');
+    assert.equal(body.params.image_vision, false);
+    assert.equal(body.params.image_allow_remote, false);
+    assert.equal(body.params.video_vision, false);
+    assert.equal(body.params.video_language, 'en', 'dialog override replaces the saved default for this run');
+    assert.equal(body.params.video_interval, 10);
+    assert.equal(body.params.analyze_limit, 30, 'the per-run cap travels with the job');
+    assert.equal(body.params.jev, true);
+    assert.equal(body.params.linked_groups, true);
+    assert(!Object.hasOwn(body.params, 'backend') && !Object.hasOwn(body.params, 'session'));
+  }
+  assert.equal(client.state.collectSources.length, 0, 'selection clears after the combined jobs are accepted');
+  console.log('PASS combined jobs keep one media configuration and override the other');
+
+  client.state.collectSources = [{ username: 'alpha', title: 'Alpha', kind: 'channel', limit: 5 }];
+  client.state.collectRange = { since: '2026-11-30', until: '2026-11-30' };
+  const rangedCombinedBefore = requests.length;
+  await submit(form('collect-analyze', [['image', true], ['image_keep', true], ['analyze_limit', 20], ['video', false], ['video_keep', true]]));
+  const rangedCombined = requests.slice(rangedCombinedBefore).filter((request) => request.options.method === 'POST' && JSON.parse(request.options.body).kind === 'collect_analyze');
+  assert.equal(rangedCombined.length, 1, 'combined collection accepts a time range');
+  const rangedCombinedParams = JSON.parse(rangedCombined[0].options.body).params;
+  assert.equal(rangedCombinedParams.since, new Date(2026, 10, 30).toISOString());
+  assert.equal(rangedCombinedParams.until, new Date(2026, 11, 1).toISOString(), 'combined collection covers the whole end day too');
+  client.state.collectRange = { since: '', until: '' };
+
+  const rejected = requests.length;
+  await submit(form('collect-analyze', [['image', false], ['image_keep', true], ['video', false], ['video_keep', true], ['analyze_limit', 20]]));
+  assert.equal(requests.slice(rejected).filter((request) => request.options.method === 'POST' && JSON.parse(request.options.body).kind === 'collect_analyze').length, 0,
+    'a job with no media type is rejected before sending');
+
+  stored = JSON.stringify({ image: { ocr_language: 'vie+eng', vision: true }, video: { language: 'vi', model: 'tiny', interval: 5, ocr: true, ocr_language: 'vie+eng', vision: false } });
+  client.state.collectSources = [{ username: 'alpha', title: 'Alpha', kind: 'channel', limit: 5 }];
+  assert.match(client.collectAnalyzeParams({ image: true, image_keep: true, video: false, video_keep: true }).error, /1–200/, 'the cap is required and bounded');
+  assert.match(client.collectAnalyzeParams({ image: true, image_keep: true, video: false, video_keep: true, analyze_limit: 500 }).error, /1–200/);
+  const consent = client.collectAnalyzeParams({ image: true, image_keep: true, video: false, video_keep: true, analyze_limit: 20 });
+  assert.match(consent.error, /đồng ý gửi ảnh/i, 'remote vision needs explicit consent even for the kept image config');
+  const consented = client.collectAnalyzeParams({ image: true, image_keep: true, image_allow_remote: true, video: false, video_keep: true, analyze_limit: 20 });
+  assert.equal(consented.params.image_allow_remote, true);
+  assert.match(client.collectAnalyzeParams({ image: true, image_keep: false, image_ocr_language: 'eng', image_vision: false, video: false, video_keep: true, analyze_limit: 20 }).error || '', /Chọn ít nhất một loại|/);
+  console.log('PASS combined jobs require a media type and explicit remote consent');
+
+  client.state.bootstrap.config = baseConfig;
+  client.state.collectSources = [];
+  context.window.localStorage = undefined;
+}
+// Saved results match modalities by timestamp, never by thumbnail-array index.
+{
+  assert.equal(client.mediaTimestamp(45.799999999999997), '00:45.8');
+  assert.equal(client.mediaTimestamp(3661.125), '01:01:01.125');
+  assert.equal(client.mediaTimestamp(0), '00:00');
+  for (const value of [null, undefined, '', -1, Infinity, NaN, false, hostile]) {
+    assert.equal(client.mediaSeconds(value), null);
+    assert.equal(client.mediaTimestamp(value), 'Chưa rõ thời điểm');
+  }
+  const fixture = {
+    id: 77, status: 'error', error_code: 'vision_failed', source_sha256: 'HIDDEN_HASH',
+    frames: [{ timestamp: 20, url: '/api/media?path=twenty.jpg' }, { timestamp: 0, url: '/api/media?path=zero.jpg' }],
+    sampling: { video_duration: 30 }, evidence: { frames_sampled: [0, 10, 20] },
+    transcript: { status: 'success', text: 'FULL_TEXT_MUST_NOT_REPEAT', segments: [
+      { start: 2, end: 5, text: 'SPEECH_ZERO' }, { start: 9, end: 11, text: 'SPEECH_CROSSING' },
+      { start: 20, end: 20, text: 'POINT_AT_TWENTY' }, { start: 29, end: 35, text: 'AUDIO_TAIL' },
+      { start: null, end: null, text: 'UNTIMED_SPEECH' },
+    ] },
+    local_ocr: { status: 'success', text: 'COMBINED_OCR_NOT_FRAME_TEXT', frames: [
+      { timestamp: 20, text: 'OCR_TWENTY' }, { timestamp: 0, text: 'OCR_ZERO' },
+      { timestamp: null, text: 'UNTIMED_OCR' },
+    ] },
+    vision: { status: 'error', reason: 'vision_failed', responses: ['RAW_PROVIDER_RESPONSE'], frames: [
+      { timestamp: 10.00000000001, description: 'VISION_TEN', ocr_text: 'VISION_OCR_NOT_LOCAL_OCR' },
+      { timestamp: 0, description: hostile }, { timestamp: null, description: 'UNTIMED_VISION' },
+    ] },
+  };
+  const before = JSON.stringify(fixture);
+  const projected = client.videoEvidence(fixture);
+  assert.equal(JSON.stringify(fixture), before, 'projection never mutates stored results');
+  assert.deepEqual(JSON.parse(JSON.stringify(projected.frames.map(f => f.timestamp))), [0, 10, 20]);
+  const [zero, ten, twenty] = projected.frames;
+  assert(zero.url.endsWith('zero.jpg') && twenty.url.endsWith('twenty.jpg'));
+  assert.equal(ten.url, '', 'a missing image keeps its own time window');
+  assert.equal(ten.end, 20);
+  assert.equal(twenty.end, 30);
+  assert.equal(zero.ocr.join(), 'OCR_ZERO');
+  assert.equal(twenty.ocr.join(), 'OCR_TWENTY');
+  assert.equal(ten.vision.join(), 'VISION_TEN', 'tiny floating point drift is tolerated');
+  assert.equal(twenty.vision.length, 0, 'vision is not copied to the nearest unrelated frame');
+  assert.deepEqual(JSON.parse(JSON.stringify(zero.speech.map(s => s.text))), ['SPEECH_ZERO', 'SPEECH_CROSSING']);
+  assert.equal(ten.speech.map(s => s.text).join(), 'SPEECH_CROSSING');
+  assert(twenty.speech.some(s => s.text === 'POINT_AT_TWENTY'));
+  assert.equal(projected.fullText, '');
+  assert.equal(projected.fullOcr, '');
+  assert(projected.speechUnassigned.some(s => s.text === 'UNTIMED_SPEECH'));
+  assert(projected.speechUnassigned.some(s => s.text === 'AUDIO_TAIL'));
+  const html = client.videoDetails(fixture, []);
+  assert.equal((html.match(/<figure /g) || []).length, 3);
+  assert.equal((html.match(/<details class="media-disclosure"/g) || []).length, 12);
+  assert(!html.includes('<details class="media-disclosure" open'), 'all text is collapsed initially');
+  for (const word of ['Văn bản giọng nói', 'Văn bản OCR', 'Mô tả thị giác', 'UNTIMED_OCR', 'UNTIMED_VISION', 'vision_failed']) assert(html.includes(word));
+  for (const word of ['RAW_PROVIDER_RESPONSE', 'VISION_OCR_NOT_LOCAL_OCR', 'COMBINED_OCR_NOT_FRAME_TEXT', 'FULL_TEXT_MUST_NOT_REPEAT', 'HIDDEN_HASH']) assert(!html.includes(word));
+  assert(html.includes('&lt;script id=pwn&gt;') && !html.includes('<script id=pwn>'));
+  assert(html.includes('Không còn ảnh khung hình') && html.includes('Chỉ hiển thị phần đã lưu trước lỗi'));
+
+  const legacy = client.videoDetails({ id: 2, transcript: { status: 'success', text: 'WHOLE_AUDIO' }, local_ocr: { status: 'success', text: 'WHOLE_OCR' }, vision: null, frames: [] }, []);
+  assert.equal((legacy.match(/WHOLE_AUDIO/g) || []).length, 1);
+  assert.equal((legacy.match(/WHOLE_OCR/g) || []).length, 1);
+  assert(legacy.includes('chưa ghép thời điểm') && legacy.includes('Chưa có kết quả thị giác'));
+  assert(client.mediaStageNote({ status: 'no_audio' }, 'lời nói').includes('không ghi nhận luồng âm thanh'));
+  assert(client.mediaStageNote({ status: 'skipped' }, 'OCR').includes('Chưa chạy OCR'));
+
+  const image = client.imageDetails({ id: 3, source_url: 'https://evil.invalid/image.png', ocr: { status: 'success', text: hostile }, vision: { status: 'success', frames: [{ timestamp: 0, description: 'IMAGE_SCENE', ocr_text: 'VISION_OCR' }] } }, []);
+  assert(!image.includes('<img') && image.includes('Ảnh gốc không còn khả dụng'));
+  assert(image.includes('IMAGE_SCENE') && image.includes('&lt;script id=pwn&gt;'));
+  assert(!image.includes('VISION_OCR') && !image.includes('Văn bản giọng nói'), 'still images have OCR and vision, not invented speech');
+  assert.equal((image.match(/<details class="media-disclosure"/g) || []).length, 2);
+  console.log('PASS per-visual disclosures: timestamp joins, speech windows, missing thumbnails, untimed fallback, failure visibility, escaping, no raw JSON');
+}
+console.log('PASS every Telegram form and programmatic action uses server-selected connection defaults');
 console.log('PASS visible-only 2-second job polling lifecycle');
+// Library sources affect only the library selection, never launch processing or filter saved results.
+{
+  const oldDb = client.state.db, oldView = client.state.view, oldParams = client.state.params, oldHash = location.hash;
+  const oldConfig = client.state.bootstrap.config;
+  client.state.bootstrap.config = { ...oldConfig, vision_remote: true, vision_configured: true };
+  for (const kind of ['image', 'video']) {
+    const configHtml = client.messageAnalysisForm(kind, 501);
+    assert(!configHtml.includes('Tải riêng') && !configHtml.includes('quyền xử lý') && !configHtml.includes('Điền sẵn'), 'message dialog drops the redundant prose');
+    assert(configHtml.includes(`name="${kind}_vision"`), 'the vision choice remains available');
+    assert(!configHtml.includes('Cho phép gửi') && !configHtml.includes(`name="${kind}_allow_remote"`), 'no redundant permission choice remains');
+  }
+  client.state.bootstrap.config = oldConfig;
+  const before = requests.length;
+  for (const [kind, property, selection, render] of [
+    ['image', 'images', 'selectedImage', client.renderImage], ['video', 'videos', 'selectedVideo', client.renderVideo],
+  ]) {
+    const old = fixtures[property];
+    const ext = kind === 'image' ? 'jpg' : 'mp4';
+    const paths = [`source-a/item.${ext}`, `source-b/item.${ext}`, `shared.${ext}`, `local.${ext}`];
+    const data = { ...old, sources: [
+      { id: 41, title: hostile, username: 'alpha', kind: 'channel', telegram_id: 100 },
+      { id: 42, title: 'Nguồn thứ hai', username: '', kind: 'chat', telegram_id: 100 },
+      { id: 43, title: 'Không có file', username: 'empty' },
+    ], files: paths.map((path, index) => ({ path, name: path, source_ids: [[41], [42], [41, 42], []][index] })) };
+    fixtures[property] = data;
+    client.state.db = 'library-fixture.db'; client.state.view = kind; client.state.params = new URLSearchParams(); location.hash = `#${kind}`;
+    const key = `library-fixture.db:${kind}`;
+    client.state.librarySources.delete(key);
+    let projection = client.mediaLibrary(kind, data);
+    assert.equal(projection.files.length, 4);
+    assert.equal(projection.options.length, 4, 'all + two linked sources + unlinked; no irrelevant source');
+    assert(!projection.options.some(([value]) => value === 'source:43'));
+    const duplicated = client.mediaLibrary(kind, { ...data, sources: data.sources.map(source => source.id === 42 ? { ...source, title: hostile, username: 'alpha' } : source) }).options;
+    assert(duplicated.find(([value]) => value === 'source:41')[1].endsWith('#41') && duplicated.find(([value]) => value === 'source:42')[1].endsWith('#42'), 'same title/handle still exposes distinct source identities');
+    client.state.librarySources.set(key, 'source:41');
+    projection = client.mediaLibrary(kind, data);
+    assert.equal(projection.files.map(file => file.path).join(','), [paths[0], paths[2]].join(','), 'shared media can belong to either exact source');
+    client.state[selection] = paths[1];
+    const html = await render();
+    const libraryHtml = mediaPane(html, kind, 'library');
+    const select = libraryHtml.match(new RegExp(`<select[^>]*id="${kind}-file-select"[^>]*>([\\s\\S]*?)<\\/select>`))?.[1];
+    assert(select?.includes(paths[0]) && !select.includes(paths[1]) && !select.includes(paths[3]));
+    assert.equal(client.state[selection], paths[0], 'a hidden selection is replaced with a matching file');
+    assert(libraryHtml.includes(`id="${kind}-source-filter"`) && libraryHtml.includes('&lt;script id=pwn&gt;') && !libraryHtml.includes('<script id=pwn>'), 'source labels are escaped');
+    assert(mediaPane(html, kind, 'analyze').includes(paths[1]), 'analysis forms keep their independent file list');
+    assert(mediaPane(html, kind, 'results').includes('id="analysis-1"'), 'saved results remain untouched');
+    client.state[selection] = paths[2];
+    await render();
+    assert.equal(client.state[selection], paths[2], 'refresh retains a still-matching selection');
+    client.state[property] = data;
+    await client.changeMediaLibrarySource(kind, 'source:42');
+    assert.equal(client.state[selection], paths[2], 'switching sources retains a shared selected file');
+    await client.changeMediaLibrarySource(kind, 'unlinked');
+    assert.equal(document.activeElement, document.querySelector(`#${kind}-source-filter`), 'keyboard focus returns to the source filter');
+    assert.equal(client.state[selection], paths[3]);
+    assert.equal(document.querySelector(`#${kind}-analysis-path`).value, paths[3], 'the next analysis starts with the selected library file');
+    client.state.db = 'other-library.db';
+    assert.equal(client.mediaLibrary(kind, data).source, '', 'source filter is isolated by database');
+    client.state.db = 'library-fixture.db';
+    assert.equal(client.mediaLibrary(kind, data).source, 'unlinked', 'returning restores the previous database filter');
+    client.state.librarySources.set(key, 'source:41');
+    assert.equal(client.mediaLibrary(kind, { ...data, sources: data.sources.slice(1) }).source, '', 'deleted sources fall back to all rather than trapping an empty list');
+    const legacy = client.mediaLibrary(kind, { files: [{ path: paths[3] }] });
+    assert(legacy.options.some(([value]) => value === 'unlinked'), 'old API/DB without source metadata remains usable');
+    fixtures[property] = { ...data, files: [], sources: [] };
+    const emptyHtml = mediaPane(await render(), kind, 'library');
+    assert(emptyHtml.includes(`data-action="select-${kind}" disabled`));
+    assert(!emptyHtml.includes('<video ') && !emptyHtml.includes('<img '), 'empty library has no stale preview');
+    fixtures[property] = old;
+    client.state.librarySources.delete(key);
+  }
+  assert(requests.slice(before).every(request => request.options.method === 'GET'), 'library source interactions are read-only');
+  client.stopPoll();
+  client.state.db = oldDb; client.state.view = oldView; client.state.params = oldParams; location.hash = oldHash;
+  console.log('PASS compact message dialogs and source-filtered media libraries: shared files, identity, escaping, stale choices, DB isolation, no writes');
+}
+{
+  const oldDb = client.state.db, oldView = client.state.view, oldParams = client.state.params;
+  client.state.db = 'fixture.db'; client.state.view = 'collection'; client.state.params = new URLSearchParams('tab=watch');
+  client.state.watches = fixtures.watches; client.state.watchesDb = 'fixture.db';
+  const watch = { id: 'a'.repeat(32), status: 'backfill', source_id: 1, source_title: hostile, since: '2026-12-02T08:00:00Z', last_message_at: '2026-12-02T10:00:00Z', last_text: hostile, collected_count: 23 };
+  let html = client.watchCard(watch, '2026-12-02T12:00:00Z');
+  assert(html.includes('value="50.00"'), 'timeline follows the stored message timestamp');
+  assert(html.includes('23') && html.includes('Số tin đã lưu'));
+  assert(html.includes('data-action="watch-pause"'));
+  assert(html.includes('data-action="watch-delete"') && html.includes('watch-delete-button') && html.includes('Xóa lượt'), 'each card offers a trash-icon delete action');
+  client.state.watchActions.add(watch.id);
+  const busyCard = client.watchCard(watch, fixtures.watches.now);
+  assert(/data-action="watch-delete"[^>]* disabled/.test(busyCard), 'poll refresh cannot enable delete during an in-flight action');
+  assert(/data-action="watch-pause"[^>]* disabled/.test(busyCard), 'pause and delete share the same per-watch action lock');
+  client.state.watchActions.delete(watch.id);
+  const addMarkup = client.watchPanel();
+  assert(addMarkup.includes('watch-add-button') && addMarkup.includes('<circle cx="12" cy="12" r="9"/>'), 'create uses a neutral outlined button with a plus-circle icon');
+  assert(!addMarkup.includes('>+ Tạo lượt theo dõi<'), 'the old text plus and primary fill are gone');
+  assert(styles.includes('.watch-card-actions .watch-delete-button') && styles.includes('color: #c43030'), 'delete is red and scoped to watch cards');
+  assert(!html.includes('<script id=pwn>') && html.includes('&lt;script id=pwn&gt;'));
+  assert(client.watchCard({ ...watch, status: 'paused' }, fixtures.watches.now).includes('Tiếp tục theo dõi'));
+  assert(client.watchCard({ ...watch, status: 'pausing' }, fixtures.watches.now).includes(' disabled'));
+  assert(client.watchTimeline({ ...watch, last_message_at: null }, fixtures.watches.now).includes('value="0.00"'), 'no invented progress without a saved message');
+  const beforeOpen = requests.length;
+  client.openWatchCreate(element());
+  assert.equal(requests.length, beforeOpen, 'opening the dialog starts no network work');
+  const markup = document.querySelector('#watch-create-content').innerHTML;
+  assert(markup.includes('name="source_id"') && markup.includes('type="date"') && markup.includes('type="time"'));
+  assert(!markup.includes('name="channels"') && !markup.includes('name="jev"'));
+  assert(!markup.includes('<script id=pwn>'));
+  const form = element(); form.reportValidity = () => true;
+  const raw = { source_id: '1', since_date: '2020-12-01', since_time: '08:30' };
+  await client.submitWatchCreate(form, { ...raw, source_id: '999' });
+  assert.equal(requests.length, beforeOpen, 'unknown source cannot create a watch');
+  await client.submitWatchCreate(form, { ...raw, since_date: '2999-01-01' });
+  assert.equal(requests.length, beforeOpen, 'future start is rejected');
+  client.state.db = 'other.db';
+  await client.submitWatchCreate(form, raw);
+  assert.equal(requests.length, beforeOpen, 'stale database dialog cannot create');
+  client.state.db = 'fixture.db';
+  responseStatus = 400;
+  await client.submitWatchCreate(form, raw);
+  assert.equal(document.querySelector('#watch-create').open, true, 'failed creation keeps editable dialog');
+  assert.equal(form.dataset.busy, 'false');
+  responseStatus = 200;
+  const beforeCreate = requests.length;
+  const confirms = confirmations;
+  await client.submitWatchCreate(form, raw);
+  const posted = requests.slice(beforeCreate).filter(request => request.options.method === 'POST');
+  assert.equal(posted.length, 1);
+  assert.equal(posted[0].url.pathname, '/api/watches');
+  assert.deepEqual(JSON.parse(posted[0].options.body), { db: 'fixture.db', source_id: 1, since: new Date(2020, 11, 1, 8, 30).toISOString() });
+  assert.equal(confirmations, confirms, 'explicit Create is the only start action, with no model consent');
+  assert.equal(document.querySelector('#watch-create').open, false);
+  const control = element();
+  await client.changeWatchState(watch.id, 'pause', control);
+  assert(requests.some(request => request.url.pathname === `/api/watches/${watch.id}/pause`));
+  await client.changeWatchState(watch.id, 'resume', control);
+  assert(requests.some(request => request.url.pathname === `/api/watches/${watch.id}/resume`));
+  const beforeInvalid = requests.length;
+  await client.changeWatchState('../jobs', 'pause', control);
+  assert.equal(requests.length, beforeInvalid);
+  const savedWatches = fixtures.watches;
+  fixtures.watches = { ...savedWatches, items: [watch, { ...watch, id: 'b'.repeat(32), status: 'paused' }] };
+  client.state.watches = fixtures.watches;
+  let deletePrompt = '';
+  const originalConfirm = context.window.confirm;
+  context.window.confirm = text => { deletePrompt = text; confirmations += 1; return confirmed; };
+  const deleteRequests = () => requests.filter(request => request.options.method === 'POST' && request.url.pathname.endsWith('/delete'));
+  const beforeDelete = deleteRequests().length;
+  confirmed = false;
+  await client.changeWatchState(watch.id, 'delete', control);
+  assert.equal(deleteRequests().length, beforeDelete, 'cancelling deletion sends nothing');
+  assert(deletePrompt.includes('Tin đã thu thập vẫn được giữ nguyên') && deletePrompt.includes('Không thể khôi phục'), 'confirmation distinguishes watch checkpoints from collected messages');
+  confirmed = true;
+  client.state.watchActions.add(watch.id);
+  await client.changeWatchState(watch.id, 'delete', control);
+  assert.equal(deleteRequests().length, beforeDelete, 'busy watch cannot be deleted twice');
+  client.state.watchActions.delete(watch.id);
+  client.state.watchesDb = 'other.db';
+  await client.changeWatchState(watch.id, 'delete', control);
+  assert.equal(deleteRequests().length, beforeDelete, 'stale database cache cannot delete a watch');
+  client.state.watchesDb = client.state.db;
+  const previousError = responseError;
+  responseStatus = 409; responseError = 'Lượt đang dừng, hãy thử lại.';
+  await assert.rejects(client.changeWatchState(watch.id, 'delete', control), /Lượt đang dừng/);
+  assert(client.state.watches.items.some(item => item.id === watch.id), 'failed deletion retains the card for retry');
+  assert.equal(control.disabled, false);
+  assert(!client.state.watchActions.has(watch.id), 'error releases the action lock');
+  responseStatus = 200;
+  await client.changeWatchState(watch.id, 'delete', control);
+  assert.equal(deleteRequests().at(-1).url.pathname, `/api/watches/${watch.id}/delete`);
+  assert.deepEqual(JSON.parse(deleteRequests().at(-1).options.body), { db: 'fixture.db' });
+  assert(!client.state.watches.items.some(item => item.id === watch.id), 'success removes only the deleted card');
+  assert.equal(client.state.watches.items[0].id, 'b'.repeat(32), 'other watch remains');
+  const afterDelete = deleteRequests().length;
+  await client.changeWatchState(watch.id, 'delete', control);
+  await client.changeWatchState('../jobs', 'delete', control);
+  assert.equal(deleteRequests().length, afterDelete, 'missing and malformed watch ids send no delete request');
+  context.window.confirm = originalConfirm; responseError = previousError;
+  fixtures.watches = savedWatches; client.state.watches = savedWatches;
+  client.scheduleWatchPoll();
+  assert.equal(timers.get(client.state.watchTimer).delay, 2000);
+  document.hidden = true; client.scheduleWatchPoll();
+  assert.equal(client.state.watchTimer, null);
+  document.hidden = false; client.state.view = 'messages'; client.scheduleWatchPoll();
+  assert.equal(client.state.watchTimer, null, 'leaving the tab stops its refresh timer');
+  client.stopWatchPoll(); client.state.db = oldDb; client.state.view = oldView; client.state.params = oldParams;
+  console.log('PASS longterm watches: saved progress, source/time dialog, create/pause/resume, errors, DB isolation and polling');
+}
 console.log('All dashboard client contract tests passed.');

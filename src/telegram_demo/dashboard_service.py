@@ -7,7 +7,7 @@ whose constructor migrates schemas. The web UI is not a remote administration AP
 from __future__ import annotations
 
 from collections import deque
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, suppress
 from datetime import date, datetime, timedelta, timezone
 import hashlib
 import importlib.util
@@ -36,6 +36,8 @@ from urllib.parse import parse_qs, quote, unquote, urlencode, urlsplit
 import uuid
 import webbrowser
 
+from .message_parts import attach_message_parts, message_kinds
+from .time_range import parse_boundary
 from .paths import DATA_DIR, JSON_DIR, MEDIA_DIR, PROJECT_ROOT, SESSIONS_DIR
 from .storage import APPLICATION_ID, DEFAULT_DB, Database, search_text
 
@@ -46,10 +48,18 @@ VIDEO_TYPES = {".mp4": "video/mp4", ".m4v": "video/mp4", ".webm": "video/webm", 
 IMAGE_OCR_TYPES = {ext: IMAGE_TYPES[ext] for ext in (".jpg", ".jpeg", ".png", ".webp")}
 MEDIA_TYPES = {**IMAGE_TYPES, **VIDEO_TYPES}
 
+# entities also holds search candidates, profiles and relationship metadata.
+# A source belongs to the collected list only once collection data exists.
+_COLLECTED_SOURCE_SQL = """(
+    EXISTS (SELECT 1 FROM messages collected WHERE collected.entity_id=e.id)
+    OR EXISTS (SELECT 1 FROM group_summaries collected_summary WHERE collected_summary.entity_id=e.id)
+)"""
+
 def preview_dir() -> Path:
     return MEDIA_DIR / "previews"
 _CDN_VIDEO = re.compile(r'<video[^>]+src="(https://cdn\d?\.telesco\.pe/[^"]+\.mp4[^"]*)"')
-_CDN_IMAGE = re.compile(r'(https://cdn\d?\.telesco\.pe/file/[^"\'\s]+\.(?:jpg|jpeg|png)[^"\'\s]*)')
+_CDN_IMAGE = re.compile(r'(https://cdn\d?\.telesco\.pe/file/[^"\'\s<>()]+\.(?:jpg|jpeg|png)[^"\'\s<>()]*)')
+_PHOTO_ELEMENT = re.compile(r'<(?:a|div)\b[^>]*\bclass=["\'][^"\']*\btgme_widget_message_photo_wrap\b[^"\']*["\'][^>]*>', re.I)
 
 
 def _preview_name(url: str, suffix: str) -> str:
@@ -365,6 +375,7 @@ class DashboardApp:
         self._processes = {}
         self._cancelled = set()
         self._store = None
+        self._watches = None  # Loaded on first watch request; browsing never starts collection.
         self._open_store()
         self._load_secrets()
 
@@ -522,7 +533,7 @@ class DashboardApp:
             m.url,e.namespace FROM messages m JOIN entities e ON e.id=m.entity_id
             LEFT JOIN analyses a ON a.message_id=m.id AND a.run_id=(SELECT MAX(a2.run_id) FROM analyses a2 WHERE a2.message_id=m.id)""" + join
 
-    def messages(self, conn, query="", label="", level="", limit=20, offset=0, username="", ids=""):
+    def messages(self, conn, query="", label="", level="", limit=20, offset=0, username="", ids="", source=""):
         query = _text(query, "từ khoá", 256)
         label = _text(label, "nhãn", 80)
         level = _text(level, "mức độ", 80)
@@ -534,6 +545,12 @@ class DashboardApp:
         if username:
             where.append("(e.username=? COLLATE NOCASE OR e.title=? COLLATE NOCASE)")
             args.extend([username, username])
+        source = _text(source, "nguồn", 20).strip()
+        if source:
+            if not re.fullmatch(r"[1-9][0-9]{0,12}", source):
+                raise DashboardError("Nguồn phải là ID số nguyên dương.")
+            where.append("e.id=?")
+            args.append(int(source))
         if label:
             if "message_classifications" not in self._tables(conn):
                 where.append("1=1" if label == "unclassified" else "1=0")
@@ -567,30 +584,57 @@ class DashboardApp:
         for row in rows:
             row["url"] = _safe_url(row["url"])
             row["classification_stale"] = bool(row["classification_stale"])
-        return {"items": rows, "total": total, "limit": limit, "offset": offset}
+        attach_message_parts(conn, rows)
+        sources = [dict(r) for r in conn.execute(
+            """SELECT e.id,COALESCE(NULLIF(e.title,''),e.username,'') AS title,e.username,e.kind
+               FROM entities e WHERE EXISTS(SELECT 1 FROM messages m WHERE m.entity_id=e.id)
+               ORDER BY title COLLATE NOCASE,e.id LIMIT 1001""")]
+        return {"items": rows, "total": total, "limit": limit, "offset": offset,
+                "sources": sources[:1000], "sources_truncated": len(sources) > 1000}
 
-    def message_media(self, conn, message_id: int):
+    @staticmethod
+    def _message_attachment(conn, message_id, kind=None):
+        _integer(message_id, "message_id", 1, 2**62)
+        if kind is not None and kind not in ("image", "video"):
+            raise DashboardError("part_type chỉ nhận image hoặc video.")
+        row = conn.execute("SELECT url,record_json FROM messages WHERE id=?", (message_id,)).fetchone()
+        if row is None:
+            raise DashboardError("Không tìm thấy tin nhắn.", "not_found", 404)
+        kinds = message_kinds(_json(row["record_json"], {}))
+        if not kinds or (kind is not None and kind not in kinds):
+            raise DashboardError("Tin nhắn không khai báo phần ảnh/video đã chọn.", "no_media", 404)
+        selected = kind or ("video" if "video" in kinds else "image")
+        page = _safe_url(row["url"])
+        parsed = urlsplit(page) if page else None
+        if not parsed or not re.fullmatch(r"/[A-Za-z][A-Za-z0-9_]{0,31}/[1-9][0-9]*/?", parsed.path):
+            raise DashboardError("Chỉ trích xuất bài Telegram công khai có liên kết tới đúng tin nhắn.", "media_unavailable", 404)
+        page = "https://t.me" + parsed.path.rstrip("/")
+        return selected, page
+
+    def _message_preview_path(self, page, kind):
+        target = preview_dir() / _preview_name(page, ".mp4" if kind == "video" else ".jpg")
+        # Validate parents even before the cache file exists; never download through
+        # a symlinked preview directory or replace a cached symlink silently.
+        try:
+            self.media_path(target.relative_to(MEDIA_DIR).as_posix(), VIDEO_TYPES if kind == "video" else IMAGE_OCR_TYPES)
+        except DashboardError as exc:
+            if exc.code != "not_found":
+                raise
+        return target
+
+    def message_media(self, conn, message_id: int, kind=None):
         """Ảnh/video công khai của một tin: tải qua trang embed t.me và cache lại.
 
         Chỉ nhận URL CDN của Telegram (telesco.pe). Không có file cục bộ thì trả
         404 để giao diện hiện nhãn thay vì bịa nội dung.
         """
-        row = conn.execute("SELECT url, record_json FROM messages WHERE id=?", (message_id,)).fetchone()
-        if row is None:
-            raise DashboardError("Không tìm thấy tin nhắn.", "not_found", 404)
-        record = _json(row["record_json"], {})
-        kinds = [str(item) for item in (record.get("media_types") or []) if isinstance(item, str)]
-        page = _safe_url(row["url"])
-        if not page or not kinds:
-            raise DashboardError("Tin nhắn này không có ảnh hoặc video.", "no_media", 404)
-        kind = "video" if "video" in kinds else "photo" if {"photo", "image"} & set(kinds) else None
-        if kind is None:
-            raise DashboardError("Tin nhắn này không có ảnh hoặc video.", "no_media", 404)
-        suffix = ".mp4" if kind == "video" else ".jpg"
-        target = preview_dir() / _preview_name(page, suffix)
+        requested = kind
+        kind, page = self._message_attachment(conn, message_id, kind)
+        target = self._message_preview_path(page, kind)
+        result_kind = "photo" if requested is None and kind == "image" else kind
         ref = self._media_ref(target.relative_to(MEDIA_DIR).as_posix(), VIDEO_TYPES if kind == "video" else IMAGE_TYPES)
         if target.is_file() and ref:
-            return {"kind": kind, "url": ref, "cached": True}
+            return {"kind": result_kind, "url": ref, "cached": True}
         try:
             html = self._fetch_text(page + "?embed=1", limit=2 * 1024 * 1024, timeout=15)
             source = None
@@ -598,8 +642,13 @@ class DashboardApp:
                 match = _CDN_VIDEO.search(html)
                 source = match.group(1) if match else None
             else:
-                match = _CDN_IMAGE.search(html)
-                source = match.group(1) if match else None
+                # Mixed embeds expose video posters and avatars before photos.
+                # Never feed those unrelated images into the image part's OCR.
+                for photo in _PHOTO_ELEMENT.finditer(html):
+                    match = _CDN_IMAGE.search(photo.group(0))
+                    if match:
+                        source = match.group(1)
+                        break
             if not source:
                 raise DashboardError("Không thấy ảnh/video công khai trong bài viết.", "media_unavailable", 404)
             self._download_preview(source, target)
@@ -610,7 +659,7 @@ class DashboardApp:
         ref = self._media_ref(target.relative_to(MEDIA_DIR).as_posix(), VIDEO_TYPES if kind == "video" else IMAGE_TYPES)
         if not ref:
             raise DashboardError("Không tải được ảnh/video từ Telegram.", "media_unavailable", 404)
-        return {"kind": kind, "url": ref, "cached": False}
+        return {"kind": result_kind, "url": ref, "cached": False}
 
     @staticmethod
     def _fetch_text(url: str, *, limit: int, timeout: int) -> str:
@@ -645,7 +694,7 @@ class DashboardApp:
                 os.fsync(stream.fileno())
             os.replace(temporary, target)
         except BaseException:
-            with contextlib.suppress(OSError):
+            with suppress(OSError):
                 os.unlink(temporary)
             raise
 
@@ -656,6 +705,7 @@ class DashboardApp:
         message = dict(row)
         message["url"] = _safe_url(message["url"])
         message["classification_stale"] = bool(message["classification_stale"])
+        attach_message_parts(conn, [message])
         entity = dict(conn.execute("SELECT e.id,e.username,e.title,e.kind,e.namespace,e.peer_type,e.telegram_id,e.first_seen,e.last_seen FROM entities e JOIN messages m ON e.id=m.entity_id WHERE m.id=?", (message_id,)).fetchone())
         analyses = [dict(r) for r in conn.execute("SELECT run_id,score,level,category,analyzer_version FROM analyses WHERE message_id=? ORDER BY run_id DESC LIMIT 100", (message_id,))]
         classifications = []
@@ -668,11 +718,107 @@ class DashboardApp:
         return {"message": message, "analyses": analyses, "classifications": classifications, "entity": entity}
 
     def sources(self, conn):
-        return [dict(r) for r in conn.execute("""SELECT e.id,e.username,e.title,e.kind,COUNT(m.id) AS message_count,
+        return [dict(r) for r in conn.execute(f"""SELECT e.id,e.username,e.title,e.kind,e.namespace,COUNT(m.id) AS message_count,
             COALESCE(SUM(CASE WHEN a.score>=25 THEN 1 ELSE 0 END),0) AS flagged
             FROM entities e LEFT JOIN messages m ON m.entity_id=e.id
             LEFT JOIN analyses a ON a.message_id=m.id AND a.run_id=(SELECT MAX(a2.run_id) FROM analyses a2 WHERE a2.message_id=m.id)
+            WHERE {_COLLECTED_SOURCE_SQL}
             GROUP BY e.id ORDER BY message_count DESC,e.id DESC LIMIT 500""")]
+
+    @staticmethod
+    def _watch_source_rows(conn, source_id=None):
+        # Profiles/search candidates are not collected sources. Legacy web rows
+        # may have kind=unknown but still carry the channel peer type.
+        sql = f"""SELECT e.* FROM entities e WHERE {_COLLECTED_SOURCE_SQL}
+            AND e.namespace='telegram'
+            AND lower(COALESCE(e.kind,'')) NOT IN ('user','bot')
+            AND e.peer_type IN ('channel','chat')"""
+        args = ()
+        if source_id is not None:
+            sql += " AND e.id=?"
+            args = (source_id,)
+        return [dict(row) for row in conn.execute(sql + " ORDER BY e.title COLLATE NOCASE,e.id", args)]
+
+    def _watch_source(self, name, source_id):
+        _integer(source_id, "source_id", 1, 2**62)
+        with self.read_db(name) as conn:
+            rows = self._watch_source_rows(conn, source_id)
+        if not rows:
+            raise DashboardError("Nguồn không còn trong danh sách thu thập hoặc không hỗ trợ theo dõi.", "invalid_source", 404)
+        return rows[0]
+
+    @staticmethod
+    def _watch_view(snapshot):
+        # The engine owns its private database/session fields; the API has an
+        # explicit projection so later engine additions cannot leak local paths.
+        fields = ("id", "db", "database_name", "source_id", "source_title", "source_username",
+                  "since", "status", "phase", "started_at", "updated_at", "last_message_at",
+                  "last_message_id", "last_text", "collected_count", "cursor", "error", "retry_at")
+        return {key: snapshot[key] for key in fields if key in snapshot}
+
+    def _watch_call(self, operation, *args):
+        try:
+            with self._lock:
+                if self._closed:
+                    raise RuntimeError("closed")
+                if self._watches is None:
+                    from .longterm_watch import WatchManager
+                    self._watches = WatchManager(DATA_DIR / "dashboard.sqlite3")
+                manager = self._watches
+            return getattr(manager, operation)(*args)
+        except LookupError:
+            raise DashboardError("Không tìm thấy lượt theo dõi trong database đã chọn.", "not_found", 404) from None
+        except ValueError:
+            raise DashboardError("Thông tin theo dõi không hợp lệ.", "invalid_watch", 400) from None
+        except (RuntimeError, OSError, sqlite3.Error):
+            raise DashboardError("Chưa thể xử lý lượt theo dõi. Hãy thử lại sau.", "watch_unavailable", 409) from None
+
+    def watches(self, name):
+        name = _text(name, "database", 160, True)
+        with self.read_db(name) as conn:
+            sources = [{key: row[key] for key in ("id", "title", "username", "kind")}
+                       for row in self._watch_source_rows(conn)]
+        return {"items": [self._watch_view(row) for row in self._watch_call("list", name)],
+                "sources": sources, "now": _now()}
+
+    def create_watch(self, data):
+        if not isinstance(data, dict) or set(data) != {"db", "source_id", "since"}:
+            raise DashboardError("Theo dõi cần đúng db, source_id và since.")
+        name = _text(data["db"], "database", 160, True)
+        database = self.database_path(name)
+        source = self._watch_source(name, data["source_id"])
+        since = _text(data["since"], "since", 40, True)
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,6})?)?(?:Z|[+-]\d{2}:\d{2})", since):
+            raise DashboardError("since phải là thời điểm ISO có múi giờ rõ ràng.", "invalid_since")
+        if not since.endswith("Z") and (int(since[-5:-3]) > 23 or int(since[-2:]) > 59):
+            raise DashboardError("Múi giờ của thời điểm bắt đầu không hợp lệ.", "invalid_since")
+        try:
+            boundary = datetime.fromisoformat(since.replace("Z", "+00:00")).astimezone(timezone.utc)
+        except (ValueError, OverflowError):
+            raise DashboardError("Thời điểm bắt đầu không hợp lệ.", "invalid_since") from None
+        if boundary > datetime.now(timezone.utc):
+            raise DashboardError("Thời điểm bắt đầu không được nằm trong tương lai.", "invalid_since")
+        session = self._session("")
+        normalized = boundary.isoformat().replace("+00:00", "Z")
+        return {"watch": self._watch_view(self._watch_call("create", database, name, source, normalized, session))}
+
+    def change_watch(self, watch_id, action, data):
+        if not re.fullmatch(r"[a-f0-9]{32}", watch_id) or action not in ("pause", "resume", "delete"):
+            raise DashboardError("Không tìm thấy lượt theo dõi.", "not_found", 404)
+        if not isinstance(data, dict) or set(data) != {"db"}:
+            raise DashboardError("Thao tác theo dõi cần đúng db.")
+        name = _text(data["db"], "database", 160, True)
+        self.database_path(name)
+        if action == "resume":
+            snapshot = next((row for row in self._watch_call("list", name) if row.get("id") == watch_id), None)
+            if snapshot is None:
+                raise DashboardError("Không tìm thấy lượt theo dõi trong database đã chọn.", "not_found", 404)
+            # Never let a paused watch recreate a source deleted since creation.
+            self._watch_source(name, snapshot.get("source_id"))
+        if action == "delete":
+            self._watch_call("delete", watch_id, name)
+            return {"deleted": True, "id": watch_id}
+        return {"watch": self._watch_view(self._watch_call(action, watch_id, name))}
 
     def delete_source(self, data):
         """Xóa nguồn + toàn bộ tin của nguồn; dùng kết nối ghi riêng."""
@@ -712,16 +858,30 @@ class DashboardApp:
 
     def overview(self, conn):
         tables = self._tables(conn)
-        counts = {name: conn.execute("SELECT COUNT(*) FROM " + name).fetchone()[0] for name in ("messages", "entities", "runs")}
+        counts = {name: conn.execute("SELECT COUNT(*) FROM " + name).fetchone()[0] for name in ("messages", "runs")}
+        counts["entities"] = conn.execute(f"SELECT COUNT(*) FROM entities e WHERE {_COLLECTED_SOURCE_SQL}").fetchone()[0]
         labels = []
+        source_labels = {}
         if "message_classifications" in tables:
-            labels = [dict(r) for r in conn.execute("""SELECT c.label,COUNT(*) AS count FROM message_classifications c JOIN messages m ON m.id=c.message_row_id
+            # Choose the latest attempt before checking validity: a newer error or
+            # stale input must never resurrect an older successful judgment.
+            current = """ FROM message_classifications c JOIN messages m ON m.id=c.message_row_id
                 WHERE c.status='success' AND c.input_text=m.text AND c.id=(SELECT MAX(c2.id) FROM message_classifications c2 WHERE c2.message_row_id=c.message_row_id)
-                AND c.message_row_id IS NOT NULL GROUP BY label ORDER BY count DESC,label""")]
+                AND c.message_row_id IS NOT NULL"""
+            labels = [dict(r) for r in conn.execute("SELECT c.label,COUNT(*) AS count" + current + " GROUP BY c.label ORDER BY count DESC,c.label")]
+            # One grouped query for all entities, never a query per source or a
+            # username/title join that could merge different namespaces/entities.
+            for row in conn.execute("SELECT m.entity_id,c.label,COUNT(*) AS count" + current + " GROUP BY m.entity_id,c.label ORDER BY count DESC,c.label"):
+                source_labels.setdefault(row["entity_id"], []).append({"label": row["label"], "count": row["count"]})
         counts["classified"] = sum(r["count"] for r in labels)
         flagged_labels = {"call_to_violence", "call_to_property_damage", "obstruct_officials",
                           "call_against_state", "threat"}
         counts["flagged"] = sum(r["count"] for r in labels if r["label"] in flagged_labels)
+        sources = self.sources(conn)
+        for source in sources:
+            source["labels"] = source_labels.get(source["id"], [])
+            source["classified_count"] = sum(r["count"] for r in source["labels"])
+            source["flagged_count"] = sum(r["count"] for r in source["labels"] if r["label"] in flagged_labels)
         counts["image_analyses"] = conn.execute("SELECT COUNT(*) FROM image_analyses").fetchone()[0] if "image_analyses" in tables else 0
         counts["video_analyses"] = conn.execute("SELECT COUNT(*) FROM video_analyses").fetchone()[0] if "video_analyses" in tables else 0
         daily_rows = conn.execute("SELECT date(COALESCE(posted_at,collected_at)) AS day,COUNT(*) AS count FROM messages WHERE date(COALESCE(posted_at,collected_at)) IS NOT NULL GROUP BY day ORDER BY day DESC LIMIT 14").fetchall()
@@ -731,7 +891,7 @@ class DashboardApp:
             start = end - timedelta(days=13)
             values = {r["day"]: r["count"] for r in daily_rows}
             daily = [{"day": (start + timedelta(days=i)).isoformat(), "count": values.get((start + timedelta(days=i)).isoformat(), 0)} for i in range(14)]
-        return {"counts": counts, "labels": labels, "daily": daily, "sources": self.sources(conn),
+        return {"counts": counts, "labels": labels, "daily": daily, "sources": sources,
                 "recent_runs": self.runs(conn, 10), "recent_messages": self.messages(conn, limit=10)["items"]}
 
     def media_path(self, relative, allowed=None):
@@ -793,9 +953,11 @@ class DashboardApp:
         if MEDIA_DIR.is_dir() and not MEDIA_DIR.is_symlink():
             # At most 200 examined entries, including directories/non-media files;
             # unlike os.walk/sorted(glob), this never materializes an unbounded directory.
-            pending, inspected = [MEDIA_DIR], 0
-            while pending and inspected < 200:
-                directory = pending.pop()
+            pending, preferred, inspected = [MEDIA_DIR], deque(), 0
+            while (preferred or pending) and inspected < 200:
+                # Original attachment trees get the bounded page before derived
+                # OCR/frame artifacts. Names affect traversal, never attribution.
+                directory = preferred.popleft() if preferred else pending.pop()
                 try:
                     with os.scandir(directory) as entries:
                         for entry in entries:
@@ -805,7 +967,11 @@ class DashboardApp:
                             if entry.is_symlink():
                                 continue
                             if entry.is_dir(follow_symlinks=False):
-                                pending.append(Path(entry.path))
+                                child = Path(entry.path)
+                                if child.relative_to(MEDIA_DIR).parts[0] in ("previews", "telegram_downloads"):
+                                    preferred.append(child)
+                                else:
+                                    pending.append(child)
                                 continue
                             p = Path(entry.path)
                             if p.suffix.lower() not in allowed:
@@ -825,7 +991,7 @@ class DashboardApp:
         """Nguồn **mới** tìm được theo từ khoá.
 
         * mặc định chỉ đọc lượt tìm gần nhất (không trộn các lượt cũ),
-        * bỏ các nguồn đã có tin nhắn trong DB (đã thu thập),
+        * bỏ nguồn đã có tin nhắn hoặc bản tổng kết thu thập trong DB,
         * `run_id` và `exclude_collected` cho phép ghi đè khi cần xem lịch sử.
         """
         limit = max(1, min(int(limit), 200))
@@ -839,13 +1005,13 @@ class DashboardApp:
         query = ("SELECT s.run_id, e.username, e.title, e.peer_type, e.telegram_id, s.keywords_json "
                  "FROM search_results s JOIN entities e ON e.id = s.entity_id WHERE s.run_id = ?")
         if exclude_collected:
-            query += " AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.entity_id = e.id)"
+            query += f" AND NOT {_COLLECTED_SOURCE_SQL}"
         query += " ORDER BY e.username LIMIT ?"
         rows = conn.execute(query, (run_id, limit)).fetchall()
         count_query = ("SELECT COUNT(*) FROM search_results s JOIN entities e ON e.id = s.entity_id "
                        "WHERE s.run_id = ?")
         if exclude_collected:
-            count_query += " AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.entity_id = e.id)"
+            count_query += f" AND NOT {_COLLECTED_SOURCE_SQL}"
         total = conn.execute(count_query, (run_id,)).fetchone()[0]
         items = []
         for row in rows:
@@ -857,10 +1023,113 @@ class DashboardApp:
                           "keywords": _json(row["keywords_json"], [])})
         return {"items": items, "total": total, "run_id": run_id}
 
+    @staticmethod
+    def _media_columns(conn, kind):
+        """Inspect optional/legacy schemas without migrating the browsing DB."""
+        names = ("entities", "messages", f"{kind}_analyses", f"{kind}_classifications")
+        columns = {}
+        for row in conn.execute("""SELECT s.name AS table_name,p.name AS column_name
+                FROM sqlite_master s JOIN pragma_table_info(s.name) p
+                WHERE s.type='table' AND s.name IN (?,?,?,?)""", names):
+            columns.setdefault(row["table_name"], set()).add(row["column_name"])
+        return columns
+
+    @staticmethod
+    def _library_relative_path(raw):
+        """Normalize only supported path spellings, never search by basename.
+
+        The scanner's allowlist is the authority: this does not resolve arbitrary
+        DB paths, inspect extra files, or allow symlink/traversal aliases.
+        """
+        if not isinstance(raw, str) or not raw or "\\" in raw or any(ord(c) < 32 for c in raw):
+            return None
+        path = Path(raw)
+        if ".." in path.parts:
+            return None
+        try:
+            if path.is_absolute():
+                path = path.relative_to(MEDIA_DIR)
+            elif path.parts and path.parts[0] == "media":
+                path = Path(*path.parts[1:])
+        except ValueError:
+            return None
+        return path.as_posix()
+
+    def _media_library_sources(self, conn, files, kind, columns):
+        """Attribute returned files using exact stored paths and entity PKs only.
+
+        History paging is deliberately independent: older linked analyses still
+        establish provenance. Queries are batched, not issued once per file.
+        The collector's record_json.media_path is its exact downloaded attachment;
+        profile photos, derived frames and guessed message/cache names are not.
+        """
+        linked = {item["path"]: set() for item in files}
+        for item in files:
+            item["source_ids"] = []
+        if (not files or "id" not in columns.get("entities", set())
+                or not {"id", "entity_id"} <= columns.get("messages", set())):
+            return []
+        entity_columns = columns["entities"]
+        fields = ["e.id"] + [f"e.{key}" if key in entity_columns else
+            ("'unknown' AS kind" if key == "kind" else f"NULL AS {key}")
+            for key in ("title", "username", "kind", "telegram_id")]
+        projection = ",".join(fields)
+        sources = {}
+
+        def attach(raw_path, row):
+            path = self._library_relative_path(raw_path)
+            if path in linked:
+                source = {key: row[key] for key in ("id", "title", "username", "kind", "telegram_id")}
+                linked[path].add(source["id"])
+                sources[source["id"]] = source
+
+        # One parameter per scanned file (at most 200), not per spelling, keeps
+        # even older SQLite variable limits safe. Only candidate rows cross the
+        # SQLite/Python boundary; no unrelated message bodies are materialized.
+        paths = sorted(linked)
+        candidates = """WITH library_paths(path) AS (VALUES """ + ",".join("(?)" for _ in paths) + """),
+            candidate_paths(path) AS (
+                SELECT path FROM library_paths
+                UNION ALL SELECT 'media/' || path FROM library_paths
+                UNION ALL SELECT ? || path FROM library_paths
+                UNION ALL SELECT './' || path FROM library_paths
+                UNION ALL SELECT './media/' || path FROM library_paths) """
+        args = [*paths, str(MEDIA_DIR) + "/"]
+        table = f"{kind}_analyses"
+        if {"source_path", "message_row_id"} <= columns.get(table, set()):
+            for row in conn.execute(candidates + f"""SELECT DISTINCT a.source_path,{projection}
+                    FROM {table} a JOIN messages m ON m.id=a.message_row_id
+                    JOIN entities e ON e.id=m.entity_id
+                    WHERE a.source_path IN (SELECT path FROM candidate_paths)""", args):
+                attach(row["source_path"], row)
+        if "record_json" in columns["messages"]:
+            # CASE is lazy: malformed JSON never reaches json_type/json_extract.
+            # Old SQLite builds without JSON functions can still use analyses.
+            try:
+                rows = conn.execute(candidates + f""", attachment_paths AS (
+                    SELECT entity_id,CASE WHEN json_valid(record_json) THEN
+                        CASE WHEN json_type(record_json,'$.media_path')='text'
+                             THEN json_extract(record_json,'$.media_path') END
+                        END AS source_path FROM messages)
+                    SELECT DISTINCT a.source_path,{projection}
+                    FROM attachment_paths a JOIN entities e ON e.id=a.entity_id
+                    WHERE a.source_path IN (SELECT path FROM candidate_paths)""", args)
+            except sqlite3.OperationalError as exc:
+                if not str(exc).startswith("no such function: json_"):
+                    raise
+            else:
+                for row in rows:
+                    attach(row["source_path"], row)
+        for item in files:
+            item["source_ids"] = sorted(linked[item["path"]])
+        return [sources[key] for key in sorted(sources)]
+
     def images(self, conn):
+        files = self._media_files(IMAGE_OCR_TYPES)
         analyses, classifications = [], []
-        tables = self._tables(conn)
-        if "image_analyses" in tables:
+        columns = self._media_columns(conn, "image")
+        if {"id", "status", "source_path", "image_sha256", "created_at", "error_code",
+                "media_json", "ocr_json", "vision_json", "evidence_json"} <= columns.get("image_analyses", set()):
             for row in conn.execute("SELECT id,status,source_path,image_sha256,created_at,error_code,media_json,ocr_json,vision_json,evidence_json FROM image_analyses ORDER BY id DESC LIMIT 20"):
                 raw = dict(row)
                 source_ref = self._media_ref(raw["source_path"], IMAGE_TYPES)
@@ -872,15 +1141,17 @@ class DashboardApp:
                             vision=_public_value(_json(raw["vision_json"], {})),
                             evidence=_public_value(_json(raw["evidence_json"], {})))
                 analyses.append(item)
-        if "image_classifications" in tables:
+        if {"id", "image_analysis_id", "status", "label", "model", "error_code"} <= columns.get("image_classifications", set()):
             classifications = [dict(row) for row in conn.execute("SELECT id,image_analysis_id,status,label,model,error_code FROM image_classifications ORDER BY id DESC LIMIT 100")]
-        return {"files": self._media_files(IMAGE_OCR_TYPES), "analyses": analyses, "classifications": classifications}
+        sources = self._media_library_sources(conn, files, "image", columns)
+        return {"files": files, "analyses": analyses, "classifications": classifications, "sources": sources}
 
     def videos(self, conn):
         files = self._media_files(VIDEO_TYPES)
-        tables = self._tables(conn)
+        columns = self._media_columns(conn, "video")
         analyses, classifications = [], []
-        if "video_analyses" in tables:
+        if {"id", "status", "source_path", "video_sha256", "created_at", "error_code",
+                "transcript_json", "vision_json", "evidence_json", "media_json"} <= columns.get("video_analyses", set()):
             for row in conn.execute("SELECT id,status,source_path,video_sha256,created_at,error_code,transcript_json,vision_json,evidence_json,media_json FROM video_analyses ORDER BY id DESC LIMIT 20"):
                 raw = dict(row)
                 media = _json(raw["media_json"], {})
@@ -899,9 +1170,10 @@ class DashboardApp:
                             if url:
                                 item["frames"].append({"url": url, "timestamp": frame.get("timestamp")})
                 analyses.append(item)
-        if "video_classifications" in tables:
+        if {"id", "video_analysis_id", "status", "label", "model", "error_code"} <= columns.get("video_classifications", set()):
             classifications = [dict(r) for r in conn.execute("SELECT id,video_analysis_id,status,label,model,error_code FROM video_classifications ORDER BY id DESC LIMIT 100")]
-        return {"files": files, "analyses": analyses, "classifications": classifications}
+        sources = self._media_library_sources(conn, files, "video", columns)
+        return {"files": files, "analyses": analyses, "classifications": classifications, "sources": sources}
 
     def _vision(self):
         """Merged, non-secret view of vision configuration; the key stays in memory."""
@@ -1061,13 +1333,39 @@ class DashboardApp:
 
     def _session(self, raw):
         raw = _text(raw, "session", 100)
-        name = raw or "tg_session"
-        if not re.fullmatch(r"[A-Za-z0-9_-]{1,100}", name) or name not in self.config()["sessions"]:
-            raise DashboardError("Cần chọn phiên Telegram đã đăng nhập bằng CLI; dashboard không đăng nhập tự động.", "session_required", 409)
-        if not (name == "tg_session" or name.startswith("tg_session_")):
-            # Existing CLI prepends tg_session_ to arbitrary names; never select a different file silently.
-            raise DashboardError("Tên phiên chưa được CLI hỗ trợ trực tiếp; chọn phiên tg_session*.", "session_required", 409)
-        return name
+        sessions = self.config()["sessions"]
+        if not raw:
+            # Prefer the CLI default, then the most recently used user session.
+            # Inspect only auth-key presence, never return or log key material.
+            candidates = []
+            for name in sessions:
+                if name == "tg_session" or name.startswith("tg_session_"):
+                    path = SESSIONS_DIR / f"{name}.session"
+                    try:
+                        if path.is_file() and not path.is_symlink():
+                            candidates.append((name, path, path.stat().st_mtime_ns))
+                    except OSError:
+                        continue
+            candidates.sort(key=lambda item: (item[0] != "tg_session", -item[2], item[0]))
+            for name, path, _ in candidates:
+                try:
+                    with closing(sqlite3.connect(path.absolute().as_uri() + "?mode=ro", uri=True, timeout=1)) as conn:
+                        authenticated = conn.execute(
+                            "SELECT 1 FROM sessions WHERE auth_key IS NOT NULL AND length(auth_key)>0 LIMIT 1"
+                        ).fetchone()
+                    if authenticated:
+                        return name
+                except (sqlite3.Error, OSError):
+                    continue
+            raise DashboardError(
+                "Chưa có phiên Telegram đã đăng nhập. Chạy main.py api --login bằng CLI rồi thử lại.",
+                "session_required", 409)
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,100}", raw) or raw not in sessions:
+            raise DashboardError("Phiên Telegram không tồn tại; đăng nhập lại bằng CLI rồi thử lại.", "session_required", 409)
+        if not (raw == "tg_session" or raw.startswith("tg_session_")):
+            # Existing CLI prepends tg_session_ to arbitrary names.
+            raise DashboardError("Tên phiên chưa được CLI hỗ trợ trực tiếp; cần dùng phiên tg_session*.", "session_required", 409)
+        return raw
 
     @staticmethod
     def _names(raw, field="channels"):
@@ -1082,7 +1380,8 @@ class DashboardApp:
         if not isinstance(params, dict):
             raise DashboardError("params phải là object.")
         supported = {
-            "collect": {"backend", "channels", "limit", "session", "jev", "jev_limit", "demo", "linked_groups"},
+            "collect": {"backend", "channels", "limit", "session", "jev", "jev_limit", "demo",
+                        "linked_groups", "since", "until"},
             "linked_groups": {"channels", "session", "backend"},
             "watch": {"channels", "session", "jev", "jev_limit", "minutes", "cycles", "once"},
             "classify": {"limit", "query", "username", "include_demo", "recheck", "message_ids"},
@@ -1091,6 +1390,13 @@ class DashboardApp:
             "download": {"url", "session"},
             "video_analyze": {"path", "vision", "language", "model", "interval", "ocr", "ocr_language"},
             "image_analyze": {"path", "ocr_language", "vision", "allow_remote"},
+            "message_extract": {"message_id", "part_type", "vision", "language", "model", "interval",
+                                "ocr", "ocr_language", "allow_remote"},
+            "collect_analyze": {"backend", "channels", "limit", "session", "jev", "jev_limit", "demo",
+                                "linked_groups", "since", "until",
+                                "analyze_limit", "image", "image_ocr_language", "image_vision",
+                                "image_allow_remote", "video", "video_language", "video_model", "video_interval",
+                                "video_ocr", "video_ocr_language", "video_vision", "video_allow_remote"},
             "image_classify": {"image_id", "allow_partial", "recheck"},
             "video_classify": {"analysis_id", "allow_partial", "recheck"},
             "db_backup": set(),
@@ -1104,13 +1410,13 @@ class DashboardApp:
         argv, interpreter = [], sys.executable
         output = str(JSON_DIR / f"dashboard_{job_id}.json")
         dbflag = ["--db", str(db)]
-        if kind in ("collect", "watch", "lookup", "search"):
-            backend = p.setdefault("backend", "api" if kind == "watch" else "web")
+        if kind in ("collect", "collect_analyze", "watch", "lookup", "search"):
+            demo = _boolean(p.setdefault("demo", False), "demo") if kind in ("collect", "collect_analyze") else False
+            backend = p.setdefault("backend", "web" if demo else "api")
             if backend not in ("api", "web"):
                 raise DashboardError("backend chỉ nhận web hoặc api.")
             if kind == "search" and backend == "web":
-                raise DashboardError("CLI tìm kiếm không có chế độ web không kèm kênh; hãy chọn API với phiên đã có.", "unsupported")
-            demo = _boolean(p.setdefault("demo", False), "demo") if kind == "collect" else False
+                raise DashboardError("Tìm kiếm cần Telegram API và phiên đã đăng nhập.", "unsupported")
             if backend == "api" and not demo:
                 p["session"] = self._session(p.get("session", ""))
                 candidate = PROJECT_ROOT / ".venv-api" / "bin" / "python"
@@ -1119,16 +1425,31 @@ class DashboardApp:
                 interpreter = str(candidate)
             elif p.get("session"):
                 _text(p["session"], "session", 100)
-            if kind in ("collect", "watch"):
+            if kind in ("collect", "collect_analyze", "watch"):
                 p["channels"] = _text(p.get("channels", ""), "channels", 2000, not demo)
                 names = self._names(p["channels"]) if p["channels"] else []
                 argv = ["api" if backend == "api" else "web", *dbflag, "--out", output, "--no-photo", "--no-report"]
                 for name in names:
                     argv += ["--watch" if kind == "watch" else "--channel", name]
-                if kind == "collect":
+                if kind in ("collect", "collect_analyze"):
                     p["limit"] = _integer(p.get("limit", 20), "limit", 1, 1000)
                     p["linked_groups"] = _boolean(p.get("linked_groups", False), "linked_groups")
                     argv += ["--limit", str(p["limit"])]
+                    bounds = {}
+                    for field in ("since", "until"):
+                        raw = p.get(field)
+                        if not raw:
+                            continue
+                        text = _text(raw, field, 40, True)
+                        try:
+                            bounds[field] = parse_boundary(text, end_of_day=field == "until")
+                        except ValueError:
+                            raise DashboardError(f"{field}: nhập ngày YYYY-MM-DD hoặc mốc ISO 8601.")
+                    if len(bounds) == 2 and bounds["since"] >= bounds["until"]:
+                        raise DashboardError("Ngày bắt đầu phải trước ngày kết thúc.")
+                    for field, moment in bounds.items():
+                        p[field] = moment.isoformat().replace("+00:00", "Z")
+                        argv += [f"--{field}", p[field]]
                     if p["linked_groups"]:
                         argv += ["--include-linked-groups"]
                     if demo:
@@ -1148,6 +1469,8 @@ class DashboardApp:
                     argv += ["--jev", "--jev-limit", str(p["jev_limit"])]
                     if demo:
                         argv += ["--jev-include-demo"]
+                if kind == "collect_analyze":
+                    self._collect_analyze_options(p)
             elif kind == "lookup":
                 names = self._names(p.get("username", ""), "username")
                 p["limit"] = _integer(p.get("limit", 0), "limit", 0, 100)
@@ -1210,6 +1533,60 @@ class DashboardApp:
             if not Path(interpreter).is_file():
                 raise DashboardError("Thiếu Python .venv-api.", "dependency", 409)
             argv = ["download", p["url"], "--session", p["session"], "--output-dir", str(MEDIA_DIR / "telegram_downloads")]
+        elif kind == "message_extract":
+            p["message_id"] = _integer(p.get("message_id"), "message_id", 1, 2**62)
+            if p.get("part_type") not in ("image", "video"):
+                raise DashboardError("part_type chỉ nhận image hoặc video.")
+            p["allow_remote"] = _boolean(p.get("allow_remote", False), "allow_remote")
+            p["ocr_language"] = self._ocr_language(p.get("ocr_language", "vie+eng"))
+            configured = "vision" in p
+            if configured:
+                p["vision"] = _boolean(p["vision"], "vision")
+                if p["part_type"] == "video":
+                    p["language"] = p.get("language", "vi")
+                    p["model"] = p.get("model", "tiny")
+                    if p["language"] not in ("vi", "en", "auto") or p["model"] not in ("tiny", "base"):
+                        raise DashboardError("Chỉ hỗ trợ ngôn ngữ vi/en/auto và Whisper tiny/base.")
+                    try:
+                        if isinstance(p.get("interval"), bool):
+                            raise ValueError
+                        interval = float(p.get("interval", 5))
+                    except (TypeError, ValueError, OverflowError):
+                        raise DashboardError("interval phải là số giây.") from None
+                    if not 0.5 <= interval <= 60:
+                        raise DashboardError("interval phải trong khoảng 0.5–60 giây.")
+                    p["interval"] = interval
+                    p["ocr"] = _boolean(p.get("ocr", True), "ocr")
+            with self.read_db(db.name) as conn:
+                part_type, page = self._message_attachment(conn, p["message_id"], p["part_type"])
+            path = self._message_preview_path(page, part_type)
+            # This only builds argv. The explicitly submitted worker prepares the
+            # selected attachment later; browsing and validation never fetch media.
+            argv = [part_type, *dbflag, "analyze", str(path), "--message-id", str(p["message_id"])]
+            if part_type == "image":
+                # image_ocr is stdlib-only and discovers Tesseract/FFmpeg lazily;
+                # the dashboard's current Python needs no video/Pillow environment.
+                argv += ["--ocr-language", p["ocr_language"], "--timeout", "30"]
+                if configured and p["vision"]:
+                    argv += self._vision_argv(p["allow_remote"])
+            else:
+                # Missing vision keeps the legacy semantic-only extraction contract.
+                # Explicit settings enable ASR/OCR and never imply remote consent.
+                vision_args = (self._vision_argv(p["allow_remote"], needs_flag=False)
+                               if not configured or p["vision"] else ["--skip-vision"])
+                candidate = PROJECT_ROOT / ".venv-video" / "bin" / "python"
+                if not candidate.is_file():
+                    raise DashboardError("Thiếu Python .venv-video.", "dependency", 409)
+                interpreter = str(candidate)
+                argv += ["--max-frames", "12", "--max-duration", "600", *vision_args]
+                if configured:
+                    argv += ["--whisper-model", p["model"], "--language", p["language"],
+                             "--interval", _number_text(p["interval"])]
+                    if p["ocr"]:
+                        argv += ["--ocr", "--ocr-language", p["ocr_language"]]
+                    # No --allow-model-download: only already installed weights.
+                else:
+                    argv += ["--skip-transcript", "--interval", "5"]
         elif kind == "image_analyze":
             path = self.media_path(p.get("path", ""), IMAGE_OCR_TYPES)
             p["ocr_language"] = self._ocr_language(p.get("ocr_language", "vie+eng"))
@@ -1268,9 +1645,50 @@ class DashboardApp:
                 p[key] = _boolean(p.get(key, False), key)
                 if p[key]:
                     argv += ["--" + key.replace("_", "-")]
-        if kind in ("collect", "watch") and p["backend"] == "api":
+        if kind in ("collect", "collect_analyze", "watch") and p["backend"] == "api":
             argv += ["--non-interactive"]
         return ([interpreter, str(PROJECT_ROOT / "main.py"), *argv] if kind != "db_backup" else None), p, db
+
+    def _collect_analyze_options(self, p):
+        """Validate the analysis stage of a collect_analyze job before queueing it."""
+        p["image"] = _boolean(p.get("image", False), "image")
+        p["video"] = _boolean(p.get("video", False), "video")
+        if not p["image"] and not p["video"]:
+            raise DashboardError("Chọn ít nhất một loại cần phân tích: ảnh hoặc video.")
+        try:
+            p["analyze_limit"] = int(p.get("analyze_limit", 20))
+        except (TypeError, ValueError):
+            raise DashboardError("analyze_limit phải là số nguyên.") from None
+        if not 1 <= p["analyze_limit"] <= 200:
+            raise DashboardError("Số phần phân tích mỗi loại phải trong khoảng 1–200.")
+        p["image_ocr_language"] = self._ocr_language(p.get("image_ocr_language", "vie+eng"))
+        p["image_vision"] = _boolean(p.get("image_vision", False), "image_vision")
+        p["image_allow_remote"] = _boolean(p.get("image_allow_remote", False), "image_allow_remote")
+        if p["image"] and p["image_vision"]:
+            self._vision_argv(p["image_allow_remote"])
+        elif not p["image"]:
+            p["image_allow_remote"] = False
+        p["video_language"] = p.get("video_language", "vi")
+        p["video_model"] = p.get("video_model", "tiny")
+        if p["video_language"] not in ("vi", "en", "auto") or p["video_model"] not in ("tiny", "base"):
+            raise DashboardError("Chỉ hỗ trợ ngôn ngữ vi/en/auto và Whisper tiny/base.")
+        try:
+            interval = float(p.get("video_interval", 5))
+        except (TypeError, ValueError):
+            raise DashboardError("video_interval phải là số giây.") from None
+        if not 0.5 <= interval <= 60:
+            raise DashboardError("video_interval phải trong khoảng 0.5–60 giây.")
+        p["video_interval"] = interval
+        p["video_ocr"] = _boolean(p.get("video_ocr", True), "video_ocr")
+        p["video_ocr_language"] = self._ocr_language(p.get("video_ocr_language", "vie+eng"))
+        p["video_vision"] = _boolean(p.get("video_vision", False), "video_vision")
+        p["video_allow_remote"] = _boolean(p.get("video_allow_remote", False), "video_allow_remote")
+        if p["video"] and p["video_vision"]:
+            self._vision_argv(p["video_allow_remote"], needs_flag=False)
+            if not (PROJECT_ROOT / ".venv-video" / "bin" / "python").is_file():
+                raise DashboardError("Thiếu Python .venv-video.", "dependency", 409)
+        if not p["video"]:
+            p["video_allow_remote"] = False
 
     @staticmethod
     def _ocr_language(value):
@@ -1312,6 +1730,12 @@ class DashboardApp:
         with self._lock:
             if self._closed:
                 raise DashboardError("Dashboard đang đóng.", "closed", 409)
+            if kind == "message_extract" and any(
+                    current["kind"] == kind and current["status"] not in TERMINAL
+                    and all(current["params"].get(key) == job["params"].get(key)
+                            for key in ("db", "message_id", "part_type"))
+                    for current in self._jobs.values()):
+                raise DashboardError("Phần này đang có tác vụ trích xuất; hãy chờ kết quả.", "job_active", 409)
             if len(self._jobs) >= 40:
                 completed = next((key for key, value in self._jobs.items() if value["status"] in TERMINAL and value["_drained"]), None)
                 if completed is None:
@@ -1388,7 +1812,6 @@ class DashboardApp:
                     return
                 continue
             job = self._jobs[job_id]
-            process = None
             try:
                 with self._lock:
                     if job_id in self._cancelled:
@@ -1397,45 +1820,29 @@ class DashboardApp:
                     self._persist(job)
                 if job["kind"] == "db_backup":
                     code = self._backup(job)
+                elif job["kind"] == "collect_analyze":
+                    code = self._collect_analyze(job)
                 else:
-                    env = os.environ.copy()
-                    with self._lock:
-                        if self._jev_key:
-                            env["TYPESAFE_API_KEY"] = self._jev_key
-                        vision = self._vision()
-                    if vision["key"]:
-                        # Keys travel only in the child environment, never in argv or logs.
-                        env["GEMINI_API_KEY" if vision["provider"] == "gemini" else "VISION_API_KEY"] = vision["key"]
-                    env["PYTHONUNBUFFERED"] = "1"
-                    process = subprocess.Popen(job["_argv"], cwd=str(PROJECT_ROOT), env=env, stdin=subprocess.DEVNULL,
-                                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
-                    with self._lock:
-                        self._processes[job_id] = process
-                        cancelled = job_id in self._cancelled
-                    if cancelled:
-                        self._signal_process(process, signal.SIGINT)
-                        threading.Thread(target=self._finish_cancel, args=(job_id, process), daemon=True).start()
-                    pending, discarding = b"", False
-                    while True:
-                        chunk = process.stdout.read1(4096)
-                        if not chunk:
-                            break
-                        pending += chunk
-                        while b"\n" in pending:
-                            line, pending = pending.split(b"\n", 1)
-                            if not discarding and len(line) <= 8192:
-                                self._log(job, line.decode("utf-8", "replace"))
-                            else:
-                                self._log(job, "[Dòng log quá dài đã được ẩn]")
-                            discarding = False
-                        if len(pending) > 8192:
-                            pending, discarding = b"", True
-                    if pending and not discarding:
-                        self._log(job, pending.decode("utf-8", "replace"))
-                    code = process.wait()
+                    if job["kind"] == "message_extract":
+                        with self._lock:
+                            if job_id in self._cancelled:
+                                continue
+                        with self.read_db(job["_db"].name) as conn:
+                            media = self.message_media(conn, job["params"]["message_id"], kind=job["params"]["part_type"])
+                        # Revalidate the prepared reference and use the current DB
+                        # URL's path if the original message changed while queued.
+                        relative = parse_qs(urlsplit(media["url"]).query).get("path", [""])[0]
+                        path = self.media_path(relative, IMAGE_OCR_TYPES if job["params"]["part_type"] == "image" else VIDEO_TYPES)
+                        job["_argv"][job["_argv"].index("analyze") + 1] = str(path)
+                    code = self._run_child(job, job["_argv"])
                 with self._lock:
                     job["exit_code"] = code
                     job["status"] = "cancelled" if job_id in self._cancelled else "succeeded" if code == 0 else "failed"
+                    self._persist(job)
+            except DashboardError as exc:
+                self._log(job, f"{exc.code}: {exc}")
+                with self._lock:
+                    job["status"] = "cancelled" if job_id in self._cancelled else "failed"
                     self._persist(job)
             except Exception:
                 self._log(job, "Không hoàn tất tác vụ; kiểm tra môi trường/phiên bằng CLI. Chi tiết riêng tư đã được ẩn.")
@@ -1443,32 +1850,182 @@ class DashboardApp:
                     job["status"] = "cancelled" if job_id in self._cancelled else "failed"
                     self._persist(job)
             finally:
-                try:
-                    if process is not None:
-                        try:
-                            if process.poll() is None:
-                                self._signal_process(process, signal.SIGTERM)
-                                try:
-                                    process.wait(timeout=2)
-                                except subprocess.TimeoutExpired:
-                                    self._signal_process(process, signal.SIGKILL)
-                                    process.wait(timeout=2)
-                        except Exception:
-                            pass
-                        finally:
-                            if process.stdout:
-                                try:
-                                    process.stdout.close()
-                                except Exception:
-                                    pass
-                finally:
-                    # Queue accounting must survive cleanup failure as well as CLI failure.
-                    with self._lock:
-                        self._processes.pop(job_id, None)
-                        job["ended_at"] = _now()
-                        job["_drained"] = True
-                        self._persist(job)
-                    self._queue.task_done()
+                # Queue accounting must survive cleanup failure as well as CLI failure.
+                with self._lock:
+                    self._processes.pop(job_id, None)
+                    if job_id in self._cancelled:
+                        job["status"] = "cancelled"
+                    job["ended_at"] = _now()
+                    job["_drained"] = True
+                    self._persist(job)
+                self._queue.task_done()
+
+    def _run_child(self, job, argv):
+        """Run one CLI child and return its exit code; the worker owns the process group."""
+        job_id = job["id"]
+        with self._lock:
+            if job_id in self._cancelled:
+                return 130
+        env = os.environ.copy()
+        with self._lock:
+            if self._jev_key:
+                env["TYPESAFE_API_KEY"] = self._jev_key
+            vision = self._vision()
+        if vision["key"]:
+            # Keys travel only in the child environment, never in argv or logs.
+            env["GEMINI_API_KEY" if vision["provider"] == "gemini" else "VISION_API_KEY"] = vision["key"]
+        env["PYTHONUNBUFFERED"] = "1"
+        process = subprocess.Popen(argv, cwd=str(PROJECT_ROOT), env=env, stdin=subprocess.DEVNULL,
+                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
+        try:
+            with self._lock:
+                self._processes[job_id] = process
+                cancelled = job_id in self._cancelled
+            if cancelled:
+                self._signal_process(process, signal.SIGINT)
+                threading.Thread(target=self._finish_cancel, args=(job_id, process), daemon=True).start()
+            pending, discarding = b"", False
+            while True:
+                chunk = process.stdout.read1(4096)
+                if not chunk:
+                    break
+                pending += chunk
+                while b"\n" in pending:
+                    line, pending = pending.split(b"\n", 1)
+                    if not discarding and len(line) <= 8192:
+                        self._log(job, line.decode("utf-8", "replace"))
+                    else:
+                        self._log(job, "[Dòng log quá dài đã được ẩn]")
+                    discarding = False
+                if len(pending) > 8192:
+                    pending, discarding = b"", True
+            if pending and not discarding:
+                self._log(job, pending.decode("utf-8", "replace"))
+            return process.wait()
+        finally:
+            try:
+                if process.poll() is None:
+                    self._signal_process(process, signal.SIGTERM)
+                    try:
+                        process.wait(timeout=2)
+                    except subprocess.TimeoutExpired:
+                        self._signal_process(process, signal.SIGKILL)
+                        process.wait(timeout=2)
+            except Exception:
+                pass
+            finally:
+                if process.stdout:
+                    try:
+                        process.stdout.close()
+                    except Exception:
+                        pass
+                with self._lock:
+                    self._processes.pop(job_id, None)
+
+    def _collect_analyze(self, job):
+        job_id = job["id"]
+        baseline = self._latest_run_id(job["_db"])
+        code = self._run_child(job, job["_argv"])
+        if code != 0:
+            return code
+        with self._lock:
+            if job_id in self._cancelled:
+                return 130
+        self._log(job, "Thu thập xong; bắt đầu phân tích các phần ảnh/video của tin mới.")
+        try:
+            parts = self._new_media_parts(job, baseline)
+        except sqlite3.Error:
+            self._log(job, "Không đọc được danh sách tin mới; chưa phân tích phần nào.")
+            return 1
+        if not parts:
+            self._log(job, "Không có phần ảnh/video mới cần phân tích.")
+            return 0
+        failures = 0
+        for index, part in enumerate(parts, 1):
+            with self._lock:
+                if job_id in self._cancelled:
+                    return 130
+            label = "ảnh" if part["kind"] == "image" else "video"
+            self._log(job, f"Phân tích {label} của tin #{part['id']} ({index}/{len(parts)}).")
+            try:
+                with self.read_db(job["_db"].name) as conn:
+                    media = self.message_media(conn, part["id"], kind=part["kind"])
+                relative = parse_qs(urlsplit(media["url"]).query).get("path", [""])[0]
+                path = self.media_path(relative, IMAGE_OCR_TYPES if part["kind"] == "image" else VIDEO_TYPES)
+                argv = self._media_analyze_argv(job, part["kind"], path, part["id"])
+            except DashboardError as exc:
+                failures += 1
+                self._log(job, f"Bỏ qua tin #{part['id']}: {exc.code}: {exc}")
+                continue
+            if self._run_child(job, argv) != 0:
+                failures += 1
+        if not failures:
+            self._log(job, f"Đã phân tích xong {len(parts)} phần.")
+            return 0
+        self._log(job, f"Có {failures}/{len(parts)} phần chưa phân tích được; tin đã thu thập vẫn được giữ.")
+        return 1
+
+    def _latest_run_id(self, db):
+        try:
+            with self.read_db(db.name) as conn:
+                if "runs" not in self._tables(conn):
+                    return 0
+                return int(conn.execute("SELECT COALESCE(MAX(id),0) FROM runs").fetchone()[0])
+        except sqlite3.Error:
+            return 0
+
+    def _new_media_parts(self, job, baseline):
+        """Return the pending image/video parts of messages written by this collect run."""
+        params = job["params"]
+        wanted = [kind for kind in ("image", "video") if params.get(kind)]
+        if not wanted:
+            return []
+        found = []
+        with self.read_db(job["_db"].name) as conn:
+            if not {"runs", "run_messages", "messages"} <= self._tables(conn):
+                return []
+            cursor = conn.execute(
+                "SELECT DISTINCT m.id, m.text FROM messages m JOIN run_messages rm ON rm.message_id=m.id"
+                " WHERE rm.run_id>? ORDER BY m.id", (baseline,))
+            for row in cursor.fetchall():
+                message = {"id": row["id"], "text": row["text"]}
+                attach_message_parts(conn, [message])
+                for part in message.get("parts") or []:
+                    if part["kind"] in wanted and part["status"] == "pending":
+                        found.append({"id": message["id"], "kind": part["kind"]})
+        # A bounded amount of paid extraction per run keeps one collect from
+        # spending on hundreds of media parts; the rest stays pending for later.
+        limit = int(params.get("analyze_limit", 20))
+        kept, counts = [], {}
+        for part in found:
+            counts[part["kind"]] = counts.get(part["kind"], 0) + 1
+            if counts[part["kind"]] <= limit:
+                kept.append(part)
+        return kept
+
+    def _media_analyze_argv(self, job, kind, path, message_id):
+        p = job["params"]
+        dbflag = ["--db", str(job["_db"])]
+        main = str(PROJECT_ROOT / "main.py")
+        if kind == "image":
+            argv = [sys.executable, main, "image", *dbflag, "analyze", str(path),
+                    "--message-id", str(message_id), "--ocr-language", p["image_ocr_language"], "--timeout", "30"]
+            if p.get("image_vision"):
+                argv += self._vision_argv(p.get("image_allow_remote", False))
+            return argv
+        candidate = PROJECT_ROOT / ".venv-video" / "bin" / "python"
+        if not candidate.is_file():
+            raise DashboardError("Thiếu Python .venv-video.", "dependency", 409)
+        argv = [str(candidate), main, "video", *dbflag, "analyze", str(path), "--message-id", str(message_id),
+                "--whisper-model", p["video_model"], "--language", p["video_language"],
+                "--interval", _number_text(p["video_interval"]), "--max-frames", "12", "--max-duration", "600"]
+        if p.get("video_vision"):
+            argv += self._vision_argv(p.get("video_allow_remote", False), needs_flag=False)
+        else:
+            argv += ["--skip-vision"]
+        if p.get("video_ocr"):
+            argv += ["--ocr", "--ocr-language", p["video_ocr_language"]]
+        return argv
 
     @staticmethod
     def _signal_process(process, sig):
@@ -1520,14 +2077,19 @@ class DashboardApp:
             self._worker.join(timeout=8)
         with self._lock:
             store, self._store = self._store, None
+            watches, self._watches = self._watches, None
             self._jev_key = None
             self._vision_key = None
             self._vision_model = None
             self._vision_provider = None
             self._vision_url = None
             self._redactions.clear()
-        if store is not None:
-            store.close()
+        try:
+            if watches is not None:
+                watches.close()
+        finally:
+            if store is not None:
+                store.close()
 
     def create_server(self, port=8765, host="127.0.0.1"):
         _integer(port, "port", 0, 65535)
@@ -1647,6 +2209,10 @@ class DashboardApp:
                 route, q = self._query()
                 if route == "/api/bootstrap":
                     self._reply(app.bootstrap(self.server.dashboard_token))
+                elif route == "/api/watches":
+                    if set(q) != {"db"}:
+                        raise DashboardError("Theo dõi chỉ nhận tên database.")
+                    self._reply(app.watches(q["db"]))
                 elif route == "/api/jobs":
                     self._reply({"items": app.jobs()})
                 elif re.fullmatch(r"/api/jobs/[a-f0-9]{32}", route):
@@ -1654,8 +2220,10 @@ class DashboardApp:
                 elif route == "/api/media":
                     self._media(q)
                 elif route == "/api/message-media":
+                    if set(q) - {"db", "id", "kind"} or not re.fullmatch(r"[1-9][0-9]{0,18}", q.get("id", "")):
+                        raise DashboardError("Cần ID tin nhắn hợp lệ và kind image/video nếu chọn phần.")
                     with app.read_db(q.get("db")) as conn:
-                        result = app.message_media(conn, int(q.get("id", "0")))
+                        result = app.message_media(conn, int(q["id"]), kind=q.get("kind"))
                     self._reply(result)
                 elif route.startswith("/api/"):
                     with app.read_db(q.pop("db", None)) as conn:
@@ -1666,7 +2234,7 @@ class DashboardApp:
                                 limit, offset = int(q.get("limit", "20")), int(q.get("offset", "0"))
                             except ValueError:
                                 raise DashboardError("limit/offset phải là số nguyên.") from None
-                            result = app.messages(conn, q.get("query", ""), q.get("label", ""), q.get("level", ""), limit, offset, q.get("username", ""), q.get("ids", ""))
+                            result = app.messages(conn, q.get("query", ""), q.get("label", ""), q.get("level", ""), limit, offset, q.get("username", ""), q.get("ids", ""), q.get("source", ""))
                         elif re.fullmatch(r"/api/messages/[1-9][0-9]{0,12}", route):
                             result = app.message_detail(conn, int(route.rsplit("/", 1)[1]))
                         elif route == "/api/sources":
@@ -1734,6 +2302,10 @@ class DashboardApp:
                     raise DashboardError("JSON không hợp lệ.") from None
                 if route == "/api/settings":
                     self._reply(app.settings(data))
+                elif route == "/api/watches":
+                    self._reply(app.create_watch(data))
+                elif re.fullmatch(r"/api/watches/[a-f0-9]{32}/(?:pause|resume|delete)", route):
+                    self._reply(app.change_watch(route.split("/")[3], route.rsplit("/", 1)[1], data))
                 elif route == "/api/jobs":
                     self._reply({"job": app.submit(data)}, 200)
                 elif route == "/api/delete-source":

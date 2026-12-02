@@ -84,6 +84,11 @@ python3 main.py web --channel durov --limit 25 --jev --jev-limit 5 \
 python3 main.py web --channel baomoi --channel tintucvtv --limit 20 \
     --jev --jev-limit 10 --out "jev_many_channels_$(date +%s%N).json"
 
+# Chỉ lấy bài trong khoảng thời gian: ngày trần tính theo giờ địa phương,
+# ngày kết thúc tính hết ngày. Bản API và bản web dùng chung hai cờ này.
+python3 main.py web --channel baomoi --since 2026-11-01 --until 2026-11-30 \
+    --limit 50 --out "range_november_$(date +%s%N).json"
+
 # Watch có giới hạn thời gian nhận tin (60 giây), rồi drain worker trước khi thoát.
 # Cần Telethon + phiên Telegram có quyền đọc nhóm; không tải media trong ví dụ này.
 .venv-api/bin/python main.py api --watch @tennhom --watch-once --interval 60 \
@@ -682,7 +687,7 @@ dòng `--demo` đã đo lại offline bằng rubric kêu gọi hiện hành (kh�
 
 | Lệnh | Kết quả |
 |---|---|
-| `--demo` | 17 bài, rubric kêu gọi hiện hành → 9 Normal / 3 Suspicious / 5 High-risk (8/17 = 47.1% cần rà soát); bản lịch sử trước đổi trọng tâm là 7/8/2 |
+| `--demo` | 17 bài, rubric kêu gọi hiện hành → 8 Normal / 4 Suspicious / 5 High-risk (9/17 = 52.9% cần rà soát); bản lịch sử trước đổi trọng tâm là 7/8/2 |
 | `--channel durov --limit 25` | 25 bài thật (2 trang), 10.4M người đăng ký, view 325K–6.87M, 11 bài có media, 6 link preview → group `@durov` **11/100 Normal** |
 | `--channel baomoi --channel tintucvtv --limit 20` | 40 bài thật tiếng Việt (20 + 20) → `@baomoi` **11/100**, `@tintucvtv` **2/100** (đều Normal) |
 | `--channel vnexpress` | báo lỗi rõ ràng (kênh không có bản xem trước công khai) |
@@ -735,13 +740,13 @@ Không tải model trong test suite. Smoke FFmpeg + Whisper + Jev thực tế đ
 ở [hướng dẫn video](<VIDEO.md#7-kiểm-chứng-bản-triển-khai>).
 
 Test khoá lại (mốc lịch sử trước khi đổi trọng tâm): điểm 17 bài demo khớp [`posts_tg.json`](<../json_folder/posts_tg.json>); công thức group tái tạo đúng 8 nhóm
-demo + nhóm thật 1000 bài; các báo động giả nổi tiếng không còn; tin tức thật chỉ còn
-1/1000 bài bị gắn cờ; bộ đọc HTML tách đúng bài/views/media/link preview; phân loại trang
+demo + nhóm thật 1000 bài; các báo động giả nổi tiếng không còn; tin tức thật còn
+11/1000 bài bị gắn cờ (ngưỡng test ≤15, ≤3 High-risk); bộ đọc HTML tách đúng bài/views/media/link preview; phân loại trang
 `t.me/<username>` (kênh/nhóm/bot/người dùng/không tồn tại); chi tiết hồ sơ (`photo_url`,
 `save_photo`, dòng số điện thoại/ảnh/nhóm chung/lệnh bot, helper `_status_line` /
 `_usernames_of` / `_chat_row`); `--keyword` → `usernames` + `invite_links` và `--report`
 đọc lại được. Các kỳ vọng điểm/group này thuộc rubric cũ; rubric kêu gọi hiện hành cho
-9 Normal / 3 Suspicious / 5 High-risk trên cùng 17 bài, nên fixture cần tạo lại khi cập
+8 Normal / 4 Suspicious / 5 High-risk trên cùng 17 bài, nên fixture cần tạo lại khi cập
 nhật test, còn các test parser/HTML/profile vẫn giữ nguyên.
 
 Các test bổ sung trong [`tests/test_storage.py`](<../tests/test_storage.py>) dùng DB tạm và
@@ -927,7 +932,7 @@ Hỗ trợ cả link mời mới (`t.me/+hash`) và cũ (`t.me/joinchat/hash`).
   khi đã có nhóm hành động nên con số này không còn đại diện.
 - [`nhom1.json`](<../json_folder/nhom1.json>) là dữ liệu **lịch sử**: `analysis`/`groups` trong đó được tính bằng bộ từ
   khoá cũ và rubric lừa đảo trước đây, nên chấm lại sẽ ra số khác. [`posts_tg.json`](<../json_folder/posts_tg.json>)
-  cũng giữ `analysis` lịch sử; rubric kêu gọi hiện hành cho 9 Normal / 3 Suspicious /
+  cũng giữ `analysis` lịch sử; rubric kêu gọi hiện hành cho 8 Normal / 4 Suspicious /
   5 High-risk trên cùng 17 bài, nên fixture cần được tạo lại khi cập nhật test.
 
 ## Tài liệu liên quan

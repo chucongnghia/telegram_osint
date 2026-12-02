@@ -1,5 +1,5 @@
 """Offline dashboard tests. Every database, media file, and backup is temporary."""
-from contextlib import closing
+from contextlib import closing, contextmanager
 import hashlib
 import http.client
 import io
@@ -12,8 +12,9 @@ import sys
 import tempfile
 import time
 import threading
+from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT / "src") not in sys.path:
@@ -22,6 +23,59 @@ if str(ROOT / "src") not in sys.path:
 from telegram_demo import dashboard_service as ds
 from telegram_demo.storage import APPLICATION_ID, Database
 from telegram_demo.text_classifier import ClassifierStore
+
+
+class FakeWatchManager:
+    """No worker, Telegram client, process, or model is created by API tests."""
+    def __init__(self):
+        self.items = []
+        self.calls = []
+        self.closed = 0
+        self.error = None
+
+    def list(self, name):
+        self.calls.append(("list", name))
+        if self.error:
+            raise self.error
+        return [dict(item) for item in self.items if item["db"] == name]
+
+    def create(self, database, name, source, since, session=""):
+        self.calls.append(("create", database, name, source, since, session))
+        if self.error:
+            raise self.error
+        item = {"id": "a" * 32, "db": name, "database_name": name,
+                "source_id": source["id"], "source_title": source["title"],
+                "source_username": source["username"], "since": since, "status": "queued",
+                "phase": "queued", "started_at": None, "updated_at": "2026-01-01T00:00:00Z",
+                "last_message_at": None, "last_message_id": None, "last_text": "",
+                "collected_count": 0, "cursor": None, "error": None, "retry_at": None,
+                "database": str(database), "session": session, "api_hash": "DO_NOT_EXPOSE"}
+        self.items.append(item)
+        return dict(item)
+
+    def _change(self, action, watch_id, name):
+        self.calls.append((action, watch_id, name))
+        if self.error:
+            raise self.error
+        item = next((item for item in self.items if item["id"] == watch_id and item["db"] == name), None)
+        if item is None:
+            raise LookupError("private path/session must not escape")
+        item["status"] = "paused" if action == "pause" else "queued"
+        return dict(item)
+
+    def pause(self, watch_id, name):
+        return self._change("pause", watch_id, name)
+
+    def resume(self, watch_id, name):
+        return self._change("resume", watch_id, name)
+
+    def delete(self, watch_id, name):
+        self._change("delete", watch_id, name)
+        self.items = [item for item in self.items if not (item["id"] == watch_id and item["db"] == name)]
+        return {"deleted": True, "id": watch_id}
+
+    def close(self):
+        self.closed += 1
 
 
 class DashboardTest(unittest.TestCase):
@@ -57,6 +111,343 @@ class DashboardTest(unittest.TestCase):
                     "state": {"text": text}, "source": {"api_hash": "DO_NOT_EXPOSE"}},
                    batch_id="test", provider="test", model="test-model", backend_key="test",
                    status=status, label=label, error_code="http_error" if status == "error" else None)
+
+    def telegram_session(self, name="tg_session", auth_key=b"fixture-auth-key"):
+        path = self.root / "sessions" / f"{name}.session"
+        with closing(sqlite3.connect(path)) as conn:
+            conn.execute("CREATE TABLE sessions (auth_key BLOB)")
+            conn.execute("INSERT INTO sessions VALUES (?)", (auth_key,))
+            conn.commit()
+        interpreter = self.root / ".venv-api" / "bin" / "python"
+        interpreter.parent.mkdir(parents=True, exist_ok=True)
+        interpreter.write_text("fake", encoding="utf-8")
+        return path
+
+    def fake_watches(self):
+        manager = FakeWatchManager()
+        constructor = Mock(return_value=manager)
+        module = SimpleNamespace(WatchManager=constructor)
+        patcher = patch.dict(sys.modules, {"telegram_demo.longterm_watch": module})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return manager, constructor
+
+    def watch_source(self, username="watched", kind="channel", peer_type="channel", namespace="telegram", collected=True):
+        with Database(self.dbpath) as db:
+            source_id = db._entity(namespace, username=username, kind=kind, peer_type=peer_type)
+            if collected:
+                run_id = db.conn.execute("SELECT MIN(id) FROM runs").fetchone()[0]
+                db.conn.execute("INSERT INTO group_summaries VALUES(?,?,?,?,?)", (run_id, source_id, 0, "", "{}"))
+            db.conn.commit()
+        return source_id
+
+    def test_watch_list_is_lazy_readonly_and_only_lists_collected_real_chat_sources(self):
+        manager, constructor = self.fake_watches()
+        expected = {self.watch_source(), self.watch_source("legacy", kind="unknown"),
+                    self.watch_source("group", kind="group", peer_type="chat")}
+        with Database(self.dbpath) as db:
+            db.save_payload({"backend": "api", "posts": [{"channel": "messagesonly", "message_id": 600,
+                                                        "text": "Collected message without summary"}]}, "collect")
+            expected.add(db.conn.execute("SELECT id FROM entities WHERE username='messagesonly'").fetchone()[0])
+        for username, kind, peer, namespace, collected in (
+                ("profile", "channel", "channel", "telegram", False),
+                ("demo", "channel", "channel", "demo", True),
+                ("person", "user", "user", "telegram", True),
+                ("bot", "bot", "channel", "telegram", True),
+                ("wrongpeer", "channel", "user", "telegram", True),
+                ("untypedgroup", "group", "group", "telegram", True)):
+            self.watch_source(username, kind, peer, namespace, collected)
+        self.app.bootstrap("fixture")
+        constructor.assert_not_called()
+        self.assertIsNone(self.app._watches)
+        before = self.dbpath.read_bytes()
+        server = self.start_server()
+        with patch.object(ds.subprocess, "Popen", side_effect=AssertionError("no process")), \
+                patch.object(ds.urllib.request, "urlopen", side_effect=AssertionError("no Telegram network")), \
+                patch.object(self.app, "_session", side_effect=AssertionError("no session on list")):
+            status, _, raw = self.request(server, "GET", "/api/watches?db=test.sqlite3")
+        self.assertEqual(status, 200, raw)
+        response = json.loads(raw)
+        self.assertEqual(response["items"], [])
+        self.assertEqual({source["id"] for source in response["sources"]}, expected)
+        self.assertTrue(all(set(source) == {"id", "title", "username", "kind"} for source in response["sources"]))
+        self.assertTrue(response["now"].endswith("+00:00"))
+        constructor.assert_called_once_with(self.root / "data" / "dashboard.sqlite3")
+        self.assertEqual(manager.calls, [("list", "test.sqlite3")])
+        self.assertEqual(before, self.dbpath.read_bytes())
+        for query in ("", "?db=", "?db=test.sqlite3&extra=1", "?db=test.sqlite3&db=test.sqlite3"):
+            self.assertEqual(self.request(server, "GET", "/api/watches" + query)[0], 400)
+        self.app.close()
+        self.app.close()
+        self.assertEqual(manager.closed, 1)
+
+    def test_watch_routes_create_pause_resume_and_token_guards(self):
+        manager, _ = self.fake_watches()
+        source_id = self.watch_source()
+        self.telegram_session()
+        server = self.start_server()
+        token = json.loads(self.request(server, "GET", "/api/bootstrap")[2])["token"]
+        auth = {"X-Dashboard-Token": token}
+        payload = {"db": "test.sqlite3", "source_id": source_id, "since": "2020-01-02T10:00:00+07:00"}
+        self.assertEqual(self.request(server, "POST", "/api/watches", payload)[0], 403)
+        self.assertEqual(self.request(server, "POST", "/api/watches", payload, {"X-Dashboard-Token": "wrong"})[0], 403)
+        self.assertEqual(self.request(server, "POST", "/api/watches", payload, {**auth, "Origin": "https://evil.invalid"})[0], 403)
+        with patch.object(ds.subprocess, "Popen", side_effect=AssertionError("no process")), \
+                patch.object(ds.urllib.request, "urlopen", side_effect=AssertionError("no network")):
+            status, _, raw = self.request(server, "POST", "/api/watches", payload, auth)
+        self.assertEqual(status, 200, raw)
+        watch = json.loads(raw)["watch"]
+        self.assertEqual((watch["status"], watch["since"]), ("queued", "2020-01-02T03:00:00Z"))
+        create_call = manager.calls[-1]
+        self.assertEqual(create_call[1:3], (self.dbpath, "test.sqlite3"))
+        self.assertEqual(create_call[-1], "tg_session")
+        self.assertTrue({"id", "namespace", "peer_type", "telegram_id", "first_seen", "last_seen"} <= set(create_call[3]))
+        self.assertNotIn(str(self.root), raw.decode())
+        self.assertNotIn(b"DO_NOT_EXPOSE", raw)
+        self.assertNotIn("session", watch)
+        for action, expected in (("pause", "paused"), ("resume", "queued")):
+            route = f"/api/watches/{watch['id']}/{action}"
+            self.assertEqual(self.request(server, "POST", route, {"db": "test.sqlite3"})[0], 403)
+            status, _, raw = self.request(server, "POST", route, {"db": "test.sqlite3"}, auth)
+            self.assertEqual(status, 200, raw)
+            self.assertEqual(json.loads(raw)["watch"]["status"], expected)
+        listing = json.loads(self.request(server, "GET", "/api/watches?db=test.sqlite3")[2])
+        self.assertEqual(listing["items"][0]["id"], watch["id"])
+        self.assertNotIn("DO_NOT_EXPOSE", json.dumps(listing))
+        self.assertNotIn(str(self.root), json.dumps(listing))
+
+    def test_watch_strict_source_date_database_and_body_validation(self):
+        manager, constructor = self.fake_watches()
+        source_id = self.watch_source()
+        forbidden = [self.watch_source("demo", namespace="demo"),
+                     self.watch_source("user", kind="user", peer_type="user"),
+                     self.watch_source("bot", kind="bot"), self.watch_source("profile", collected=False)]
+        self.telegram_session()
+        server = self.start_server()
+        auth = {"X-Dashboard-Token": json.loads(self.request(server, "GET", "/api/bootstrap")[2])["token"]}
+        payload = {"db": "test.sqlite3", "source_id": source_id, "since": "2020-01-01T00:00:00Z"}
+        for bad in (True, False, 0, -1, 1.0, "1", None, 2**63):
+            self.assertEqual(self.request(server, "POST", "/api/watches", {**payload, "source_id": bad}, auth)[0], 400)
+        for bad in (999999, *forbidden):
+            status, _, raw = self.request(server, "POST", "/api/watches", {**payload, "source_id": bad}, auth)
+            self.assertEqual(status, 404, raw)
+            self.assertEqual(json.loads(raw)["code"], "invalid_source")
+        for bad in ("2020-01-01", "2020-01-01T00:00:00", "2020-01-01 00:00:00Z", "2020-02-31T00:00:00Z",
+                    "2020-01-01T00:00:00+99:00", "2020-01-01T00:00:00+01:99",
+                    "9999-01-01T00:00:00Z", "tomorrow", "", True, None):
+            status, _, raw = self.request(server, "POST", "/api/watches", {**payload, "since": bad}, auth)
+            self.assertEqual(status, 400, (bad, raw))
+        for bad in ("../test.sqlite3", "unknown.sqlite3", "test-backup.sqlite3", "", None, 1):
+            self.assertIn(self.request(server, "POST", "/api/watches", {**payload, "db": bad}, auth)[0], (400, 404))
+        for bad in ({}, [], {**payload, "session": "tg_session"}, {"db": "test.sqlite3", "source_id": source_id}):
+            self.assertEqual(self.request(server, "POST", "/api/watches", bad, auth)[0], 400)
+        with self.assertRaises(ds.DashboardError):
+            self.app.create_watch(None)
+        self.assertEqual(self.request(server, "POST", "/api/watches?db=test.sqlite3", payload, auth)[0], 400)
+        constructor.assert_not_called()
+        self.assertEqual(manager.calls, [])
+
+    def test_watch_resume_revalidates_deleted_or_uncollected_sources_and_database(self):
+        manager, _ = self.fake_watches()
+        source_id = self.watch_source()
+        self.telegram_session()
+        watch = self.app.create_watch({"db": "test.sqlite3", "source_id": source_id, "since": "2020-01-01T00:00:00Z"})["watch"]
+        self.app.change_watch(watch["id"], "pause", {"db": "test.sqlite3"})
+        with Database(self.root / "data" / "other.sqlite3"):
+            pass
+        server = self.start_server()
+        auth = {"X-Dashboard-Token": json.loads(self.request(server, "GET", "/api/bootstrap")[2])["token"]}
+        for action in ("pause", "resume"):
+            route = f"/api/watches/{watch['id']}/{action}"
+            for bad in ({}, {"db": "test.sqlite3", "extra": True}, {"db": None}):
+                self.assertEqual(self.request(server, "POST", route, bad, auth)[0], 400)
+            self.assertEqual(self.request(server, "POST", route, {"db": "other.sqlite3"}, auth)[0], 404)
+            self.assertEqual(self.request(server, "POST", f"/api/watches/{'b' * 32}/{action}", {"db": "test.sqlite3"}, auth)[0], 404)
+        self.assertEqual(self.request(server, "POST", "/api/watches/bad/resume", {"db": "test.sqlite3"}, auth)[0], 404)
+        with Database(self.dbpath) as db:
+            db.conn.execute("DELETE FROM group_summaries WHERE entity_id=?", (source_id,))
+            db.conn.commit()
+        resume_count = len([call for call in manager.calls if call[0] == "resume"])
+        route = f"/api/watches/{watch['id']}/resume"
+        self.assertEqual(self.request(server, "POST", route, {"db": "test.sqlite3"}, auth)[0], 404)
+        with Database(self.dbpath) as db:
+            db.delete_source(entity_id=source_id)
+        self.assertEqual(self.request(server, "POST", route, {"db": "test.sqlite3"}, auth)[0], 404)
+        self.assertEqual(len([call for call in manager.calls if call[0] == "resume"]), resume_count)
+        with self.app.read_db() as conn:
+            self.assertIsNone(conn.execute("SELECT id FROM entities WHERE id=?", (source_id,)).fetchone())
+
+    def test_watch_delete_route_guards_scope_exact_body_and_no_source_session_validation(self):
+        manager, _ = self.fake_watches()
+        source_id = self.watch_source()
+        self.telegram_session()
+        watch = self.app.create_watch({"db": "test.sqlite3", "source_id": source_id,
+                                       "since": "2020-01-01T00:00:00Z"})["watch"]
+        with Database(self.dbpath) as db:
+            db.delete_source(source_id)
+        with Database(self.root / "data" / "other.sqlite3"):
+            pass
+        server = self.start_server()
+        auth = {"X-Dashboard-Token": json.loads(self.request(server, "GET", "/api/bootstrap")[2])["token"]}
+        route, payload = f"/api/watches/{watch['id']}/delete", {"db": "test.sqlite3"}
+        before = list(manager.calls)
+        for headers in ({}, {"X-Dashboard-Token": "wrong"}, {**auth, "Origin": "https://evil.invalid"},
+                        {**auth, "Host": "evil.invalid"}, {**auth, "Sec-Fetch-Site": "cross-site"}):
+            self.assertEqual(self.request(server, "POST", route, payload, headers)[0], 403)
+        self.assertEqual(manager.calls, before)
+        for bad in ({}, [], {"db": "test.sqlite3", "extra": True}, {"db": None}, {"db": 3}):
+            self.assertEqual(self.request(server, "POST", route, bad, auth)[0], 400)
+        for bad in ("../test.sqlite3", "unknown.sqlite3", ""):
+            self.assertIn(self.request(server, "POST", route, {"db": bad}, auth)[0], (400, 404))
+        self.assertEqual(self.request(server, "POST", route + "?db=test.sqlite3", payload, auth)[0], 400)
+        for bad_id in ("bad", "a" * 31, "A" * 32, "g" * 32, "b" * 32):
+            self.assertEqual(self.request(server, "POST", f"/api/watches/{bad_id}/delete", payload, auth)[0], 404)
+        self.assertEqual(self.request(server, "POST", route, {"db": "other.sqlite3"}, auth)[0], 404)
+        self.assertEqual(len(manager.items), 1)
+        for error in (RuntimeError("private secret"), sqlite3.OperationalError("private secret")):
+            manager.error = error
+            status, _, raw = self.request(server, "POST", route, payload, auth)
+            self.assertEqual(status, 409, raw)
+            self.assertEqual(json.loads(raw)["code"], "watch_unavailable")
+            self.assertNotIn(b"secret", raw)
+            self.assertEqual(len(manager.items), 1)
+        manager.error = None
+        with patch.object(self.app, "_session", side_effect=AssertionError("no session validation")), \
+                patch.object(self.app, "_watch_source", side_effect=AssertionError("no source validation")), \
+                patch.object(ds.subprocess, "Popen", side_effect=AssertionError("no process")), \
+                patch.object(ds.urllib.request, "urlopen", side_effect=AssertionError("no network")):
+            status, _, raw = self.request(server, "POST", route, payload, auth)
+        self.assertEqual(status, 200, raw)
+        self.assertEqual(json.loads(raw), {"deleted": True, "id": watch["id"]})
+        self.assertEqual(manager.items, [])
+        self.assertEqual(self.request(server, "POST", route, payload, auth)[0], 404)
+
+    def test_watch_delete_real_manager_preserves_temp_collection_and_is_durable(self):
+        from telegram_demo.longterm_watch import WatchManager
+        source_id = self.watch_source()
+        store_path = self.root / "data" / "dashboard.sqlite3"
+        manager = WatchManager(store_path, connection_factory=Mock(side_effect=AssertionError("no client")))
+        self.app._watches = manager
+        source = {"id": source_id, "namespace": "telegram", "peer_type": "channel",
+                  "username": "watched", "telegram_id": None, "title": "Fixture", "kind": "channel"}
+        with patch.object(manager, "_start"):
+            watch = manager.create(self.dbpath, "test.sqlite3", source, "2020-01-01T00:00:00Z")
+        manager.pause(watch["id"], "test.sqlite3")
+        with manager._lock, manager._store:
+            manager._store.execute("INSERT INTO longterm_watch_receipts VALUES(?,?,?)", (watch["id"], 1, 1))
+        with closing(sqlite3.connect(self.dbpath)) as conn:
+            before = list(conn.iterdump())
+        server = self.start_server()
+        auth = {"X-Dashboard-Token": json.loads(self.request(server, "GET", "/api/bootstrap")[2])["token"]}
+        with patch.object(self.app, "_session", side_effect=AssertionError("no session validation")):
+            status, _, raw = self.request(server, "POST", f"/api/watches/{watch['id']}/delete", {"db": "test.sqlite3"}, auth)
+        self.assertEqual(status, 200, raw)
+        self.assertEqual(json.loads(raw), {"deleted": True, "id": watch["id"]})
+        with closing(sqlite3.connect(self.dbpath)) as conn:
+            self.assertEqual(list(conn.iterdump()), before)
+        with closing(sqlite3.connect(store_path)) as conn:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM longterm_watch_receipts").fetchone()[0], 0)
+            self.assertEqual(conn.execute("PRAGMA foreign_key_check").fetchall(), [])
+        self.assertIsNone(manager._thread)
+        manager._factory.assert_not_called()
+        manager.close()
+        restarted = WatchManager(store_path, connection_factory=Mock(side_effect=AssertionError("no client")))
+        try:
+            self.assertEqual(restarted.list("test.sqlite3"), [])
+            self.assertIsNone(restarted._thread)
+        finally:
+            restarted.close()
+
+    def test_watch_requires_existing_session_and_sanitizes_manager_errors(self):
+        manager, constructor = self.fake_watches()
+        source_id = self.watch_source()
+        payload = {"db": "test.sqlite3", "source_id": source_id, "since": "2020-01-01T00:00:00Z"}
+        with self.assertRaises(ds.DashboardError) as raised:
+            self.app.create_watch(payload)
+        self.assertEqual(raised.exception.code, "session_required")
+        constructor.assert_not_called()
+        self.assertEqual(list((self.root / "sessions").iterdir()), [])
+        self.telegram_session()
+        server = self.start_server()
+        auth = {"X-Dashboard-Token": json.loads(self.request(server, "GET", "/api/bootstrap")[2])["token"]}
+        for error, expected in ((ValueError("/private/key secret"), 400), (LookupError("/private/key secret"), 404),
+                                (RuntimeError("/private/key secret"), 409), (sqlite3.OperationalError("/private/key secret"), 409)):
+            manager.error = error
+            status, _, raw = self.request(server, "POST", "/api/watches", payload, auth)
+            self.assertEqual(status, expected, raw)
+            self.assertNotIn(b"private", raw)
+            self.assertNotIn(b"secret", raw)
+
+    def test_telegram_jobs_use_api_and_logged_in_session_without_ui_options(self):
+        self.telegram_session()
+        operations = (
+            ("collect", {"channels": "publicone"}),
+            ("watch", {"channels": "publicone"}),
+            ("lookup", {"username": "123456789"}),
+            ("search", {"keyword": "tin tức"}),
+            ("linked_groups", {"channels": "publicone"}),
+            ("download", {"url": "https://t.me/publicone/42"}),
+        )
+        for kind, submitted in operations:
+            with self.subTest(kind=kind):
+                argv, params, _ = self.app.build_job(kind, None, submitted, "fixture")
+                self.assertEqual(params["session"], "tg_session")
+                self.assertEqual(argv[argv.index("--session") + 1], "tg_session")
+                self.assertEqual(argv[0], str(self.root / ".venv-api" / "bin" / "python"))
+                self.assertNotIn("--login", argv)
+                if kind in ("collect", "watch", "lookup", "search"):
+                    self.assertEqual(params["backend"], "api")
+                if kind in ("collect", "watch"):
+                    self.assertIn("--non-interactive", argv)
+                if kind in ("lookup", "search"):
+                    self.assertIn("--api", argv)
+                self.assertNotIn("session", submitted)
+                self.assertNotIn("backend", submitted)
+
+    def test_default_session_is_preferred_to_more_recent_named_session(self):
+        default = self.telegram_session()
+        named = self.telegram_session("tg_session_other")
+        os.utime(default, ns=(1_000_000_000, 1_000_000_000))
+        os.utime(named, ns=(2_000_000_000, 2_000_000_000))
+        self.assertEqual(self.app._session(""), "tg_session")
+
+    def test_automatic_session_skips_empty_default_and_uses_recent_user_session(self):
+        self.telegram_session(auth_key=None)
+        older = self.telegram_session("tg_session_older")
+        newer = self.telegram_session("tg_session_newer")
+        bot = self.telegram_session("tg_bot_session")
+        os.utime(older, ns=(1_000_000_000, 1_000_000_000))
+        os.utime(newer, ns=(2_000_000_000, 2_000_000_000))
+        os.utime(bot, ns=(3_000_000_000, 3_000_000_000))
+        self.assertEqual(self.app._session(""), "tg_session_newer")
+
+    def test_missing_session_reports_login_required_without_creating_files(self):
+        with self.assertRaises(ds.DashboardError) as missing:
+            self.app.build_job("search", None, {"keyword": "tin tức"}, "fixture")
+        self.assertEqual(missing.exception.code, "session_required")
+        self.assertEqual(missing.exception.status, 409)
+        self.assertIn("đăng nhập", str(missing.exception))
+        self.assertNotIn("chọn phiên", str(missing.exception))
+        self.assertEqual(list((self.root / "sessions").iterdir()), [])
+
+    def test_automatic_session_ignores_invalid_empty_bot_and_symlink_files(self):
+        self.telegram_session(auth_key=b"")
+        self.telegram_session("tg_session_null", auth_key=None)
+        self.telegram_session("tg_bot_session")
+        self.telegram_session("other")
+        (self.root / "sessions" / "tg_session_broken.session").write_bytes(b"not sqlite")
+        outside = self.root / "outside.session"
+        with closing(sqlite3.connect(outside)) as conn:
+            conn.execute("CREATE TABLE sessions (auth_key BLOB)")
+            conn.execute("INSERT INTO sessions VALUES (?)", (b"outside-auth-key",))
+            conn.commit()
+        (self.root / "sessions" / "tg_session_link.session").symlink_to(outside)
+        before = {p.name: p.read_bytes() for p in (self.root / "sessions").iterdir() if not p.is_symlink()}
+        with self.assertRaises(ds.DashboardError) as missing:
+            self.app._session("")
+        self.assertEqual(missing.exception.code, "session_required")
+        after = {p.name: p.read_bytes() for p in (self.root / "sessions").iterdir() if not p.is_symlink()}
+        self.assertEqual(before, after, "session probing must not change session databases")
 
     def test_messages_filter_by_ids_for_job_navigation(self):
         with Database(self.dbpath) as db:
@@ -97,7 +488,17 @@ class DashboardTest(unittest.TestCase):
             self.assertEqual(overview["counts"]["messages"], 3)
             self.assertEqual(overview["counts"]["classified"], 2)
             self.assertEqual(overview["counts"]["flagged"], 0)
-            self.assertEqual(sum(x["count"] for x in overview["labels"]), 2)
+            self.assertEqual(overview["labels"], [{"label": "criticism", "count": 1},
+                                                   {"label": "insufficient_information", "count": 1}])
+            public = next(source for source in overview["sources"] if source["username"] == "publicone")
+            demo = next(source for source in overview["sources"] if source["username"] == "sample")
+            self.assertEqual(public["namespace"], "telegram")
+            self.assertEqual(public["labels"], overview["labels"])
+            self.assertEqual((public["classified_count"], public["flagged_count"]), (2, 0))
+            self.assertEqual(public["flagged"], 1, "legacy heuristic count stays separate from Jev")
+            self.assertEqual(demo["namespace"], "demo")
+            self.assertEqual(demo["labels"], [])
+            self.assertEqual((demo["classified_count"], demo["flagged_count"]), (0, 0))
             self.assertEqual(len(overview["daily"]), 14)
             self.assertEqual(next(x["count"] for x in overview["daily"] if x["day"] == "2026-01-13"), 0)
             self.assertEqual(overview["daily"][-1], {"day": "2026-01-14", "count": 2})
@@ -106,6 +507,92 @@ class DashboardTest(unittest.TestCase):
             self.assertEqual(self.app.messages(conn, query="' OR 1=1 --")["total"], 0)
             self.assertEqual(self.app.messages(conn, query="canh bao")["total"], 1)
             self.assertIn("demo", {r["namespace"] for r in self.app.messages(conn)["items"]})
+
+    def test_overview_source_distributions_use_exact_entity_ids_and_latest_labels(self):
+        with Database(self.dbpath) as db:
+            db.save_payload({"backend": "api", "posts": [
+                {"channel": "shared", "chat_id": 111, "channel_title": "Same title", "message_id": 1, "text": "first"},
+                {"channel": "shared", "chat_id": 111, "channel_title": "Same title", "message_id": 2, "text": "second"},
+                {"channel": "shared", "chat_id": 111, "channel_title": "Same title", "message_id": 1, "text": "demo", "source": "demo"},
+                {"channel": "shared", "chat_id": 222, "channel_title": "Same title", "message_id": 1, "text": "other entity"},
+            ]}, tool="fixture")
+            store = ClassifierStore(db)
+            expected = {}
+            for row in db.conn.execute("SELECT id,entity_id,text FROM messages WHERE text IN ('first','second','demo','other entity')"):
+                label = {"first": "criticism", "second": "criticism", "demo": "threat",
+                         "other entity": "call_to_property_damage"}[row["text"]]
+                self.classification(store, row["id"], row["text"], "call_to_violence")
+                self.classification(store, row["id"], row["text"], label)
+                distribution = expected.setdefault(row["entity_id"], {})
+                distribution[label] = distribution.get(label, 0) + 1
+        with self.app.read_db() as conn:
+            overview = self.app.overview(conn)
+        sources = [source for source in overview["sources"] if source["username"] == "shared"]
+        self.assertEqual(len(sources), 3, "same username/title must not merge distinct IDs")
+        self.assertEqual({source["namespace"] for source in sources}, {"telegram", "demo"})
+        for source in sources:
+            self.assertEqual({row["label"]: row["count"] for row in source["labels"]}, expected[source["id"]])
+            total = sum(expected[source["id"]].values())
+            self.assertEqual(source["classified_count"], total)
+            self.assertEqual(source["flagged_count"], 0 if "criticism" in expected[source["id"]] else total)
+        all_labels = {}
+        for source in overview["sources"]:
+            for row in source["labels"]:
+                all_labels[row["label"]] = all_labels.get(row["label"], 0) + row["count"]
+        self.assertEqual(all_labels, {row["label"]: row["count"] for row in overview["labels"]})
+        self.assertEqual(sum(source["classified_count"] for source in overview["sources"]), overview["counts"]["classified"])
+        self.assertEqual(sum(source["flagged_count"] for source in overview["sources"]), overview["counts"]["flagged"])
+        self.assertEqual((overview["counts"]["classified"], overview["counts"]["flagged"]), (6, 2))
+        self.assertNotIn("call_to_violence", all_labels, "historical duplicate labels must not count")
+
+    def test_overview_source_distributions_exclude_latest_errors_stale_and_skipped(self):
+        with Database(self.dbpath) as db:
+            store = ClassifierStore(db)
+            self.classification(store, 1, "Cảnh báo chuyển tiền", status="error")
+            self.classification(store, 2, "outdated input", "threat")
+            self.classification(store, 3, "Demo only", "threat")
+            self.classification(store, 3, "Demo only", status="skipped")
+        with self.app.read_db() as conn:
+            overview = self.app.overview(conn)
+        self.assertEqual(overview["labels"], [])
+        self.assertEqual((overview["counts"]["classified"], overview["counts"]["flagged"]), (0, 0))
+        for source in overview["sources"]:
+            self.assertEqual(source["labels"], [])
+            self.assertEqual((source["classified_count"], source["flagged_count"]), (0, 0))
+
+    def test_overview_source_distribution_query_count_does_not_grow_with_sources(self):
+        def overview_query_count():
+            statements = []
+            with self.app.read_db() as conn:
+                conn.set_trace_callback(statements.append)
+                try:
+                    self.app.overview(conn)
+                finally:
+                    conn.set_trace_callback(None)
+            return len(statements)
+
+        before = overview_query_count()
+        with Database(self.dbpath) as db:
+            db.save_payload({"posts": [], "groups": [{"channel": f"fixture{index}", "channel_title": "Same title"}
+                                                        for index in range(50)]}, tool="fixture")
+            db.save_payload({"profiles": [{"username": f"lookup{index}"} for index in range(50)]}, tool="fixture")
+        self.assertEqual(overview_query_count(), before, "overview must not query per source")
+        with self.app.read_db() as conn:
+            empty_sources = [source for source in self.app.overview(conn)["sources"] if not source["message_count"]]
+        self.assertGreaterEqual(len(empty_sources), 50)
+        for source in empty_sources:
+            self.assertEqual(source["labels"], [])
+            self.assertEqual((source["classified_count"], source["flagged_count"]), (0, 0))
+
+    def test_overview_empty_database_has_no_synthetic_labels(self):
+        with Database(self.root / "data" / "empty.sqlite3"):
+            pass
+        with self.app.read_db("empty.sqlite3") as conn:
+            overview = self.app.overview(conn)
+        self.assertEqual(overview["sources"], [])
+        self.assertEqual(overview["labels"], [])
+        self.assertEqual(overview["daily"], [])
+        self.assertEqual((overview["counts"]["classified"], overview["counts"]["flagged"]), (0, 0))
 
     def test_latest_error_does_not_count_old_label(self):
         with Database(self.dbpath) as db:
@@ -139,6 +626,29 @@ class DashboardTest(unittest.TestCase):
         with self.app.read_db() as conn:
             self.assertEqual(self.app.messages(conn, label="error")["total"], 1)
 
+    def test_messages_source_filter_uses_entity_id_and_lists_sources(self):
+        with self.app.read_db() as conn:
+            row = conn.execute("SELECT entity_id, COUNT(*) AS total FROM messages GROUP BY entity_id ORDER BY total DESC LIMIT 1").fetchone()
+            data = self.app.messages(conn, source=str(row["entity_id"]))
+            self.assertEqual(data["total"], row["total"])
+            self.assertTrue(all(item["channel"] or item["username"] for item in data["items"]))
+            listed = {source["id"] for source in data["sources"]}
+            self.assertIn(row["entity_id"], listed)
+            self.assertEqual(set(data["sources"][0]), {"id", "title", "username", "kind"})
+            self.assertFalse(data["sources_truncated"])
+            with self.assertRaises(ds.DashboardError):
+                self.app.messages(conn, source="0")
+            with self.assertRaises(ds.DashboardError):
+                self.app.messages(conn, source="abc")
+            with self.assertRaises(ds.DashboardError):
+                self.app.messages(conn, source="1 OR 1=1")
+        with Database(self.dbpath) as db:
+            db.conn.execute("DELETE FROM messages WHERE entity_id=?", (row["entity_id"],))
+            db.conn.commit()
+        with self.app.read_db() as conn:
+            self.assertEqual(self.app.messages(conn, source=str(row["entity_id"]))["total"], 0)
+            self.assertNotIn(row["entity_id"], {source["id"] for source in self.app.messages(conn)["sources"]})
+
     def test_read_only_old_schema_and_database_allowlist(self):
         before = self.dbpath.read_bytes()
         with self.app.read_db() as conn:
@@ -159,7 +669,12 @@ class DashboardTest(unittest.TestCase):
         with Database(self.dbpath) as db:
             db.conn.executescript("DROP TABLE message_classifications; DROP TABLE video_classifications; DROP TABLE video_analyses; DROP TABLE image_classifications; DROP TABLE image_analyses; PRAGMA user_version=1;")
         with self.app.read_db() as conn:
-            self.assertEqual(self.app.overview(conn)["counts"]["classified"], 0)
+            overview = self.app.overview(conn)
+            self.assertEqual(overview["counts"]["classified"], 0)
+            self.assertEqual(overview["labels"], [])
+            for source in overview["sources"]:
+                self.assertEqual(source["labels"], [])
+                self.assertEqual((source["classified_count"], source["flagged_count"]), (0, 0))
             self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 1)
             self.assertNotIn("video_analyses", self.app._tables(conn))
 
@@ -322,6 +837,7 @@ class DashboardTest(unittest.TestCase):
             self.assertEqual(self.request(server, "GET", path)[0], 404)
 
     def test_job_validation_fixed_argv_without_key(self):
+        self.telegram_session()
         with patch.dict(os.environ, {}, clear=True):
             with self.assertRaises(ds.DashboardError):
                 self.app.build_job("classify", None, {}, "id")
@@ -341,8 +857,6 @@ class DashboardTest(unittest.TestCase):
                 with self.assertRaises(ds.DashboardError):
                     self.app.build_job(kind, None, params, "id")
         (self.root / "sessions" / "tg_session_test.session").write_bytes(b"not read")
-        (self.root / ".venv-api" / "bin").mkdir(parents=True)
-        (self.root / ".venv-api" / "bin" / "python").write_text("fake")
         argv, params, _ = self.app.build_job("watch", None,
             {"channels": "one", "session": "tg_session_test", "cycles": 8, "minutes": 2}, "id")
         self.assertIn("--watch-once", argv)
@@ -364,6 +878,133 @@ class DashboardTest(unittest.TestCase):
         with self.assertRaises(ds.DashboardError):
             self.app.build_job("watch", None,
                 {"channels": "one", "session": "tg_session_test", "minutes": 1441}, "id")
+
+    def test_collect_analyze_shares_collect_argv_and_requires_media_choice(self):
+        self.telegram_session()
+        with patch.dict(os.environ, {}, clear=True):
+            argv, params, db = self.app.build_job("collect_analyze", None,
+                {"channels": "one,@two", "limit": 7, "image": True, "linked_groups": True}, "fixture")
+            self.assertEqual(db, self.dbpath)
+            self.assertIn("api", argv)
+            self.assertIn("--no-photo", argv)
+            self.assertNotIn("--jev", argv)
+            self.assertEqual(argv[argv.index("--limit") + 1], "7")
+            self.assertIn("--include-linked-groups", argv)
+            self.assertIn("--non-interactive", argv)
+            self.assertEqual(argv[argv.index("--channel") + 1], "one")
+            self.assertEqual(argv[argv.index("--channel", argv.index("--channel") + 1) + 1], "two")
+            self.assertTrue(params["image"])
+            self.assertFalse(params["video"])
+            with self.assertRaises(ds.DashboardError):
+                self.app.build_job("collect_analyze", None, {"channels": "one"}, "id")
+            with self.assertRaises(ds.DashboardError):
+                self.app.build_job("collect_analyze", None,
+                    {"channels": "one", "image": True, "video_interval": 0.2}, "id")
+            with self.assertRaises(ds.DashboardError):
+                self.app.build_job("collect_analyze", None, {"channels": "one", "image": True, "extra": "x"}, "id")
+            with self.assertRaises(ds.DashboardError):
+                self.app.build_job("collect_analyze", None, {"channels": "one", "video": True, "video_model": "large"}, "id")
+            with self.assertRaises(ds.DashboardError):
+                self.app.build_job("collect_analyze", None, {"channels": "one", "image": True, "analyze_limit": 0}, "id")
+            with self.assertRaises(ds.DashboardError):
+                self.app.build_job("collect_analyze", None, {"channels": "one", "image": True, "analyze_limit": 201}, "id")
+
+    def test_collect_time_range_reaches_cli_as_utc_bounds(self):
+        self.telegram_session()
+        with patch.dict(os.environ, {}, clear=True):
+            argv, params, _ = self.app.build_job("collect", None,
+                {"channels": "one", "limit": 5, "since": "2026-12-01T00:00:00+07:00",
+                 "until": "2026-12-03T00:00:00+07:00"}, "id")
+            self.assertEqual(argv[argv.index("--since") + 1], "2026-11-30T17:00:00Z")
+            self.assertEqual(argv[argv.index("--until") + 1], "2026-12-02T17:00:00Z")
+            self.assertEqual(params["since"], "2026-11-30T17:00:00Z")
+            without_range, without_params, _ = self.app.build_job("collect", None,
+                {"channels": "one", "limit": 5}, "id")
+            self.assertNotIn("--since", without_range)
+            self.assertNotIn("--until", without_range)
+            self.assertNotIn("since", without_params)
+            ranged, _, _ = self.app.build_job("collect_analyze", None,
+                {"channels": "one", "image": True, "since": "2026-12-01", "until": "2026-12-01"}, "id")
+            self.assertIn("--since", ranged)
+            self.assertIn("--until", ranged)
+            self.assertLess(ranged[ranged.index("--since") + 1], ranged[ranged.index("--until") + 1])
+            for params in ({"channels": "one", "since": "2026-12-02", "until": "2026-12-01"},
+                           {"channels": "one", "since": "2026-02-31"},
+                           {"channels": "one", "until": "hôm qua"},
+                           {"channels": "one", "since": "x" * 80}):
+                with self.assertRaises(ds.DashboardError):
+                    self.app.build_job("collect", None, params, "id")
+
+    def test_collect_analyze_media_argv_matches_cli_contract(self):
+        self.telegram_session()
+        video_python = self.root / ".venv-video" / "bin" / "python"
+        video_python.parent.mkdir(parents=True)
+        video_python.write_text("fake", encoding="utf-8")
+        _, params, db = self.app.build_job("collect_analyze", None,
+            {"channels": "one", "image": True, "video": True, "video_ocr": False}, "fixture")
+        job = {"id": "fixture", "params": params, "_db": db}
+        image = self.app._media_analyze_argv(job, "image", self.root / "media" / "one.jpg", 55)
+        self.assertEqual(image[0], sys.executable)
+        self.assertIn("image", image)
+        self.assertIn("--ocr-language", image)
+        self.assertNotIn("--vision", image)
+        self.assertEqual(image[image.index("--message-id") + 1], "55")
+        video = self.app._media_analyze_argv(job, "video", self.root / "media" / "one.mp4", 55)
+        self.assertEqual(video[0], str(video_python))
+        self.assertEqual(video[video.index("--whisper-model") + 1], "tiny")
+        self.assertEqual(video[video.index("--interval") + 1], "5")
+        self.assertEqual(video[video.index("--max-frames") + 1], "12")
+        self.assertEqual(video[video.index("--max-duration") + 1], "600")
+        self.assertIn("--skip-vision", video)
+        self.assertNotIn("--ocr", video)
+        for argv in (image, video):
+            self.assertNotIn("--allow-model-download", argv)
+            self.assertNotIn("--allow-remote", argv)
+
+    def test_collect_analyze_selects_only_pending_parts_of_new_runs(self):
+        self.telegram_session()
+        _, params, db = self.app.build_job("collect_analyze", None,
+            {"channels": "one", "image": True, "video": True}, "fixture")
+        job = {"id": "fixture", "params": params, "_db": db}
+        baseline = self.app._latest_run_id(db)
+        with Database(self.dbpath) as store:
+            store.save_payload({"backend": "web", "posts": [
+                {"channel": "chan", "message_id": 41, "text": "Tin có ảnh", "media_types": ["photo"]},
+                {"channel": "chan", "message_id": 42, "text": "Tin có video", "media_types": ["video"]},
+                {"channel": "chan", "message_id": 43, "text": "Tin chỉ có chữ"},
+                {"channel": "chan", "message_id": 44, "text": "Ảnh thứ hai", "media_types": ["photo"]},
+            ]}, tool="collect", source="chan")
+        with self.app.read_db() as conn:
+            expected = [(row[0], "image") for row in conn.execute("SELECT id FROM messages WHERE message_id=41")] + \
+                       [(row[0], "video") for row in conn.execute("SELECT id FROM messages WHERE message_id=42")] + \
+                       [(row[0], "image") for row in conn.execute("SELECT id FROM messages WHERE message_id=44")]
+        parts = self.app._new_media_parts(job, baseline)
+        self.assertEqual([(part["id"], part["kind"]) for part in parts], expected)
+        _, capped_params, _ = self.app.build_job("collect_analyze", None,
+            {"channels": "one", "image": True, "video": True, "analyze_limit": 1}, "cap")
+        capped = self.app._new_media_parts({"id": "cap", "params": capped_params, "_db": db}, baseline)
+        self.assertEqual([(part["id"], part["kind"]) for part in capped], [expected[0], expected[1]],
+                         "the cap keeps the first parts of each type only")
+        self.assertEqual(self.app._new_media_parts(job, self.app._latest_run_id(db)), [])
+
+    def test_collect_analyze_runs_one_child_per_new_part(self):
+        self.telegram_session()
+        argv, params, db = self.app.build_job("collect_analyze", None,
+            {"channels": "one", "image": True}, "fixture")
+        job = {"id": "fixture", "params": params, "_db": db, "_argv": argv, "logs": []}
+        preview = self.root / "media" / "preview.jpg"
+        preview.write_bytes(b"fixture preview")
+        with patch.object(self.app, "_new_media_parts", return_value=[{"id": 41, "kind": "image"}]), \
+                patch.object(self.app, "message_media",
+                             return_value={"url": "https://cdn.telesco.pe/file/p?path=preview.jpg"}), \
+                patch.object(self.app, "_run_child", return_value=0) as child:
+            self.assertEqual(self.app._collect_analyze(job), 0)
+        self.assertEqual(child.call_count, 2)
+        collect_argv = child.call_args_list[0].args[1]
+        self.assertIn("--channel", collect_argv)
+        part_argv = child.call_args_list[1].args[1]
+        self.assertIn("--message-id", part_argv)
+        self.assertEqual(part_argv[part_argv.index("--message-id") + 1], "41")
 
     def test_cancel_only_owned_group_and_drain_queued_cancel(self):
         reading, release = threading.Event(), threading.Event()
@@ -413,6 +1054,8 @@ class DashboardTest(unittest.TestCase):
         with self.app.read_db() as conn:
             result = self.app.videos(conn)
         self.assertEqual(result["files"][0]["path"], "clip.mp4")
+        self.assertEqual(result["files"][0]["source_ids"], [])
+        self.assertEqual(result["sources"], [])
         analysis = result["analyses"][0]
         self.assertEqual(analysis["source_path"], "clip.mp4")
         self.assertEqual(analysis["frames"], [{"url": "/api/media?path=frame.jpg", "timestamp": 1.5}])
@@ -426,6 +1069,310 @@ class DashboardTest(unittest.TestCase):
             (self.root / "media" / f"clip{i}.mp4").write_bytes(b"v")
         with self.app.read_db() as conn:
             self.assertLessEqual(len(self.app.videos(conn)["files"]), 200)
+
+    @staticmethod
+    def library_analysis(conn, kind, path, message_id=None):
+        evidence = "ocr_json" if kind == "image" else "transcript_json"
+        return conn.execute(f"""INSERT INTO {kind}_analyses
+            (created_at,pipeline_version,message_row_id,source_path,{kind}_sha256,status,
+             artifact_dir,options_json,media_json,{evidence},vision_json,evidence_json)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""", ("2026-01-14", "fixture", message_id,
+            str(path), "fixture-hash", "partial", "private-artifacts", "{}", "{}", "{}", "{}", "{}")).lastrowid
+
+    def test_media_library_sources_use_exact_paths_and_entity_primary_keys(self):
+        with Database(self.dbpath) as db:
+            db.save_payload({"backend": "api", "posts": [
+                {"channel": "librarychannel", "chat_id": 456, "peer_type": "channel",
+                 "entity_kind": "channel", "message_id": 1, "text": "channel attachment"},
+                {"channel": "libraryuser", "chat_id": 456, "peer_type": "user",
+                 "entity_kind": "user", "message_id": 1, "text": "user attachment"},
+                {"channel": "outsideonly", "chat_id": 789, "message_id": 1, "text": "outside attachment"},
+            ]})
+            rows = {row["text"]: dict(row) for row in db.conn.execute(
+                "SELECT m.id,m.entity_id,m.text FROM messages m WHERE text LIKE '% attachment'")}
+            channel, user, outside = (rows[key] for key in
+                ("channel attachment", "user attachment", "outside attachment"))
+            db.conn.execute("UPDATE entities SET username='shared',title='Same title' WHERE id IN (?,?)",
+                            (channel["entity_id"], user["entity_id"]))
+            for kind, extension in (("image", "png"), ("video", "mp4")):
+                for folder in ("one", "two"):
+                    (self.root / "media" / kind / folder).mkdir(parents=True, exist_ok=True)
+                first = self.root / "media" / kind / "one" / f"shared.{extension}"
+                second = self.root / "media" / kind / "two" / f"shared.{extension}"
+                local = self.root / "media" / f"local.{extension}"
+                for path in (first, second, local):
+                    path.write_bytes(b"fixture")
+                (self.root / "media" / f"linked.{extension}").symlink_to(first)
+                self.library_analysis(db.conn, kind, first, channel["id"])
+                self.library_analysis(db.conn, kind, f"media/{kind}/one/shared.{extension}", user["id"])
+                self.library_analysis(db.conn, kind, first, channel["id"])  # duplicate provenance
+                self.library_analysis(db.conn, kind, f"{kind}/two/shared.{extension}", user["id"])
+                self.library_analysis(db.conn, kind, f"/private/shared.{extension}", outside["id"])
+                self.library_analysis(db.conn, kind, f"linked.{extension}", outside["id"])
+                self.library_analysis(db.conn, kind, f"{kind}/one/../two/shared.{extension}", outside["id"])
+                self.library_analysis(db.conn, kind, f"shared.{extension}", outside["id"])
+                for _ in range(25):
+                    self.library_analysis(db.conn, kind, local)  # push every link beyond history page
+            db.conn.commit()
+        before = self.dbpath.read_bytes()
+        with self.app.read_db() as conn, patch.object(ds.urllib.request, "urlopen") as network, \
+                patch.object(ds.subprocess, "Popen") as process:
+            for kind, extension in (("image", "png"), ("video", "mp4")):
+                with self.subTest(kind=kind):
+                    result = getattr(self.app, kind + "s")(conn)
+                    files = {item["path"]: item["source_ids"] for item in result["files"]}
+                    self.assertEqual(files, {
+                        f"{kind}/one/shared.{extension}": sorted([channel["entity_id"], user["entity_id"]]),
+                        f"{kind}/two/shared.{extension}": [user["entity_id"]],
+                        f"local.{extension}": [],
+                    })
+                    self.assertEqual(result["sources"], [
+                        {"id": channel["entity_id"], "title": "Same title", "username": "shared",
+                         "kind": "channel", "telegram_id": "456"},
+                        {"id": user["entity_id"], "title": "Same title", "username": "shared",
+                         "kind": "user", "telegram_id": "456"},
+                    ])
+                    self.assertEqual(len(result["analyses"]), 20)
+                    self.assertTrue(all(item["source_path"] == f"local.{extension}" for item in result["analyses"]))
+                    self.assertNotIn(str(self.root), json.dumps(result))
+            self.assertEqual(conn.total_changes, 0)
+            network.assert_not_called()
+            process.assert_not_called()
+        self.assertEqual(before, self.dbpath.read_bytes(), "library enrichment must never write or migrate")
+
+    def test_media_library_sources_include_only_exact_collector_attachment_paths(self):
+        for kind, extension in (("image", "png"), ("video", "mp4")):
+            folder = self.root / "media" / kind
+            folder.mkdir()
+            first, second = folder / f"first.{extension}", folder / f"second.{extension}"
+            local = folder / f"local.{extension}"
+            for path in (first, second, local):
+                path.write_bytes(b"fixture")
+            with Database(self.dbpath) as db:
+                db.save_payload({"backend": "api", "posts": [
+                    {"channel": "attachments", "message_id": f"{kind}-one", "media_path": str(first)},
+                    {"channel": "attachments", "message_id": f"{kind}-two", "media_path": f"media/{kind}/second.{extension}"},
+                    {"channel": "attachments", "message_id": f"{kind}-three", "media_path": f"{kind}/first.{extension}"},
+                    {"channel": "unproven", "message_id": f"{kind}-basename", "media_path": local.name},
+                    {"channel": "unproven", "message_id": f"{kind}-photo", "photo_path": str(local)},
+                    {"channel": "unproven", "message_id": f"{kind}-url", "media_path": f"https://example.test/{kind}/local.{extension}"},
+                    {"channel": "unproven", "message_id": f"{kind}-nested", "media": {"path": str(local)}},
+                    {"channel": "unproven", "message_id": f"{kind}-array", "media_path": [str(local)]},
+                ]})
+                source_id = db.conn.execute("SELECT id FROM entities WHERE username='attachments'").fetchone()[0]
+                # Malformed and non-object records must not break attribution.
+                db.conn.execute("UPDATE messages SET record_json='not json' WHERE message_id=?", (f"{kind}-photo",))
+                db.conn.execute("UPDATE messages SET record_json='[]' WHERE message_id=?", (f"{kind}-nested",))
+                db.conn.commit()
+            with self.app.read_db() as conn:
+                result = getattr(self.app, kind + "s")(conn)
+            self.assertEqual({item["path"]: item["source_ids"] for item in result["files"]}, {
+                f"{kind}/first.{extension}": [source_id], f"{kind}/second.{extension}": [source_id],
+                f"{kind}/local.{extension}": [],
+            })
+            self.assertEqual([source["id"] for source in result["sources"]], [source_id])
+
+    def test_media_library_sources_gracefully_handle_minimal_and_legacy_schemas(self):
+        (self.root / "media" / "local.png").write_bytes(b"fixture")
+        (self.root / "media" / "local.mp4").write_bytes(b"fixture")
+        schemas = (
+            "",  # no optional linkage tables at all
+            "CREATE TABLE entities(id INTEGER PRIMARY KEY); CREATE TABLE messages(id INTEGER PRIMARY KEY);",
+            """CREATE TABLE entities(id INTEGER PRIMARY KEY,title TEXT);
+               CREATE TABLE messages(id INTEGER PRIMARY KEY,entity_id INTEGER,record_json TEXT);
+               CREATE TABLE image_analyses(id INTEGER PRIMARY KEY,source_path TEXT);
+               CREATE TABLE video_analyses(id INTEGER PRIMARY KEY,source_path TEXT);
+               CREATE TABLE image_classifications(id INTEGER PRIMARY KEY);
+               CREATE TABLE video_classifications(id INTEGER PRIMARY KEY);
+               INSERT INTO entities VALUES(1,'Unlinked');
+               INSERT INTO messages VALUES(7,1,'{}');
+               INSERT INTO image_analyses VALUES(1,'local.png');
+               INSERT INTO video_analyses VALUES(1,'local.mp4');""",
+        )
+        for schema in schemas:
+            with self.subTest(schema=schema), closing(sqlite3.connect(":memory:")) as conn:
+                conn.row_factory = sqlite3.Row
+                conn.executescript(schema)
+                conn.execute("PRAGMA query_only=ON")
+                before = conn.total_changes
+                for method, path in ((self.app.images, "local.png"), (self.app.videos, "local.mp4")):
+                    result = method(conn)
+                    self.assertEqual([(item["path"], item["source_ids"]) for item in result["files"]], [(path, [])])
+                    self.assertEqual(result["sources"], [])
+                    self.assertEqual(result["analyses"], [])
+                    self.assertEqual(result["classifications"], [])
+                self.assertEqual(conn.total_changes, before)
+
+    def test_media_library_legacy_analysis_without_message_link_keeps_history(self):
+        with closing(sqlite3.connect(":memory:")) as conn:
+            conn.row_factory = sqlite3.Row
+            conn.executescript("""CREATE TABLE entities(id INTEGER PRIMARY KEY,title TEXT);
+                CREATE TABLE messages(id INTEGER PRIMARY KEY,entity_id INTEGER,record_json TEXT);
+                INSERT INTO entities VALUES(1,'Attachment source');
+                INSERT INTO messages VALUES(8,1,'{"media_path":"linked.png"}');""")
+            for kind, extension, evidence in (("image", "png", "ocr_json"), ("video", "mp4", "transcript_json")):
+                (self.root / "media" / f"linked.{extension}").write_bytes(b"fixture")
+                conn.execute(f"""CREATE TABLE {kind}_analyses (
+                    id INTEGER PRIMARY KEY,status TEXT,source_path TEXT,{kind}_sha256 TEXT,
+                    created_at TEXT,error_code TEXT,media_json TEXT,{evidence} TEXT,
+                    vision_json TEXT,evidence_json TEXT)""")
+                conn.execute(f"INSERT INTO {kind}_analyses VALUES(1,'partial',?,'hash','2026-01-14',NULL,'{{}}','{{}}','{{}}','{{}}')",
+                             (f"linked.{extension}",))
+            conn.execute("PRAGMA query_only=ON")
+            for kind in ("image", "video"):
+                result = getattr(self.app, kind + "s")(conn)
+                self.assertEqual(len(result["analyses"]), 1, "missing linkage does not erase compatible legacy history")
+                expected = [1] if kind == "image" else []
+                self.assertEqual(result["files"][0]["source_ids"], expected)
+                self.assertEqual(result["sources"], ([{"id": 1, "title": "Attachment source",
+                    "username": None, "kind": "unknown", "telegram_id": None}] if kind == "image" else []))
+
+    def test_media_library_scan_prioritizes_originals_without_raising_entry_bound(self):
+        # Create original trees first, artifacts last: the old LIFO traversal
+        # consumed its entire page in generated frames before reaching previews.
+        for directory in ("previews", "telegram_downloads/nested", "images", "videos"):
+            (self.root / "media" / directory).mkdir(parents=True)
+        originals = []
+        with Database(self.dbpath) as db:
+            for kind, extension in (("image", "png"), ("video", "mp4")):
+                for directory in ("previews", "telegram_downloads/nested"):
+                    path = self.root / "media" / directory / f"original.{extension}"
+                    path.write_bytes(b"fixture")
+                    self.library_analysis(db.conn, kind, path, 1)
+                    originals.append(path.relative_to(self.root / "media").as_posix())
+            source_id = db.conn.execute("SELECT entity_id FROM messages WHERE id=1").fetchone()[0]
+            db.conn.commit()
+        for directory in ("images", "videos"):
+            for index in range(240):
+                (self.root / "media" / directory / f"frame-{index}.png").write_bytes(b"generated frame")
+        local = self.root / "media" / "local.png"
+        local.write_bytes(b"unlinked local asset")
+        real_scandir = ds.os.scandir
+        examined = []
+        class CountedEntry:
+            def __init__(self, entry):
+                self.entry = entry
+            def __getattr__(self, name):
+                return getattr(self.entry, name)
+            def is_symlink(self):
+                examined.append(self.entry.path)
+                return self.entry.is_symlink()
+        @contextmanager
+        def counted_scandir(path):
+            with real_scandir(path) as entries:
+                yield (CountedEntry(entry) for entry in entries)
+        with self.app.read_db() as conn, patch.object(ds.os, "scandir", side_effect=counted_scandir):
+            for kind, extension in (("image", "png"), ("video", "mp4")):
+                examined.clear()
+                result = getattr(self.app, kind + "s")(conn)
+                self.assertEqual(len(examined), 200, "directories and non-matching frame files share the original bound")
+                files = {item["path"]: item["source_ids"] for item in result["files"]}
+                for relative in originals:
+                    if relative.endswith("." + extension):
+                        self.assertEqual(files[relative], [source_id])
+                self.assertEqual([source["id"] for source in result["sources"]], [source_id])
+                if kind == "image":
+                    self.assertEqual(files["local.png"], [], "directory priority must not invent provenance")
+                    self.assertTrue(any(path.startswith("videos/") or path.startswith("images/") for path in files))
+
+    def test_media_library_sources_exclude_files_outside_scanner_page(self):
+        for kind, extension in (("image", "png"), ("video", "mp4")):
+            visible = self.root / "media" / f"visible.{extension}"
+            hidden = self.root / "media" / f"not-scanned.{extension}"
+            visible.write_bytes(b"fixture")
+            hidden.write_bytes(b"fixture")
+            with Database(self.dbpath) as db:
+                self.library_analysis(db.conn, kind, hidden, 1)
+                db.conn.commit()
+            with self.app.read_db() as conn, patch.object(self.app, "_media_files", return_value=[{"path": visible.name}]):
+                result = getattr(self.app, kind + "s")(conn)
+            self.assertEqual(result["files"], [{"path": visible.name, "source_ids": []}])
+            self.assertEqual(result["sources"], [])
+
+    def test_media_library_source_queries_do_not_grow_with_files_or_links(self):
+        def query_count(method):
+            statements = []
+            with self.app.read_db() as conn:
+                conn.set_trace_callback(statements.append)
+                method(conn)
+                conn.set_trace_callback(None)
+            return len(statements)
+
+        for kind, extension in (("image", "png"), ("video", "mp4")):
+            with self.subTest(kind=kind):
+                path = self.root / "media" / f"batch.{extension}"
+                path.write_bytes(b"fixture")
+                with Database(self.dbpath) as db:
+                    self.library_analysis(db.conn, kind, path, 1)
+                    db.conn.commit()
+                method = getattr(self.app, kind + "s")
+                small = query_count(method)
+                with Database(self.dbpath) as db:
+                    for index in range(35):
+                        path = self.root / "media" / f"batch-{index}.{extension}"
+                        path.write_bytes(b"fixture")
+                        self.library_analysis(db.conn, kind, path, 2)
+                    db.conn.commit()
+                self.assertEqual(query_count(method), small, "must batch provenance reads, never query per file")
+
+    def test_media_library_source_queries_materialize_only_scanned_paths_not_records(self):
+        marker = "UNRELATED-LARGE-MESSAGE-NEVER-MATERIALIZE"
+        with Database(self.dbpath) as db:
+            db.conn.execute("UPDATE messages SET record_json=? WHERE id=1", (
+                json.dumps({"text": marker * 20000, "media_path": "/private/unrelated.png"}),))
+            for kind, extension in (("image", "png"), ("video", "mp4")):
+                (self.root / "media" / f"scanned.{extension}").write_bytes(b"fixture")
+                self.library_analysis(db.conn, kind, f"./scanned.{extension}", 1)
+                for index in range(30):
+                    self.library_analysis(db.conn, kind, f"/private/unrelated-{index}.{extension}", 1)
+            db.conn.commit()
+        for kind, extension in (("image", "png"), ("video", "mp4")):
+            relative = f"scanned.{extension}"
+            with Database(self.dbpath) as db:
+                db.conn.execute("UPDATE messages SET record_json=? WHERE id=2", (
+                    json.dumps({"media_path": f"./media/{relative}"}),))
+                source_id = db.conn.execute("SELECT entity_id FROM messages WHERE id=1").fetchone()[0]
+                db.conn.commit()
+            materialized_paths = []
+            def bounded_row(cursor, row):
+                names = [column[0] for column in cursor.description]
+                self.assertNotIn("record_json", names, "never return a whole message JSON to Python")
+                for value in row:
+                    if isinstance(value, str):
+                        self.assertNotIn(marker, value)
+                if "source_path" in names:
+                    value = row[names.index("source_path")]
+                    self.assertIn(value, (f"./{relative}", f"./media/{relative}"))
+                    materialized_paths.append(value)
+                return sqlite3.Row(cursor, row)
+            with self.app.read_db() as conn:
+                conn.row_factory = bounded_row
+                columns = self.app._media_columns(conn, kind)
+                files = [{"path": relative}]
+                with patch.object(ds, "_json", side_effect=AssertionError("do not parse message records in Python")):
+                    sources = self.app._media_library_sources(conn, files, kind, columns)
+            self.assertEqual(set(materialized_paths), {f"./{relative}", f"./media/{relative}"})
+            self.assertEqual(files, [{"path": relative, "source_ids": [source_id]}])
+            self.assertEqual([source["id"] for source in sources], [source_id])
+
+    def test_media_library_sources_keep_analysis_links_without_sqlite_json_functions(self):
+        path = self.root / "media" / "no-json.png"
+        path.write_bytes(b"fixture")
+        with Database(self.dbpath) as db:
+            self.library_analysis(db.conn, "image", path, 1)
+            source_id = db.conn.execute("SELECT entity_id FROM messages WHERE id=1").fetchone()[0]
+            db.conn.commit()
+        with self.app.read_db() as conn:
+            # Deny only JSON functions to model a build where the optional
+            # extension is unavailable; ordinary analysis attribution must work.
+            class NoJsonConnection:
+                def execute(self, sql, args=()):
+                    if "json_valid(" in sql:
+                        raise sqlite3.OperationalError("no such function: json_valid")
+                    return conn.execute(sql, args)
+            result = self.app.images(NoJsonConnection())
+        self.assertEqual(result["files"][0]["source_ids"], [source_id])
+        self.assertEqual([source["id"] for source in result["sources"]], [source_id])
 
     def image_fixture(self):
         image = self.root / "media" / "poster.png"
@@ -463,6 +1410,8 @@ class DashboardTest(unittest.TestCase):
         self.assertEqual(headers["Cache-Control"], "no-store")
         result = json.loads(raw)
         self.assertEqual({f["path"] for f in result["files"]}, {"poster.png", "sub/nested.webp"})
+        self.assertTrue(all(f["source_ids"] == [] for f in result["files"]))
+        self.assertEqual(result["sources"], [])
         analysis = result["analyses"][0]
         self.assertEqual(analysis["id"], image_id)
         self.assertEqual(analysis["source_path"], "poster.png")
@@ -480,6 +1429,7 @@ class DashboardTest(unittest.TestCase):
         self.assertEqual(before, self.dbpath.read_bytes(), "image dashboard must never mutate/migrate storage")
         self.assertEqual(self.request(server, "GET", "/api/images?db=../test.sqlite3")[0], 400)
         self.assertEqual(self.request(server, "GET", "/api/images?limit=1000000")[0], 400)
+        self.assertEqual(self.request(server, "GET", "/api/images?source=1")[0], 400)
         for i in range(210):
             (self.root / "media" / f"image{i}.png").write_bytes(b"fixture")
         with self.app.read_db() as conn:
@@ -495,7 +1445,7 @@ class DashboardTest(unittest.TestCase):
             before = self.dbpath.read_bytes()
             status, _, raw = self.request(server, "GET", "/api/images")
             self.assertEqual(status, 200, raw)
-            self.assertEqual(json.loads(raw), {"files": [], "analyses": [], "classifications": []})
+            self.assertEqual(json.loads(raw), {"files": [], "analyses": [], "classifications": [], "sources": []})
             self.assertEqual(before, self.dbpath.read_bytes())
             with self.app.read_db() as conn:
                 self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], version)
@@ -767,6 +1717,541 @@ class DashboardTest(unittest.TestCase):
             with self.assertRaises(ds.DashboardError) as missing:
                 self.app.message_media(conn, text_only)
             self.assertEqual(missing.exception.code, "no_media")
+
+    def multipart_fixture(self, kinds=("photo", "video"), url="https://t.me/publicone/44"):
+        with Database(self.dbpath) as db:
+            db.save_payload({"posts": [{"channel": "publicone", "message_id": 44,
+                "text": "Original caption, not extracted evidence", "media_types": list(kinds), "url": url}]})
+            return db.conn.execute("SELECT id FROM messages WHERE message_id='44'").fetchone()[0]
+
+    def video_interpreter_fixture(self):
+        candidate = self.root / ".venv-video" / "bin" / "python"
+        candidate.parent.mkdir(parents=True, exist_ok=True)
+        candidate.write_text("fixture, never executed", encoding="utf-8")
+        return candidate
+
+    def test_message_extract_builds_independent_offline_argv(self):
+        mid = self.multipart_fixture()
+        interpreter = self.video_interpreter_fixture()
+        with patch.dict(os.environ, {}, clear=True), patch.object(ds.urllib.request, "urlopen") as network, \
+                patch.object(ds.subprocess, "Popen") as process, patch.object(self.app, "message_media") as prepare:
+            self.app.settings({"vision_provider": "openai", "vision_model": "fixture-vl",
+                "vision_url": "http://127.0.0.1:11434/v1/chat/completions"})
+            image, image_params, _ = self.app.build_job("message_extract", None,
+                {"message_id": mid, "part_type": "image"}, "fixture")
+            video, video_params, _ = self.app.build_job("message_extract", None,
+                {"message_id": mid, "part_type": "video"}, "fixture")
+            network.assert_not_called()
+            process.assert_not_called()
+            prepare.assert_not_called()
+        self.assertEqual(image[0], sys.executable)
+        self.assertEqual(video[0], str(interpreter))
+        self.assertEqual(image[2], "image")
+        self.assertEqual(video[2], "video")
+        self.assertEqual(image[image.index("--db") + 1], str(self.dbpath))
+        for argv in (image, video):
+            self.assertEqual(argv[argv.index("--message-id") + 1], str(mid))
+            self.assertNotIn("--allow-model-download", argv)
+        image_path, video_path = (Path(argv[argv.index("analyze") + 1]) for argv in (image, video))
+        self.assertEqual(image_path.suffix, ".jpg")
+        self.assertEqual(video_path.suffix, ".mp4")
+        self.assertNotEqual(image_path, video_path)
+        self.assertFalse(image_path.exists())
+        self.assertFalse(video_path.exists())
+        self.assertEqual(image[image.index("--ocr-language") + 1], "vie+eng")
+        self.assertEqual(image[image.index("--timeout") + 1], "30")
+        self.assertFalse(any(flag.startswith("--vision") for flag in image))
+        self.assertIn("--skip-transcript", video)
+        self.assertNotIn("--skip-vision", video)
+        self.assertNotIn("--ocr", video)
+        for flag, value in (("--interval", "5"), ("--max-frames", "12"), ("--max-duration", "600"),
+                            ("--vision-model", "fixture-vl")):
+            self.assertEqual(video[video.index(flag) + 1], value)
+        self.assertEqual(image_params, {"message_id": mid, "part_type": "image", "allow_remote": False, "ocr_language": "vie+eng"})
+        self.assertEqual(video_params["part_type"], "video")
+
+    def test_message_extract_rejects_invalid_ids_types_and_extra_inputs(self):
+        mid = self.multipart_fixture(("photo",))
+        bad_params = ({}, {"message_id": mid}, {"message_id": 0, "part_type": "image"},
+            {"message_id": True, "part_type": "image"}, {"message_id": str(mid), "part_type": "image"},
+            {"message_id": mid, "part_type": "photo"}, {"message_id": mid, "part_type": "text"},
+            {"message_id": mid, "part_type": ["image"]},
+            {"message_id": mid, "part_type": "image", "allow_remote": "yes"},
+            {"message_id": mid, "part_type": "image", "path": "/tmp/arbitrary.jpg"},
+            {"message_id": mid, "part_type": "image", "url": "https://example.com"},
+            {"message_id": mid, "part_type": "image", "ocr_language": "bad;lang"})
+        for params in bad_params:
+            with self.subTest(params=params), self.assertRaises(ds.DashboardError):
+                self.app.build_job("message_extract", None, params, "fixture")
+        for requested, part, code in ((9999, "image", "not_found"), (1, "image", "no_media"), (mid, "video", "no_media")):
+            with self.subTest(requested=requested, part=part), self.assertRaises(ds.DashboardError) as error:
+                self.app.build_job("message_extract", None, {"message_id": requested, "part_type": part}, "fixture")
+            self.assertEqual(error.exception.code, code)
+
+    def test_message_extract_video_requires_vision_consent_and_dependencies(self):
+        mid = self.multipart_fixture()
+        params = {"message_id": mid, "part_type": "video"}
+        with patch.dict(os.environ, {}, clear=True):
+            with self.assertRaises(ds.DashboardError) as missing:
+                self.app.build_job("message_extract", None, params, "fixture")
+            self.assertEqual(missing.exception.code, "configuration")
+            self.app.settings({"vision_provider": "gemini", "vision_model": "fixture-vision", "vision_key": "fixture-private-key"})
+            with self.assertRaises(ds.DashboardError) as consent:
+                self.app.build_job("message_extract", None, params, "fixture")
+            self.assertEqual(consent.exception.code, "consent_required")
+            with self.assertRaises(ds.DashboardError) as dependency:
+                self.app.build_job("message_extract", None, {**params, "allow_remote": True}, "fixture")
+            self.assertEqual(dependency.exception.code, "dependency")
+            self.video_interpreter_fixture()
+            argv, safe, _ = self.app.build_job("message_extract", None, {**params, "allow_remote": True}, "fixture")
+            self.assertIn("--allow-remote", argv)
+            self.assertNotIn("fixture-private-key", " ".join(argv) + json.dumps(safe))
+            image, _, _ = self.app.build_job("message_extract", None, {"message_id": mid, "part_type": "image"}, "fixture")
+            self.assertFalse(any(flag.startswith("--vision") for flag in image))
+
+    def test_message_extract_explicit_configs_build_offline_analysis_argv(self):
+        mid = self.multipart_fixture()
+        interpreter = self.video_interpreter_fixture()
+        with patch.dict(os.environ, {}, clear=True), patch.object(ds.urllib.request, "urlopen") as network, \
+                patch.object(ds.subprocess, "Popen") as process, patch.object(self.app, "message_media") as prepare:
+            self.app.settings({"vision_provider": "openai", "vision_model": "fixture-vl",
+                "vision_url": "http://127.0.0.1:11434/v1/chat/completions"})
+            for vision in (False, True):
+                with self.subTest(kind="image", vision=vision):
+                    submitted = {"message_id": mid, "part_type": "image", "vision": vision, "ocr_language": "eng"}
+                    argv, safe, _ = self.app.build_job("message_extract", None, submitted, "fixture")
+                    self.assertEqual(argv[0], sys.executable)
+                    self.assertEqual(argv[argv.index("--message-id") + 1], str(mid))
+                    self.assertEqual(argv[argv.index("--ocr-language") + 1], "eng")
+                    self.assertEqual(argv[argv.index("--timeout") + 1], "30")
+                    self.assertEqual("--vision" in argv, vision)
+                    self.assertNotIn("--skip-ocr", argv)
+                    self.assertEqual(safe["vision"], vision)
+                    self.assertNotIn("allow_remote", submitted)
+                for ocr in (False, True):
+                    with self.subTest(kind="video", vision=vision, ocr=ocr):
+                        submitted = {"message_id": mid, "part_type": "video", "vision": vision,
+                            "language": "en", "model": "base", "interval": 2.5, "ocr": ocr, "ocr_language": "vie"}
+                        argv, safe, _ = self.app.build_job("message_extract", None, submitted, "fixture")
+                        self.assertEqual(argv[0], str(interpreter))
+                        for flag, value in (("--message-id", str(mid)), ("--whisper-model", "base"),
+                                            ("--language", "en"), ("--interval", "2.5"),
+                                            ("--max-frames", "12"), ("--max-duration", "600")):
+                            self.assertEqual(argv[argv.index(flag) + 1], value)
+                        self.assertEqual("--skip-vision" in argv, not vision)
+                        self.assertEqual("--vision-model" in argv, vision)
+                        self.assertEqual("--ocr" in argv, ocr)
+                        self.assertEqual("--ocr-language" in argv, ocr)
+                        if ocr:
+                            self.assertEqual(argv[argv.index("--ocr-language") + 1], "vie")
+                        self.assertNotIn("--vision", argv)
+                        self.assertNotIn("--skip-transcript", argv)
+                        self.assertNotIn("--allow-model-download", argv)
+                        self.assertNotIn("--allow-remote", argv)
+                        self.assertEqual(safe, {**submitted, "allow_remote": False})
+                        self.assertFalse(Path(argv[argv.index("analyze") + 1]).exists())
+            network.assert_not_called()
+            process.assert_not_called()
+            prepare.assert_not_called()
+
+    def test_message_extract_explicit_video_defaults_and_supported_ranges(self):
+        mid = self.multipart_fixture()
+        self.video_interpreter_fixture()
+        with patch.dict(os.environ, {}, clear=True):
+            argv, safe, _ = self.app.build_job("message_extract", None,
+                {"message_id": mid, "part_type": "video", "vision": False}, "fixture")
+            self.assertEqual(safe, {"message_id": mid, "part_type": "video", "vision": False,
+                "allow_remote": False, "ocr_language": "vie+eng", "language": "vi", "model": "tiny",
+                "interval": 5.0, "ocr": True})
+            self.assertEqual(argv[argv.index("--interval") + 1], "5")
+            self.assertIn("--skip-vision", argv)
+            self.assertIn("--ocr", argv)
+            self.assertNotIn("--skip-transcript", argv)
+            for language, model, interval in (("vi", "tiny", 0.5), ("en", "base", 60), ("auto", "tiny", "1.5")):
+                with self.subTest(language=language, model=model, interval=interval):
+                    argv, safe, _ = self.app.build_job("message_extract", None,
+                        {"message_id": mid, "part_type": "video", "vision": False, "language": language,
+                         "model": model, "interval": interval}, "fixture")
+                    self.assertEqual(argv[argv.index("--language") + 1], language)
+                    self.assertEqual(argv[argv.index("--whisper-model") + 1], model)
+                    self.assertEqual(safe["interval"], float(interval))
+
+    def test_message_extract_explicit_configs_reject_invalid_values(self):
+        mid = self.multipart_fixture()
+        self.video_interpreter_fixture()
+        invalid = {
+            "vision": (None, "false", 0, 1, []), "allow_remote": (None, "yes", 1),
+            "language": (None, "eng", "--help", ["vi"]), "model": (None, "small", "--help", ["tiny"]),
+            "interval": (None, True, False, [], {}, "bad", 0, 0.49, 60.01, float("nan"), float("inf"), -float("inf")),
+            "ocr": (None, "false", 0, 1, []), "ocr_language": (None, "auto", "--help", ["eng"]),
+        }
+        with patch.dict(os.environ, {}, clear=True), patch.object(ds.urllib.request, "urlopen") as network, \
+                patch.object(ds.subprocess, "Popen") as process, patch.object(self.app, "message_media") as prepare:
+            for field, values in invalid.items():
+                for value in values:
+                    with self.subTest(field=field, value=value), self.assertRaises(ds.DashboardError):
+                        self.app.build_job("message_extract", None,
+                            {"message_id": mid, "part_type": "video", "vision": False, field: value}, "fixture")
+            for vision in (None, "false", 0, []):
+                with self.subTest(image_vision=vision), self.assertRaises(ds.DashboardError):
+                    self.app.build_job("message_extract", None,
+                        {"message_id": mid, "part_type": "image", "vision": vision}, "fixture")
+            for field in ("path", "url", "allow_model_download", "skip_transcript", "max_frames", "max_duration"):
+                with self.subTest(field=field), self.assertRaises(ds.DashboardError):
+                    self.app.build_job("message_extract", None,
+                        {"message_id": mid, "part_type": "video", "vision": False, field: True}, "fixture")
+            network.assert_not_called()
+            process.assert_not_called()
+            prepare.assert_not_called()
+
+    def test_message_extract_explicit_vision_requires_configuration_and_video_interpreter(self):
+        mid = self.multipart_fixture()
+        with patch.dict(os.environ, {}, clear=True):
+            for kind in ("image", "video"):
+                with self.subTest(kind=kind), self.assertRaises(ds.DashboardError) as missing:
+                    self.app.build_job("message_extract", None,
+                        {"message_id": mid, "part_type": kind, "vision": True}, "fixture")
+                self.assertEqual(missing.exception.code, "configuration")
+            # OCR-only images need neither vision configuration nor the video interpreter.
+            image, _, _ = self.app.build_job("message_extract", None,
+                {"message_id": mid, "part_type": "image", "vision": False}, "fixture")
+            self.assertNotIn("--vision", image)
+            with self.assertRaises(ds.DashboardError) as dependency:
+                self.app.build_job("message_extract", None,
+                    {"message_id": mid, "part_type": "video", "vision": False}, "fixture")
+            self.assertEqual(dependency.exception.code, "dependency")
+            self.video_interpreter_fixture()
+            video, _, _ = self.app.build_job("message_extract", None,
+                {"message_id": mid, "part_type": "video", "vision": False}, "fixture")
+            self.assertIn("--skip-vision", video)
+            self.assertNotIn("--skip-transcript", video)
+
+    def test_message_extract_explicit_remote_vision_requires_server_consent(self):
+        mid = self.multipart_fixture()
+        self.video_interpreter_fixture()
+        with patch.dict(os.environ, {}, clear=True), patch.object(ds.urllib.request, "urlopen") as network:
+            for provider in ("gemini", "openai"):
+                settings = {"vision_provider": provider, "vision_model": "remote-fixture", "vision_key": "private-fixture-key"}
+                if provider == "openai":
+                    settings["vision_url"] = "https://vision.example/v1/chat/completions"
+                self.app.settings(settings)
+                for kind in ("image", "video"):
+                    params = {"message_id": mid, "part_type": kind, "vision": True}
+                    for consent in ({}, {"allow_remote": False}):
+                        with self.subTest(provider=provider, kind=kind, consent=consent), \
+                                self.assertRaises(ds.DashboardError) as denied:
+                            self.app.build_job("message_extract", None, {**params, **consent}, "fixture")
+                        self.assertEqual(denied.exception.code, "consent_required")
+                    argv, safe, _ = self.app.build_job("message_extract", None, {**params, "allow_remote": True}, "fixture")
+                    self.assertEqual(argv.count("--allow-remote"), 1)
+                    self.assertEqual(argv[argv.index("--vision-provider") + 1], provider)
+                    self.assertNotIn("private-fixture-key", " ".join(argv) + json.dumps(safe))
+                    if kind == "video":
+                        self.assertNotIn("--skip-transcript", argv)
+                    argv, _, _ = self.app.build_job("message_extract", None, {**params, "vision": False}, "fixture")
+                    self.assertNotIn("--allow-remote", argv)
+                    self.assertNotIn("--vision-provider", argv)
+            network.assert_not_called()
+
+    def test_message_extract_explicit_configs_parse_with_actual_cli(self):
+        from telegram_demo.cli import image as image_cli, video as video_cli
+        mid = self.multipart_fixture()
+        self.video_interpreter_fixture()
+        with patch.dict(os.environ, {}, clear=True):
+            self.app.settings({"vision_provider": "openai", "vision_model": "fixture-vl",
+                "vision_url": "http://127.0.0.1:11434/v1/chat/completions"})
+            for kind, cli in (("image", image_cli), ("video", video_cli)):
+                for vision in (False, True):
+                    for ocr in ((False, True) if kind == "video" else (True,)):
+                        params = {"message_id": mid, "part_type": kind, "vision": vision, "ocr_language": "eng"}
+                        if kind == "video":
+                            params.update(language="auto", model="base", interval=0.5, ocr=ocr)
+                        argv, _, _ = self.app.build_job("message_extract", None, params, "fixture")
+                        def dispatch(store, args):
+                            self.assertEqual(args.message_id, mid)
+                            self.assertEqual(args.db, str(self.dbpath))
+                            self.assertFalse(args.allow_remote)
+                            if kind == "video":
+                                self.assertFalse(args.skip_transcript)
+                                self.assertEqual(args.skip_vision, not vision)
+                                self.assertEqual(args.ocr, ocr)
+                                self.assertEqual((args.whisper_model, args.language, args.interval), ("base", "auto", 0.5))
+                                self.assertEqual((args.max_frames, args.max_duration), (12, 600))
+                                self.assertFalse(args.allow_model_download)
+                            else:
+                                self.assertEqual(args.vision, vision)
+                                self.assertFalse(args.skip_ocr)
+                                self.assertEqual(args.timeout, 30)
+                            if kind == "image" or ocr:
+                                self.assertEqual(args.ocr_language, "eng")
+                            if vision:
+                                self.assertEqual(args.vision_model, "fixture-vl")
+                            return 0
+                        with self.subTest(kind=kind, vision=vision, ocr=ocr), \
+                                patch.object(cli, "analyze", side_effect=dispatch) as analyze:
+                            self.assertEqual(cli.main(argv[3:]), 0)
+                            analyze.assert_called_once()
+
+    def test_message_media_selects_explicit_parts_and_preserves_photo_default(self):
+        mid = self.multipart_fixture()
+        page = "https://t.me/publicone/44"
+        previews = self.root / "media" / "previews"
+        previews.mkdir()
+        for suffix in (".jpg", ".mp4"):
+            (previews / ds._preview_name(page, suffix)).write_bytes(b"fixture")
+        with self.app.read_db() as conn, patch.object(ds.urllib.request, "urlopen") as network:
+            image = self.app.message_media(conn, mid, kind="image")
+            video = self.app.message_media(conn, mid, kind="video")
+            self.assertEqual(image["kind"], "image")
+            self.assertEqual(video["kind"], "video")
+            self.assertNotEqual(image["url"], video["url"])
+            self.assertEqual(self.app.message_media(conn, mid)["kind"], "video")
+            network.assert_not_called()
+        mid = self.multipart_fixture(("image",))
+        with self.app.read_db() as conn:
+            self.assertEqual(self.app.message_media(conn, mid)["kind"], "photo")
+
+    def test_http_message_media_optional_kind_and_query_validation(self):
+        mid = self.multipart_fixture()
+        previews = self.root / "media" / "previews"
+        previews.mkdir()
+        for suffix in (".jpg", ".mp4"):
+            (previews / ds._preview_name("https://t.me/publicone/44", suffix)).write_bytes(b"fixture")
+        server = self.start_server()
+        with patch.object(ds.urllib.request, "urlopen") as network, patch.object(ds.subprocess, "Popen") as process:
+            for kind in ("image", "video"):
+                status, _, raw = self.request(server, "GET", f"/api/message-media?id={mid}&kind={kind}")
+                self.assertEqual(status, 200, raw)
+                self.assertEqual(json.loads(raw)["kind"], kind)
+            for query in (f"id={mid}&kind=photo", f"id={mid}&kind=image&kind=video",
+                          f"id={mid}&path=arbitrary", "id=abc", "id=0", "kind=image"):
+                self.assertEqual(self.request(server, "GET", "/api/message-media?" + query)[0], 400)
+            status, _, raw = self.request(server, "GET", "/api/messages")
+            self.assertEqual(status, 200, raw)
+            self.assertTrue(all("parts" in row for row in json.loads(raw)["items"]))
+            network.assert_not_called()
+            process.assert_not_called()
+
+    def test_message_media_refuses_private_urls_and_symlinked_cache(self):
+        for url in ("https://t.me/c/123/44", "https://example.com/photo.jpg", "https://t.me/publicone", "https://t.me/+private/44"):
+            mid = self.multipart_fixture(url=url)
+            with self.subTest(url=url), self.app.read_db() as conn, patch.object(ds.urllib.request, "urlopen") as network:
+                with self.assertRaises(ds.DashboardError) as error:
+                    self.app.message_media(conn, mid, kind="image")
+                self.assertEqual(error.exception.code, "media_unavailable")
+                network.assert_not_called()
+        mid = self.multipart_fixture()
+        previews = self.root / "media" / "previews"
+        previews.mkdir()
+        outside = self.root / "outside.jpg"
+        outside.write_bytes(b"do not overwrite")
+        (previews / ds._preview_name("https://t.me/publicone/44", ".jpg")).symlink_to(outside)
+        with self.app.read_db() as conn, patch.object(ds.urllib.request, "urlopen") as network:
+            with self.assertRaises(ds.DashboardError):
+                self.app.message_media(conn, mid, kind="image")
+            network.assert_not_called()
+        self.assertEqual(outside.read_bytes(), b"do not overwrite")
+
+    def test_message_extract_worker_prepares_selected_attachment_and_cancel_stops_launch(self):
+        mid = self.multipart_fixture()
+        prepared = self.root / "media" / "prepared.jpg"
+        prepared.write_bytes(b"fixture")
+        calls = []
+        def prepare(conn, message_id, *, kind):
+            calls.append((message_id, kind, conn.execute("PRAGMA query_only").fetchone()[0]))
+            with self.assertRaises(sqlite3.OperationalError):
+                conn.execute("DELETE FROM messages")
+            active = next(job for job in self.app._jobs.values() if job["status"] == "running")
+            self.app.cancel(active["id"])
+            return {"kind": kind, "url": "/api/media?path=prepared.jpg", "cached": True}
+        with patch.object(self.app, "message_media", side_effect=prepare), patch.object(ds.subprocess, "Popen") as popen:
+            job = self.app.submit({"kind": "message_extract", "params": {"message_id": mid, "part_type": "image"}})
+            self.app._queue.join()
+            popen.assert_not_called()
+        self.assertEqual(calls, [(mid, "image", 1)])
+        self.assertEqual(self.app.job(job["id"])["status"], "cancelled")
+        self.assertEqual(self.app.job(job["id"])["params"]["message_id"], mid)
+
+    def test_message_extract_worker_launches_linked_image_and_video_after_preparation(self):
+        class FakeProcess:
+            pid = 999999999
+            def __init__(self):
+                self.stdout = io.BufferedReader(io.BytesIO(b"prepared fixture\n"))
+                self.returncode = None
+            def wait(self, timeout=None):
+                self.returncode = 0
+                return 0
+            def poll(self):
+                return self.returncode
+        mid = self.multipart_fixture()
+        self.video_interpreter_fixture()
+        self.app.settings({"vision_provider": "openai", "vision_model": "fixture-vl",
+            "vision_url": "http://127.0.0.1:11434/v1/chat/completions"})
+        prepared = []
+        def prepare(conn, message_id, *, kind):
+            self.assertEqual(message_id, mid)
+            prepared.append(kind)
+            file = self.root / "media" / ("prepared.jpg" if kind == "image" else "prepared.mp4")
+            file.write_bytes(b"fixture")
+            return {"kind": kind, "url": "/api/media?path=" + file.name, "cached": True}
+        with patch.object(self.app, "message_media", side_effect=prepare), \
+                patch.object(ds.subprocess, "Popen", side_effect=lambda *args, **kwargs: FakeProcess()) as popen:
+            for kind in ("image", "video"):
+                job = self.app.submit({"kind": "message_extract", "params": {"message_id": mid, "part_type": kind}})
+                self.app._queue.join()
+                self.assertEqual(self.app.job(job["id"])["status"], "succeeded")
+                launched = popen.call_args.args[0]
+                self.assertEqual(launched[launched.index("--message-id") + 1], str(mid))
+                self.assertIn("prepared.", launched[launched.index("analyze") + 1])
+        self.assertEqual(prepared, ["image", "video"])
+
+    def test_message_extract_worker_reports_unavailable_attachment_without_launch(self):
+        mid = self.multipart_fixture()
+        with patch.object(self.app, "message_media", side_effect=ds.DashboardError(
+                "Không thấy ảnh/video công khai trong bài viết.", "media_unavailable", 404)), \
+                patch.object(ds.subprocess, "Popen") as popen:
+            job = self.app.submit({"kind": "message_extract", "params": {"message_id": mid, "part_type": "image"}})
+            self.app._queue.join()
+            popen.assert_not_called()
+        result = self.app.job(job["id"])
+        self.assertEqual(result["status"], "failed")
+        self.assertIn("media_unavailable", json.dumps(result["logs"]))
+
+    def test_message_media_downloads_photo_element_not_video_poster(self):
+        mid = self.multipart_fixture()
+        poster = "https://cdn1.telesco.pe/file/poster.jpg"
+        image = "https://cdn1.telesco.pe/file/actual-image.jpg"
+        embed = (f'<video poster="{poster}" src="https://cdn1.telesco.pe/video.mp4"></video>'
+                 f'<a class="tgme_widget_message_photo_wrap blured" style="background-image:url(\'{image}\')"></a>')
+        def download(source, target):
+            self.assertEqual(source, image)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(b"fixture")
+        with self.app.read_db() as conn, patch.object(self.app, "_fetch_text", return_value=embed), \
+                patch.object(self.app, "_download_preview", side_effect=download) as fetch:
+            result = self.app.message_media(conn, mid, kind="image")
+            self.assertEqual(result["kind"], "image")
+            fetch.assert_called_once()
+        # An image declaration alone must not turn the video poster into OCR evidence.
+        cache = self.root / "media" / "previews" / ds._preview_name("https://t.me/publicone/44", ".jpg")
+        cache.unlink()
+        with self.app.read_db() as conn, patch.object(self.app, "_fetch_text", return_value=f'<video poster="{poster}"></video>'), \
+                patch.object(self.app, "_download_preview") as fetch:
+            with self.assertRaises(ds.DashboardError) as error:
+                self.app.message_media(conn, mid, kind="image")
+            self.assertEqual(error.exception.code, "media_unavailable")
+            fetch.assert_not_called()
+
+    def test_message_extract_argv_parses_with_actual_image_and_video_cli(self):
+        from telegram_demo.cli import image as image_cli, video as video_cli
+        mid = self.multipart_fixture()
+        self.video_interpreter_fixture()
+        self.app.settings({"vision_provider": "openai", "vision_model": "fixture-vl",
+            "vision_url": "http://127.0.0.1:11434/v1/chat/completions"})
+        for kind, cli in (("image", image_cli), ("video", video_cli)):
+            argv, _, _ = self.app.build_job("message_extract", None, {"message_id": mid, "part_type": kind}, "fixture")
+            def dispatch(store, args):
+                self.assertEqual(args.message_id, mid)
+                self.assertEqual(args.db, str(self.dbpath))
+                if kind == "video":
+                    self.assertTrue(args.skip_transcript)
+                    self.assertFalse(args.skip_vision)
+                    self.assertFalse(args.ocr)
+                    self.assertEqual(args.vision_model, "fixture-vl")
+                else:
+                    self.assertFalse(args.vision)
+                return 0
+            with self.subTest(kind=kind), patch.object(cli, "analyze", side_effect=dispatch) as analyze:
+                self.assertEqual(cli.main(argv[3:]), 0)
+                analyze.assert_called_once()
+
+    def test_message_extract_deduplicates_active_same_part_but_not_other_part(self):
+        mid = self.multipart_fixture()
+        self.video_interpreter_fixture()
+        self.app.settings({"vision_provider": "openai", "vision_model": "fixture-vl",
+            "vision_url": "http://127.0.0.1:11434/v1/chat/completions"})
+        with patch.object(threading.Thread, "start"):
+            first = self.app.submit({"kind": "message_extract", "params": {"message_id": mid, "part_type": "image"}})
+            with self.assertRaises(ds.DashboardError) as duplicate:
+                self.app.submit({"kind": "message_extract", "params": {"message_id": mid, "part_type": "image"}})
+            self.assertEqual(duplicate.exception.code, "job_active")
+            other = self.app.submit({"kind": "message_extract", "params": {"message_id": mid, "part_type": "video"}})
+            self.assertNotEqual(first["id"], other["id"])
+        # This test intentionally never started a queue worker.
+        self.app._worker = None
+
+    def test_message_parts_project_linked_results_in_list_detail_and_overview(self):
+        mid = self.multipart_fixture()
+        with Database(self.dbpath) as db:
+            from telegram_demo.image_schema import IMAGE_SCHEMA
+            from telegram_demo.video_schema import VIDEO_SCHEMA
+            db.conn.executescript(IMAGE_SCHEMA + VIDEO_SCHEMA)
+            common = ("2026-01-01", "fixture", mid, "/private/never-expose", "f" * 64, "ready", "/private/artifact", "{}", "{}")
+            db.conn.execute("INSERT INTO image_analyses (created_at,pipeline_version,message_row_id,source_path,image_sha256,status,artifact_dir,options_json,media_json,ocr_json,vision_json,evidence_json) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                (*common, json.dumps({"status": "success", "text": "OCR extracted image"}), "{}", "{}"))
+            db.conn.execute("INSERT INTO video_analyses (created_at,pipeline_version,message_row_id,source_path,video_sha256,status,artifact_dir,options_json,media_json,transcript_json,vision_json,evidence_json) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                (*common, json.dumps({"status": "success", "text": "not semantic evidence"}), json.dumps({"status": "success", "frames": [{"timestamp": 1.5, "description": "Semantic video scene"}]}), "{}"))
+            db.conn.commit()
+        with self.app.read_db() as conn, patch.object(self.app, "message_media") as download:
+            listed = self.app.messages(conn, ids=str(mid))["items"][0]
+            detail = self.app.message_detail(conn, mid)["message"]
+            recent = next(row for row in self.app.overview(conn)["recent_messages"] if row["id"] == mid)
+            download.assert_not_called()
+        for row in (listed, detail, recent):
+            parts = {part["kind"]: part for part in row["parts"]}
+            self.assertEqual(parts["text"]["content"], "Original caption, not extracted evidence")
+            self.assertEqual(parts["image"]["content"], "OCR extracted image")
+            self.assertIn("Semantic video scene", parts["video"]["content"])
+            self.assertNotIn("not semantic evidence", parts["video"]["content"])
+            self.assertNotIn("/private/", json.dumps(row))
+
+    def test_search_candidates_become_sources_only_after_collection(self):
+        with Database(self.dbpath) as db:
+            search_run = db.save_payload({"backend": "api", "keywords": ["fulbright"], "usernames": [
+                {"username": "chosen", "title": "Selected channel", "kind": "channel"},
+                {"username": "notchosen", "title": "Search result only", "kind": "group"},
+            ]}, tool="search")
+            db.save_payload({"profiles": [{"username": "lookuponly", "common_groups": [
+                {"username": "relatedonly", "id": 88, "kind": "group"}]}]}, tool="lookup")
+            chosen_id = db.conn.execute("SELECT id FROM entities WHERE username='chosen'").fetchone()[0]
+        with self.app.read_db() as conn:
+            self.assertEqual({source["username"] for source in self.app.sources(conn)}, {"publicone", "sample"})
+            overview = self.app.overview(conn)
+            self.assertEqual(overview["counts"]["entities"], 2, "search/profile metadata must not inflate collected source count")
+            self.assertEqual(len(overview["sources"]), 2)
+            self.assertEqual(self.app.search_results(conn, run_id=search_run)["total"], 2)
+            self.assertGreater(conn.execute("SELECT COUNT(*) FROM entities").fetchone()[0], 2,
+                               "keep discovery identities and history; do not delete their records")
+        with Database(self.dbpath) as db:
+            payload = {"backend": "api", "posts": [{"channel": "chosen", "message_id": 1, "text": "Collected"}]}
+            db.save_payload(payload, tool="collect")
+            db.save_payload(payload, tool="collect")  # a retry must not duplicate the source or message
+        with self.app.read_db() as conn:
+            sources = self.app.sources(conn)
+            self.assertEqual({source["username"] for source in sources}, {"publicone", "sample", "chosen"})
+            chosen = next(source for source in sources if source["username"] == "chosen")
+            self.assertEqual((chosen["id"], chosen["message_count"]), (chosen_id, 1))
+            self.assertEqual(self.app.overview(conn)["counts"]["entities"], 3)
+            remaining = self.app.search_results(conn, run_id=search_run)
+            self.assertEqual([row["username"] for row in remaining["items"]], ["notchosen"])
+            self.assertEqual(remaining["total"], 1)
+            self.assertEqual(self.app.search_results(conn, run_id=search_run, exclude_collected=False)["total"], 2)
+
+    def test_collected_empty_sources_keep_their_collection_summary(self):
+        with Database(self.dbpath) as db:
+            search_run = db.save_payload({"usernames": [{"username": "emptyselected"}, {"username": "candidateonly"}]}, tool="search")
+            db.save_payload({"posts": [], "groups": [{"channel": "emptyselected", "channel_title": "Collected, no posts"}]}, tool="collect")
+        with self.app.read_db() as conn:
+            sources = self.app.sources(conn)
+            self.assertNotIn("candidateonly", {source["username"] for source in sources})
+            empty = next(source for source in sources if source["username"] == "emptyselected")
+            self.assertEqual(empty["message_count"], 0)
+            overview = self.app.overview(conn)
+            self.assertEqual(overview["counts"]["entities"], 3)
+            self.assertEqual(next(source for source in overview["sources"] if source["id"] == empty["id"])["labels"], [])
+            remaining = self.app.search_results(conn, run_id=search_run)
+            self.assertEqual([row["username"] for row in remaining["items"]], ["candidateonly"])
+            self.assertEqual(remaining["total"], 1)
 
     def test_search_results_lists_saved_sources(self):
         with Database(self.dbpath) as db:

@@ -14,6 +14,7 @@
       "levels": {
         "High-risk": 3
       },
+      "unanalyzed": 0,
       "categories": {
         "Kêu gọi bạo lực": 2,
         "Chống người thi hành công vụ": 1
@@ -40,6 +41,7 @@
         "High-risk": 2,
         "Suspicious": 1
       },
+      "unanalyzed": 0,
       "categories": {
         "Chống người thi hành công vụ": 2,
         "Kêu gọi bạo lực": 1
@@ -58,42 +60,25 @@
       "channel": "dedoa.canhan",
       "channel_title": "Cảnh báo an ninh khu phố",
       "total_messages": 3,
-      "avg_score": 22.3,
+      "avg_score": 33.0,
       "max_score": 35,
-      "flagged": 2,
-      "flagged_ratio": 0.667,
+      "flagged": 3,
+      "flagged_ratio": 1.0,
       "levels": {
-        "Suspicious": 2,
-        "Normal": 1
+        "Suspicious": 3
       },
+      "unanalyzed": 0,
       "categories": {
-        "Đe doạ": 2
+        "Đe doạ": 3
       },
-      "group_score": 42,
-      "group_level": "Suspicious",
-      "verdict": "Cần xem xét: có dấu hiệu kêu gọi hành vi phạm pháp",
+      "group_score": 60,
+      "group_level": "High-risk",
+      "verdict": "Có lời kêu gọi/kích động hành vi phạm pháp — cần xử lý ngay",
       "reasons": [
-        "2/3 bài (66.7%) cần rà soát",
-        "loại hình nổi bật: Đe doạ (2 bài)",
-        "điểm trung bình 22/100"
+        "3/3 bài (100%) cần rà soát",
+        "loại hình nổi bật: Đe doạ (3 bài)",
+        "điểm trung bình 33/100"
       ]
-    },
-    {
-      "channel": "canhbao.antoan",
-      "channel_title": "Cảnh báo an toàn thông tin",
-      "total_messages": 2,
-      "avg_score": 2.5,
-      "max_score": 5,
-      "flagged": 0,
-      "flagged_ratio": 0.0,
-      "levels": {
-        "Normal": 2
-      },
-      "categories": {},
-      "group_score": 2,
-      "group_level": "Normal",
-      "verdict": "Chưa thấy dấu hiệu kêu gọi hành vi phạm pháp",
-      "reasons": []
     },
     {
       "channel": "tintuc.phantich",
@@ -106,6 +91,25 @@
       "levels": {
         "Normal": 3
       },
+      "unanalyzed": 0,
+      "categories": {},
+      "group_score": 0,
+      "group_level": "Normal",
+      "verdict": "Chưa thấy dấu hiệu kêu gọi hành vi phạm pháp",
+      "reasons": []
+    },
+    {
+      "channel": "canhbao.antoan",
+      "channel_title": "Cảnh báo an toàn thông tin",
+      "total_messages": 2,
+      "avg_score": 0.0,
+      "max_score": 0,
+      "flagged": 0,
+      "flagged_ratio": 0.0,
+      "levels": {
+        "Normal": 2
+      },
+      "unanalyzed": 0,
       "categories": {},
       "group_score": 0,
       "group_level": "Normal",
@@ -123,6 +127,7 @@
       "levels": {
         "Normal": 3
       },
+      "unanalyzed": 0,
       "categories": {},
       "group_score": 0,
       "group_level": "Normal",
@@ -859,9 +864,9 @@
         "ocr_done": false
       },
       "analysis": {
-        "scam_score": 0,
-        "risk_score": 0,
-        "level": "Normal",
+        "scam_score": 32,
+        "risk_score": 32,
+        "level": "Suspicious",
         "scam_category": "threat",
         "scam_category_vi": "Đe doạ",
         "incitement_category": "threat",
@@ -873,20 +878,6 @@
             "matched": [
               "đừng để tao gặp",
               "hậu quả"
-            ]
-          },
-          {
-            "label_vi": "Ngữ cảnh tường thuật/cảnh báo (giảm điểm)",
-            "points": -30.0,
-            "matched": [
-              "đừng"
-            ]
-          },
-          {
-            "label_vi": "Có phủ định hành vi (giảm điểm)",
-            "points": -15.0,
-            "matched": [
-              "đừng"
             ]
           }
         ],
@@ -902,7 +893,7 @@
           "đừng để tao gặp lại mày, sẽ có hậu quả đấy."
         ],
         "context": "reporting",
-        "requires_review": false,
+        "requires_review": true,
         "rubric_version": "incitement-v1:2026-11-21"
       }
     },
@@ -1182,56 +1173,19 @@
         "ocr_done": false
       },
       "analysis": {
-        "scam_score": 5,
-        "risk_score": 5,
+        "scam_score": 0,
+        "risk_score": 0,
         "level": "Normal",
-        "scam_category": "call_to_violence",
-        "scam_category_vi": "Kêu gọi bạo lực",
-        "incitement_category": "call_to_violence",
-        "incitement_category_vi": "Kêu gọi bạo lực",
+        "scam_category": null,
+        "scam_category_vi": null,
+        "incitement_category": null,
+        "incitement_category_vi": null,
         "signals": [
           {
-            "label_vi": "Kêu gọi bạo lực",
-            "points": 35.7,
+            "label_vi": "Bỏ qua câu phủ định hành vi",
+            "points": 0.0,
             "matched": [
               "đốt"
-            ]
-          },
-          {
-            "label_vi": "Lời kêu gọi/hiệu triệu",
-            "points": 14.0,
-            "matched": [
-              "hãy"
-            ]
-          },
-          {
-            "label_vi": "Địa điểm cụ thể",
-            "points": 8.0,
-            "matched": [
-              "trụ sở"
-            ]
-          },
-          {
-            "label_vi": "Nhắm tới lực lượng/cơ quan cụ thể",
-            "points": 12.0,
-            "matched": [
-              "chính quyền"
-            ]
-          },
-          {
-            "label_vi": "Ngữ cảnh tường thuật/cảnh báo (giảm điểm)",
-            "points": -50.0,
-            "matched": [
-              "đừng",
-              "hãy bình tĩnh",
-              "theo quy định"
-            ]
-          },
-          {
-            "label_vi": "Có phủ định hành vi (giảm điểm)",
-            "points": -15.0,
-            "matched": [
-              "đừng"
             ]
           }
         ],
@@ -1242,10 +1196,8 @@
           "mentions": [],
           "invite_links": []
         },
-        "summary": "Nhóm chính: Kêu gọi bạo lực | Tín hiệu: Kêu gọi bạo lực; Lời kêu gọi/hiệu triệu; Nhắm tới lực lượng/cơ quan cụ thể",
-        "evidence": [
-          "đừng đốt trụ sở, hãy bình tĩnh và đối thoại với chính quyền theo quy định."
-        ],
+        "summary": "Không phát hiện lời kêu gọi/đe doạ rõ ràng.",
+        "evidence": [],
         "context": "reporting",
         "requires_review": false,
         "rubric_version": "incitement-v1:2026-11-21"
