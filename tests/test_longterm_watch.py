@@ -2,6 +2,7 @@
 import asyncio
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
+import json
 from pathlib import Path
 import sqlite3
 import sys
@@ -445,6 +446,131 @@ class WatchTests(unittest.TestCase):
         self.watching(manager, created["id"], 1)
         self.pause(manager, created["id"])
 
+    def test_network_retry_recovers_and_clears_persisted_state(self):
+        original = self.client.iter_messages
+        attempts = []
+        async def fail_once(peer, **kwargs):
+            attempts.append(peer.id)
+            if len(attempts) == 1:
+                raise ConnectionError("SECRET connection reset")
+            async for item in original(peer, **kwargs):
+                yield item
+        self.client.iter_messages = fail_once
+        self.client.messages[10] = [message(1)]
+        backoff = Mock(return_value=0.2)
+        manager = self.manager(backoff=backoff)
+        created = self.create(manager)
+        row = self.wait(lambda: (r if r["error"] == "network_retry" else None)
+                        if (r := self.snapshot(manager, created["id"])) else None)
+        self.assertEqual((row["status"], row["retry_count"]), ("queued", 1))
+        self.assertGreater(datetime.fromisoformat(row["retry_at"]), datetime.now(UTC))
+        with manager._lock:
+            self.assertEqual(manager._row(created["id"], "collection")["desired"], 1)
+        self.wait(lambda: self.client.disconnected >= 1)
+        self.assertNotIn("SECRET", str(row))
+        row = self.watching(manager, created["id"], 1)
+        self.wait(lambda: self.snapshot(manager, created["id"])["retry_count"] == 0)
+        row = self.snapshot(manager, created["id"])
+        self.assertIsNone(row["error"])
+        self.assertIsNone(row["retry_at"])
+        backoff.assert_called_once_with(1)
+        self.assertEqual(self.factory_calls, ["auto-session", "auto-session"])
+        with Database(self.database) as db:
+            self.assertEqual(db.stats()["messages"], 1)
+        # A later outage starts at attempt one again, including live polling.
+        self.client.failure = ConnectionError("another SECRET reset")
+        self.wait(lambda: self.snapshot(manager, created["id"])["error"] == "network_retry")
+        self.assertEqual(self.snapshot(manager, created["id"])["retry_count"], 1)
+        self.client.failure = None
+        self.watching(manager, created["id"], 1)
+        self.assertIsNone(self.snapshot(manager, created["id"])["error"])
+        self.pause(manager, created["id"])
+
+    def test_network_retry_exhausted_after_twenty_failures(self):
+        self.client.failure = ConnectionError("SECRET")
+        backoff = Mock(return_value=0)
+        manager = self.manager(backoff=backoff)
+        created = self.create(manager)
+        self.wait(lambda: self.snapshot(manager, created["id"])["status"] == "error")
+        row = self.snapshot(manager, created["id"])
+        self.assertEqual((row["error"], row["retry_count"]), ("network_retry_exhausted", 20))
+        self.assertIsNone(row["retry_at"])
+        self.assertEqual(len(self.client.calls), 20)
+        self.assertEqual(backoff.call_count, 19)
+        with manager._lock:
+            stored = manager._row(created["id"], "collection")
+            self.assertEqual((stored["desired"], stored["auto_resume"]), (0, 0))
+        self.client.failure = None
+        manager.resume(created["id"], "collection")
+        self.watching(manager, created["id"], 0)
+        self.assertEqual(self.snapshot(manager, created["id"])["retry_count"], 0)
+        self.pause(manager, created["id"])
+
+    def test_network_backoff_pause_delete_and_other_watch_are_immediate(self):
+        original = self.client.iter_messages
+        async def fail_one(peer, **kwargs):
+            if peer.id == 10:
+                raise TimeoutError("SECRET")
+            async for item in original(peer, **kwargs):
+                yield item
+        self.client.iter_messages = fail_one
+        manager = self.manager(backoff=lambda attempt: 900)
+        first = self.create(manager)
+        self.wait(lambda: self.snapshot(manager, first["id"])["error"] == "network_retry")
+        self.client.messages[20] = [message(1)]
+        second = self.create(manager, source={**self.source, "id": 2, "telegram_id": "20", "username": "second"})
+        self.watching(manager, second["id"], 1)
+        started = time.monotonic()
+        row = self.pause(manager, first["id"])
+        self.assertLess(time.monotonic() - started, 0.5)
+        self.assertIsNone(row["retry_at"])
+        with manager._lock:
+            self.assertEqual(manager._row(first["id"], "collection")["desired"], 0)
+        manager.resume(first["id"], "collection")
+        self.wait(lambda: self.snapshot(manager, first["id"])["error"] == "network_retry")
+        started = time.monotonic()
+        manager.delete(first["id"], "collection")
+        self.assertLess(time.monotonic() - started, 0.5)
+        self.assertNotIn(first["id"], manager._retry_counts)
+        self.pause(manager, second["id"])
+
+    def test_transient_classification_and_backoff_bounds(self):
+        for name in ("ServerError", "TimedOutTimeoutError", "RpcCallFailError", "ConnectionResetError"):
+            with self.subTest(name=name):
+                self.assertTrue(lw._transient(type(name, (Exception,), {})("SECRET")))
+        for exc in (OSError(), ConnectionError(), TimeoutError(), asyncio.TimeoutError()):
+            self.assertTrue(lw._transient(exc))
+        for name in ("FloodTestPhoneWaitError", "AuthKeyConnectionError", "UnauthorizedTimeoutError",
+                     "SessionRevokedError", "UserDeactivatedError"):
+            with self.subTest(name=name):
+                self.assertFalse(lw._transient(type(name, (OSError,), {})("SECRET")))
+        self.assertFalse(lw._transient(type("UnknownError", (Exception,), {})("SECRET")))
+        for code in ("client_unavailable", "credentials_unavailable", "session_unavailable", "session_unauthorized"):
+            self.assertFalse(lw._transient(RuntimeError(code)))
+        self.assertFalse(lw._transient(lw._SourceMismatch()))
+        self.assertFalse(lw._transient(lw._SourceUnavailable()))
+        with patch.object(lw.random, "uniform", return_value=1):
+            self.assertEqual([lw._backoff(n) for n in range(1, 12)],
+                             [5, 10, 20, 40, 80, 160, 320, 640, 900, 900, 900])
+        for jitter in (0.8, 1.2):
+            with patch.object(lw.random, "uniform", return_value=jitter):
+                self.assertEqual(lw._backoff(1), 5 * jitter)
+                self.assertLessEqual(lw._backoff(19), 900)
+
+    def test_source_unavailable_is_permanent_without_network_retry(self):
+        self.client.failure = lw._SourceUnavailable("SECRET")
+        backoff = Mock()
+        manager = self.manager(backoff=backoff)
+        created = self.create(manager)
+        self.wait(lambda: self.snapshot(manager, created["id"])["status"] == "error")
+        row = self.snapshot(manager, created["id"])
+        self.assertEqual(row["error"], "source_unavailable")
+        self.assertEqual(len(self.client.calls), 1)
+        self.assertIsNone(row["retry_at"])
+        with manager._lock:
+            self.assertEqual(manager._row(created["id"], "collection")["desired"], 0)
+        backoff.assert_not_called()
+
     def test_flood_reports_retry_but_does_not_block_other_watches_or_pause(self):
         original_iter = self.client.iter_messages
         async def flood_one(peer, **kwargs):
@@ -513,6 +639,134 @@ class WatchTests(unittest.TestCase):
         row = self.snapshot(restarted, created["id"])
         self.assertEqual((row["status"], row["cursor"], row["collected_count"]), ("paused", 0, 0))
         self.assertEqual(len(self.factory_calls), calls)
+
+    def test_restart_auto_resumes_only_interrupted_active_watches(self):
+        self.client.messages[10] = [message(1)]
+        manager = self.manager()
+        active, paused = self.create(manager), self.create(manager)
+        self.watching(manager, active["id"], 1)
+        self.watching(manager, paused["id"], 1)
+        self.pause(manager, paused["id"])
+        manager.close()
+        with closing(sqlite3.connect(self.store)) as conn:
+            flags = dict(conn.execute("SELECT id,auto_resume FROM longterm_watches"))
+        self.assertEqual(flags, {active["id"]: 1, paused["id"]: 0})
+        calls = len(self.factory_calls)
+        offline = self.manager()
+        self.assertTrue(all(row["status"] == "paused" for row in offline.list("collection")))
+        self.assertIsNone(offline._thread)
+        self.assertEqual(len(self.factory_calls), calls)
+        offline.close()
+        self.client.messages[10].append(message(2))
+        restarted = self.manager(auto_resume=True)
+        self.watching(restarted, active["id"], 2)
+        self.assertEqual(self.snapshot(restarted, paused["id"])["status"], "paused")
+        self.assertEqual(self.snapshot(restarted, paused["id"])["collected_count"], 1)
+        self.pause(restarted, active["id"])
+        restarted.close()
+        calls = len(self.factory_calls)
+        again = self.manager(auto_resume=True)
+        self.assertIsNone(again._thread)
+        self.assertEqual(len(self.factory_calls), calls)
+
+    def test_restart_crash_active_row_is_auto_resumed(self):
+        manager = self.manager()
+        with patch.object(manager, "_start"):
+            created = self.create(manager)
+        # Close the SQLite handle without lifecycle updates, as in process loss.
+        manager._closed = True
+        manager._store.close()
+        self.client.messages[10] = [message(1)]
+        restarted = self.manager(auto_resume=True)
+        self.watching(restarted, created["id"], 1)
+        self.pause(restarted, created["id"])
+
+    def test_restart_auto_resume_validates_source_and_database_offline(self):
+        manager = self.manager()
+        with patch.object(manager, "_start"):
+            missing_database = self.create(manager, database=self.root / "missing.sqlite3")
+            missing_source = self.create(manager)
+            mismatch = self.create(manager, source={**self.source, "id": 2, "telegram_id": "20"})
+        manager.close()
+        with Database(self.database) as db, db.conn:
+            db.delete_source(1)
+            db.conn.execute("UPDATE entities SET peer_type='chat' WHERE id=2")
+        restarted = self.manager(auto_resume=True)
+        for watch, error in ((missing_database, "source_unavailable"), (missing_source, "source_unavailable"),
+                             (mismatch, "source_identity_mismatch")):
+            row = self.snapshot(restarted, watch["id"])
+            self.assertEqual((row["status"], row["error"]), ("paused", error))
+            with restarted._lock:
+                stored = restarted._row(watch["id"], "collection")
+                self.assertEqual((stored["desired"], stored["auto_resume"]), (0, 0))
+            # Manual resume shares the same validation and stays offline too.
+            row = restarted.resume(watch["id"], "collection")
+            self.assertEqual((row["status"], row["error"]), ("paused", error))
+        self.assertIsNone(restarted._thread)
+        self.assertEqual(self.factory_calls, [])
+        self.assertFalse((self.root / "missing.sqlite3").exists())
+
+    def test_explicit_pause_of_interrupted_watch_clears_auto_resume(self):
+        manager = self.manager()
+        with patch.object(manager, "_start"):
+            created = self.create(manager)
+        manager.close()
+        offline = self.manager()
+        self.pause(offline, created["id"])
+        offline.close()
+        restarted = self.manager(auto_resume=True)
+        self.assertEqual(self.snapshot(restarted, created["id"])["status"], "paused")
+        self.assertIsNone(restarted._thread)
+        self.assertEqual(self.factory_calls, [])
+
+    def test_restart_preserves_transient_retry_count_and_errors_stay_offline(self):
+        self.client.failure = ConnectionError("SECRET")
+        manager = self.manager(backoff=lambda attempt: 900)
+        active = self.create(manager)
+        self.wait(lambda: self.snapshot(manager, active["id"])["retry_count"] == 1)
+        manager.close()
+        restarted = self.manager(auto_resume=True, backoff=lambda attempt: 0)
+        self.wait(lambda: self.snapshot(restarted, active["id"])["status"] == "error")
+        self.assertEqual(self.snapshot(restarted, active["id"])["retry_count"], 20)
+        self.assertEqual(len(self.client.calls), 20)
+        restarted.close()
+        calls = len(self.factory_calls)
+        offline = self.manager(auto_resume=True)
+        self.assertEqual(self.snapshot(offline, active["id"])["error"], "network_retry_exhausted")
+        self.assertIsNone(offline._thread)
+        self.assertEqual(len(self.factory_calls), calls)
+
+    def test_existing_watch_store_migrates_retry_and_auto_resume_columns(self):
+        with closing(sqlite3.connect(self.store)) as conn, conn:
+            conn.execute("""CREATE TABLE longterm_watches (
+                id TEXT PRIMARY KEY, database_path TEXT NOT NULL, database_name TEXT NOT NULL,
+                source_json TEXT NOT NULL, since TEXT NOT NULL, session TEXT NOT NULL,
+                status TEXT NOT NULL, phase TEXT NOT NULL, desired INTEGER NOT NULL,
+                started_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+                last_message_at TEXT, last_message_id INTEGER, last_text TEXT NOT NULL DEFAULT '',
+                collected_count INTEGER NOT NULL DEFAULT 0, cursor INTEGER NOT NULL DEFAULT 0,
+                error TEXT, retry_at TEXT)""")
+            conn.execute("""INSERT INTO longterm_watches
+                (id,database_path,database_name,source_json,since,session,status,phase,
+                 desired,started_at,updated_at,collected_count,cursor)
+                VALUES(?,?,?,?,?,?,'paused','watching',0,?,?,2,7)""",
+                         ("legacy", str(self.database), "collection", json.dumps(self.source),
+                          SINCE.isoformat(), "legacy-session", SINCE.isoformat(), SINCE.isoformat()))
+        manager = self.manager()
+        with closing(sqlite3.connect(self.store)) as conn:
+            columns = {row[1]: row for row in conn.execute("PRAGMA table_info(longterm_watches)")}
+        self.assertEqual(columns["retry_count"][3], 0)  # Nullable for old rows.
+        self.assertEqual(columns["auto_resume"][3:5], (1, "0"))
+        legacy = self.snapshot(manager, "legacy")
+        self.assertEqual((legacy["status"], legacy["cursor"], legacy["collected_count"]), ("paused", 7, 2))
+        self.assertIsNone(legacy["retry_count"])
+        created = self.create(manager)
+        self.watching(manager, created["id"], 0)
+        self.pause(manager, created["id"])
+        manager.close()
+        restarted = self.manager(auto_resume=True)
+        self.assertEqual(self.snapshot(restarted, created["id"])["retry_count"], 0)
+        self.assertIsNone(restarted._thread)
 
     def test_flood_retries_only_after_reported_time_then_saves(self):
         manager = self.manager()

@@ -132,6 +132,18 @@ class DashboardTest(unittest.TestCase):
         self.addCleanup(patcher.stop)
         return manager, constructor
 
+    def test_watch_retry_fields_and_auto_resume_constructor_without_sockets(self):
+        manager, constructor = self.fake_watches()
+        manager.items.append({"id": "a" * 32, "db": "test.sqlite3", "status": "queued",
+                              "error": "network_retry", "retry_count": 3,
+                              "retry_at": "2026-01-01T00:00:20+00:00",
+                              "database_path": "/private/collection", "session": "private-session"})
+        result = self.app.watches("test.sqlite3")
+        constructor.assert_called_once_with(self.root / "data" / "dashboard.sqlite3", auto_resume=True)
+        self.assertEqual(result["items"], [{"id": "a" * 32, "db": "test.sqlite3", "status": "queued",
+                                            "error": "network_retry", "retry_count": 3,
+                                            "retry_at": "2026-01-01T00:00:20+00:00"}])
+
     def watch_source(self, username="watched", kind="channel", peer_type="channel", namespace="telegram", collected=True):
         with Database(self.dbpath) as db:
             source_id = db._entity(namespace, username=username, kind=kind, peer_type=peer_type)
@@ -172,7 +184,7 @@ class DashboardTest(unittest.TestCase):
         self.assertEqual({source["id"] for source in response["sources"]}, expected)
         self.assertTrue(all(set(source) == {"id", "title", "username", "kind"} for source in response["sources"]))
         self.assertTrue(response["now"].endswith("+00:00"))
-        constructor.assert_called_once_with(self.root / "data" / "dashboard.sqlite3")
+        constructor.assert_called_once_with(self.root / "data" / "dashboard.sqlite3", auto_resume=True)
         self.assertEqual(manager.calls, [("list", "test.sqlite3")])
         self.assertEqual(before, self.dbpath.read_bytes())
         for query in ("", "?db=", "?db=test.sqlite3&extra=1", "?db=test.sqlite3&db=test.sqlite3"):

@@ -20,6 +20,7 @@ import json
 import math
 import os
 from pathlib import Path
+import random
 import sqlite3
 import threading
 import time
@@ -41,7 +42,8 @@ CREATE TABLE IF NOT EXISTS longterm_watches (
     started_at TEXT NOT NULL, updated_at TEXT NOT NULL,
     last_message_at TEXT, last_message_id INTEGER, last_text TEXT NOT NULL DEFAULT '',
     collected_count INTEGER NOT NULL DEFAULT 0, cursor INTEGER NOT NULL DEFAULT 0,
-    error TEXT, retry_at TEXT
+    error TEXT, retry_at TEXT, retry_count INTEGER,
+    auto_resume INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS longterm_watches_db ON longterm_watches(database_name);
 CREATE TABLE IF NOT EXISTS longterm_watch_receipts (
@@ -53,6 +55,29 @@ CREATE TABLE IF NOT EXISTS longterm_watch_receipts (
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+def _backoff(attempt: int) -> float:
+    base = min(900, 5 * 2 ** (attempt - 1))
+    return min(900, base * random.uniform(0.8, 1.2))
+
+
+def _transient(exc: Exception) -> bool:
+    name = type(exc).__name__
+    if isinstance(exc, (_SourceMismatch, _SourceUnavailable)) or any(
+            part in name for part in ("AuthKey", "Unauthorized", "SessionRevoked", "UserDeactivated", "FloodTestPhone")):
+        return False
+    if isinstance(exc, RuntimeError) and exc.args and exc.args[0] in (
+            "client_unavailable", "credentials_unavailable", "session_unavailable", "session_unauthorized"):
+        return False
+    return isinstance(exc, (OSError, TimeoutError, asyncio.TimeoutError)) or any(
+        part in name for part in ("ServerError", "Timeout", "RpcCallFail", "Connection"))
+
+
+def _error_code(exc: Exception) -> str:
+    # Never retain exception text: it may contain credentials or message bodies.
+    return ("source_identity_mismatch" if isinstance(exc, _SourceMismatch) else
+            "source_unavailable" if isinstance(exc, _SourceUnavailable) else "watch_failed")
 
 
 def _date(value) -> datetime:
@@ -108,7 +133,10 @@ async def _connect(session: str):
 
 
 class WatchManager:
-    def __init__(self, store_path, *, connection_factory=None, poll_seconds=3):
+    """Own durable watches; backoff(attempt) optionally supplies retry seconds."""
+
+    def __init__(self, store_path, *, connection_factory=None, poll_seconds=3,
+                 auto_resume: bool = False, backoff=None):
         self.store_path = Path(store_path).expanduser().resolve()
         self.store_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         fd = os.open(self.store_path, os.O_CREAT | os.O_RDWR, 0o600)
@@ -123,10 +151,17 @@ class WatchManager:
         self._store.execute("PRAGMA journal_mode=WAL")
         self._store.executescript(_SCHEMA)
         with self._store:
+            columns = {row["name"] for row in self._store.execute("PRAGMA table_info(longterm_watches)")}
+            for name, definition in (("retry_count", "INTEGER"),
+                                     ("auto_resume", "INTEGER NOT NULL DEFAULT 0")):
+                if name not in columns:
+                    self._store.execute(f"ALTER TABLE longterm_watches ADD COLUMN {name} {definition}")
             self._store.execute(
                 "UPDATE longterm_watches SET status='paused',phase='interrupted',desired=0,"
+                "auto_resume=CASE WHEN desired=1 THEN 1 ELSE 0 END,"
                 "error='interrupted',retry_at=NULL,updated_at=? WHERE status IN (?,?,?,?)",
                 (_now(), *_ACTIVE))
+            self._store.execute("UPDATE longterm_watches SET auto_resume=0 WHERE status='error'")
         self._factory = connection_factory or _connect
         self._poll_seconds = float(poll_seconds)
         if not math.isfinite(self._poll_seconds) or self._poll_seconds <= 0:
@@ -142,6 +177,15 @@ class WatchManager:
         self._client_session = None
         self._disconnect_failed = False
         self._due = {}
+        self._backoff = backoff or _backoff
+        self._retry_counts = {row["id"]: row["retry_count"] or 0 for row in self._store.execute(
+            "SELECT id,retry_count FROM longterm_watches")}
+        if auto_resume:
+            rows = self._store.execute("SELECT * FROM longterm_watches WHERE auto_resume=1").fetchall()
+            for row in rows:
+                self._resume_watch(row, reset_retry=False)
+            if any(self._running(row["id"]) for row in rows):
+                self._start()
 
     def _check_open(self):
         if self._closed:
@@ -161,7 +205,7 @@ class WatchManager:
         result = {key: row[key] for key in (
             "id", "since", "status", "phase", "started_at", "updated_at",
             "last_message_at", "last_message_id", "last_text", "collected_count",
-            "cursor", "error", "retry_at")}
+            "cursor", "error", "retry_at", "retry_count")}
         result.update(db=row["database_name"], database_name=row["database_name"],
                       source_id=source["id"], source_title=source.get("title") or "",
                       source_username=source.get("username") or "")
@@ -228,11 +272,12 @@ class WatchManager:
         with self._lock:
             self._check_open()
             row = self._row(watch_id, database_name)
+            self._update(watch_id, auto_resume=0)
             if row["status"] in _ACTIVE:
                 current = self._current == watch_id
                 with self._store:
                     self._store.execute(
-                        "UPDATE longterm_watches SET desired=0,status=?,retry_at=NULL,updated_at=? WHERE id=?",
+                        "UPDATE longterm_watches SET desired=0,status=?,auto_resume=0,retry_at=NULL,updated_at=? WHERE id=?",
                         ("pausing" if current else "paused", _now(), watch_id))
                 self._notify(cancel=current)
             return self._snapshot(self._row(watch_id, database_name))
@@ -243,18 +288,29 @@ class WatchManager:
             row = self._row(watch_id, database_name)
             if watch_id in self._deleting:
                 raise RuntimeError("Watch deletion is in progress")
+            self._update(watch_id, auto_resume=0)
             if not row["desired"]:
-                # During a save we retain 'pausing' until that single writer has
-                # acknowledged it. A rapid resume queues its next turn, not a task.
-                status = "pausing" if self._current == watch_id else "queued"
-                phase = "backfill" if row["phase"] == "interrupted" else row["phase"]
-                with self._store:
-                    self._store.execute(
-                        "UPDATE longterm_watches SET desired=1,status=?,phase=?,error=NULL,retry_at=NULL,updated_at=? WHERE id=?",
-                        (status, phase, _now(), watch_id))
-                self._due.pop(watch_id, None)
-            self._start()
+                self._resume_watch(row)
+            if self._running(watch_id) or self._current == watch_id:
+                self._start()
             return self._snapshot(self._row(watch_id, database_name))
+
+    def _resume_watch(self, row, *, reset_retry=True):
+        watch_id = row["id"]
+        try:
+            row = self._preflight(row)
+        except Exception as exc:
+            self._update(watch_id, status="paused", desired=0, auto_resume=0,
+                         error=_error_code(exc), retry_at=None)
+            return
+        # A rapid resume during a save queues the next turn after that writer.
+        status = "pausing" if self._current == watch_id else "queued"
+        phase = "backfill" if row["phase"] == "interrupted" else row["phase"]
+        if reset_retry:
+            self._retry_counts[watch_id] = 0
+        self._update(watch_id, desired=1, status=status, phase=phase, auto_resume=0,
+                     error=None, retry_at=None, retry_count=self._retry_counts.get(watch_id, 0))
+        self._due.pop(watch_id, None)
 
     def delete(self, watch_id: str, database_name: str) -> dict:
         """Forget one scoped watch, never its collection data.
@@ -273,7 +329,7 @@ class WatchManager:
                 current = self._current == watch_id
                 with self._store:
                     self._store.execute(
-                        "UPDATE longterm_watches SET desired=0,status=?,retry_at=NULL,updated_at=? WHERE id=?",
+                        "UPDATE longterm_watches SET desired=0,status=?,auto_resume=0,retry_at=NULL,updated_at=? WHERE id=?",
                         ("pausing" if current else "paused", _now(), watch_id))
                 self._notify(cancel=current)
                 self._idle.wait_for(lambda: self._current != watch_id or self._closed,
@@ -288,6 +344,7 @@ class WatchManager:
                     self._store.execute("DELETE FROM longterm_watches WHERE id=? AND database_name=?",
                                         (watch_id, database_name))
                 self._due.pop(watch_id, None)
+                self._retry_counts.pop(watch_id, None)
                 return {"deleted": True, "id": watch_id}
             finally:
                 self._deleting.discard(watch_id)
@@ -300,7 +357,9 @@ class WatchManager:
             self._idle.notify_all()
             with self._store:
                 self._store.execute(
-                    "UPDATE longterm_watches SET desired=0,status=CASE WHEN id=? THEN 'pausing' ELSE 'paused' END,"
+                    "UPDATE longterm_watches SET auto_resume=CASE WHEN desired=1 THEN 1 ELSE 0 END,"
+                    "desired=0,status=CASE WHEN id=? THEN 'pausing' ELSE 'paused' END,"
+                    "phase='interrupted',error='interrupted',"
                     "updated_at=?,retry_at=NULL WHERE status IN (?,?,?,?)", (self._current, _now(), *_ACTIVE))
             self._notify(cancel=True)
             thread = self._thread
@@ -364,19 +423,35 @@ class WatchManager:
                     except asyncio.CancelledError:
                         pass
                     except Exception as exc:
-                        seconds = getattr(exc, "seconds", None)
-                        if "FloodWait" in type(exc).__name__ and isinstance(seconds, (int, float)) and math.isfinite(seconds):
-                            seconds = max(1, float(seconds))
-                            self._due[watch_id] = time.monotonic() + seconds
-                            self._update(watch_id, error="flood_wait", retry_at=(datetime.now(timezone.utc) + timedelta(seconds=seconds)).isoformat())
-                        else:
-                            # Exception strings may contain session paths, auth
-                            # keys, phone numbers or message bodies. Never retain.
-                            self._update(watch_id, status="error", phase="error", desired=0,
-                                         error=("source_identity_mismatch" if isinstance(exc, _SourceMismatch) else
-                                                "source_unavailable" if isinstance(exc, _SourceUnavailable) else "watch_failed"), retry_at=None)
-                            if not self._disconnect_failed:
-                                await self._disconnect()
+                        disconnect = False
+                        with self._lock:
+                            # Pause/close may win the race with a failed fetch.
+                            if self._running(watch_id):
+                                seconds = getattr(exc, "seconds", None)
+                                if "FloodWait" in type(exc).__name__ and isinstance(seconds, (int, float)) and math.isfinite(seconds):
+                                    seconds = max(1, float(seconds))
+                                    self._due[watch_id] = time.monotonic() + seconds
+                                    self._update(watch_id, error="flood_wait", retry_at=(datetime.now(timezone.utc) + timedelta(seconds=seconds)).isoformat())
+                                elif _transient(exc):
+                                    attempt = self._retry_counts.get(watch_id, 0) + 1
+                                    self._retry_counts[watch_id] = attempt
+                                    if attempt >= 20:
+                                        self._update(watch_id, status="error", phase="error", desired=0,
+                                                     auto_resume=0, error="network_retry_exhausted",
+                                                     retry_count=attempt, retry_at=None)
+                                    else:
+                                        seconds = self._backoff(attempt)
+                                        self._due[watch_id] = time.monotonic() + seconds
+                                        self._update(watch_id, status="queued", error="network_retry",
+                                                     retry_count=attempt,
+                                                     retry_at=(datetime.now(timezone.utc) + timedelta(seconds=seconds)).isoformat())
+                                    disconnect = True
+                                else:
+                                    self._update(watch_id, status="error", phase="error", desired=0,
+                                                 auto_resume=0, error=_error_code(exc), retry_at=None)
+                                    disconnect = True
+                        if disconnect and not self._disconnect_failed:
+                            await self._disconnect()
                     finally:
                         with self._lock:
                             current = self._store.execute("SELECT * FROM longterm_watches WHERE id=?", (watch_id,)).fetchone()
@@ -460,7 +535,7 @@ class WatchManager:
             return False
         row = self._preflight(row)
         phase = "watching" if row["phase"] == "watching" else "backfill"
-        self._update(watch_id, status=phase, phase=phase, error=None, retry_at=None)
+        self._update(watch_id, status="queued" if row["error"] == "network_retry" else phase, phase=phase)
         if self._disconnect_failed:
             raise RuntimeError("connection_cleanup_failed")
         if self._client is None or self._client_session != row["session"]:
@@ -505,10 +580,15 @@ class WatchManager:
                     author = await self._author_for(message, entity, authors)
                     self._save(row, source, entity, message, posted, db, author)
                 cursor = mid
-        if not self._running(watch_id):
-            return False
-        if seen < 100:
-            self._update(watch_id, status="watching", phase="watching")
+        with self._lock:
+            if not self._running(watch_id):
+                return False
+            self._retry_counts[watch_id] = 0
+            # Publish successful progress and cleared retry state together.
+            values = dict(status=phase, retry_count=0, error=None, retry_at=None)
+            if seen < 100:
+                values.update(status="watching", phase="watching")
+            self._update(watch_id, **values)
         return seen >= 100
 
     async def _author_for(self, message, entity, cache):

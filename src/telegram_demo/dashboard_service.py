@@ -814,7 +814,7 @@ class DashboardApp:
         # explicit projection so later engine additions cannot leak local paths.
         fields = ("id", "db", "database_name", "source_id", "source_title", "source_username",
                   "since", "status", "phase", "started_at", "updated_at", "last_message_at",
-                  "last_message_id", "last_text", "collected_count", "cursor", "error", "retry_at")
+                  "last_message_id", "last_text", "collected_count", "cursor", "error", "retry_at", "retry_count")
         return {key: snapshot[key] for key in fields if key in snapshot}
 
     def _watch_call(self, operation, *args):
@@ -824,7 +824,7 @@ class DashboardApp:
                     raise RuntimeError("closed")
                 if self._watches is None:
                     from .longterm_watch import WatchManager
-                    self._watches = WatchManager(DATA_DIR / "dashboard.sqlite3")
+                    self._watches = WatchManager(DATA_DIR / "dashboard.sqlite3", auto_resume=True)
                 manager = self._watches
             return getattr(manager, operation)(*args)
         except LookupError:
