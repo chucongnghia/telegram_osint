@@ -45,13 +45,12 @@ import os
 import re
 import signal
 import sys
-from collections import Counter
 from datetime import datetime, timezone
 
 # Bộ từ điển + chấm điểm dùng chung cho cả hai backend (chi tiết: analyzer.py)
 from ..analyzer import (NOUN_API, NOUN_WEB, RE_HASHTAG, USERNAME_RE, analyze,
-                      clean_text, group_summary, json_path, json_payload, make_profile,
-                      print_group_section, print_history, print_profile, print_report,
+                      clean_text, group_summary as group_summary, json_path, json_payload, make_profile,
+                      print_group_section as print_group_section, print_history, print_profile, print_report,
                       print_username_payload, print_username_section, resolve_json,
                       username_payload, write_json)
 from ..analyzer import demo_posts as demo_posts_shared
@@ -65,12 +64,10 @@ from ..time_range import in_range, older_than, parse_range, trim_range
 
 try:
     from telethon import TelegramClient, events, functions, utils as tl_utils
-    from telethon.errors import RPCError
-    from telethon.tl.types import (MessageMediaPhoto, MessageMediaDocument, Channel, Chat, User,
+    from telethon.tl.types import (MessageMediaPhoto, MessageMediaDocument, Channel, User,
                                    PeerChannel)
 except ImportError:                                        # pragma: no cover
     TelegramClient = None
-    RPCError = Exception
 
     def _missing():
         print("[!] Chưa cài Telethon. Cài bằng:\n"

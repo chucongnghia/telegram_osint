@@ -34,7 +34,7 @@ from datetime import datetime, timedelta, timezone
 
 from .storage import persist_payload
 from .private_io import write_private_json
-from .versions import ANALYZER_VERSION
+from .versions import ANALYZER_VERSION as ANALYZER_VERSION  # Public compatibility export.
 
 # ---------------------------------------------------------------------------
 # 1. Bộ từ điển
@@ -732,12 +732,10 @@ def related_usernames(records: list[dict], keywords=None, include_channels: bool
             if url and url not in row["examples"] and len(row["examples"]) < limit_examples:
                 row["examples"].append(url)
 
-    matched = 0
     for rec in records:
         kw_list = keywords_in(_record_text(rec, only_text), kws) if kws else []
         if kws and not kw_list:
             continue
-        matched += 1
         text = rec.get("text") or ""
         for name in RE_MENTION.findall(text):
             add(name, "mention", rec, kw_list)

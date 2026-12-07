@@ -25,7 +25,7 @@ và [báo cáo QA — Taste còn OPEN, không phải PASS](<docs/DASHBOARD_QA.md
 
 ## Bắt đầu nhanh
 
-Chạy từ thư mục gốc project với Python 3.10+. Web/demo và SQLite chỉ cần thư viện chuẩn.
+Chạy từ thư mục gốc project với Python 3.11+. Web/demo và SQLite chỉ cần thư viện chuẩn.
 Tám lệnh mẫu sau gồm cả thao tác offline lẫn thao tác mạng được ghi chú rõ:
 
 ```bash
@@ -62,6 +62,21 @@ Hướng dẫn đầy đủ, gồm cấu hình API, group kín, JSON, sao lưu v
 Video cục bộ (FFmpeg → Whisper/thị giác → Jev, tuỳ chọn, không tự tải URL):
 **[hướng dẫn video](<docs/VIDEO.md>)**. Không cần API key để inspect/extract;
 vision từ xa cần opt-in riêng, phân loại Jev là bước riêng có thể tính phí.
+
+## Cài đặt
+
+Giữ nguyên cách chạy `python3 main.py ...` và các hướng dẫn venv bên trên. Trong venv
+đang dùng, có thể cài editable để có thêm lệnh `telegram-demo`:
+
+```bash
+python -m pip install -e .          # lõi chỉ dùng thư viện chuẩn
+python -m pip install -e '.[api]'   # thay cho cài telethon riêng trong .venv-api
+python -m pip install -e '.[video]' # trong .venv-video; cùng phiên bản với config/requirements-video.txt
+python -m pip install -e '.[dev]'   # Ruff cho phát triển; chạy: ruff check .
+```
+
+Các nhóm tuỳ chọn cài riêng theo nhu cầu; vẫn có thể dùng
+`pip install -r config/requirements-video.txt` như hướng dẫn video hiện tại.
 
 ## Phân tích ảnh và OCR video
 

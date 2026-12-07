@@ -61,7 +61,6 @@ from datetime import datetime, timezone
 try:
     from telethon import TelegramClient, functions
     from telethon.errors import FloodWaitError
-    from telethon.tl.types import InputMessagesFilterEmpty
 except ImportError:                                   # pragma: no cover
     TelegramClient = None
     functions = None

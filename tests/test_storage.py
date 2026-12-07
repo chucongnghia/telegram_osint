@@ -870,7 +870,6 @@ class DeleteTests(unittest.TestCase):
                 {"channel": "beta", "message_id": "1", "text": "c", "url": "https://t.me/beta/1"},
             ]}, tool="web", source="demo")
             alpha = db.resolve_entity(username="@alpha")
-            beta = db.resolve_entity(username="beta")
             message = db.conn.execute("SELECT id FROM messages WHERE entity_id=? ORDER BY id", (alpha["id"],)).fetchone()[0]
             db.conn.execute("""INSERT INTO message_classifications
                 (message_row_id,batch_id,created_at,provider,model,backend_key,rubric_version,

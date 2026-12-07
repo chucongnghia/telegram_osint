@@ -364,7 +364,6 @@ class AssessTests(unittest.TestCase):
     def test_evidence_points_at_original_text(self):
         result = incitement.assess(VIOLENCE)
         self.assertTrue(result["evidence"])
-        first = result["evidence"][0]
         self.assertTrue(all(isinstance(sentence, str) for sentence in result["evidence"]))
         self.assertTrue(any("bom xăng" in sentence.lower() for sentence in result["evidence"]))
 

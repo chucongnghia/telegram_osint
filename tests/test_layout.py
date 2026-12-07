@@ -4,7 +4,6 @@ from __future__ import annotations
 import argparse
 import asyncio
 import importlib.util
-import io
 import json
 import os
 from pathlib import Path
@@ -36,7 +35,8 @@ COMMANDS = {
 
 
 def load_launcher():
-    spec = importlib.util.spec_from_file_location("layout_test_launcher", ROOT / "main.py")
+    spec = importlib.util.spec_from_file_location(
+        "telegram_demo.layout_test_launcher", SRC / "telegram_demo" / "launcher.py")
     module = importlib.util.module_from_spec(spec)
     # Importing the launcher may configure the bytecode cache; do not leak that
     # process-global setting into unrelated tests.
@@ -58,6 +58,18 @@ class TestLauncher(unittest.TestCase):
         return subprocess.run([sys.executable, "-B", str(ROOT / "main.py"), *args],
                               cwd=self.cwd, env=self.env, capture_output=True,
                               text=True, timeout=30)
+
+    def test_shim_and_packaged_launcher_share_dispatch_and_cache(self):
+        previous_prefix = sys.pycache_prefix
+        with patch.object(sys, "pycache_prefix", previous_prefix):
+            spec = importlib.util.spec_from_file_location("layout_test_shim", ROOT / "main.py")
+            shim = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(shim)
+            from telegram_demo import launcher
+            self.assertIs(shim.main, launcher.main)
+            self.assertEqual(sys.pycache_prefix, str(ROOT / ".cache" / "python"))
+            self.assertEqual(launcher.LEGACY_ALIASES,
+                             {module + ".py": command for command, module in COMMANDS.items()})
 
     def test_root_help_lists_all_commands_without_database(self):
         for args in ((), ("--help",)):

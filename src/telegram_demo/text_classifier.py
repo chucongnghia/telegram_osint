@@ -11,7 +11,7 @@ import json
 import uuid
 
 from .incitement import LABELS_VI, QUESTIONS as INCITEMENT_QUESTIONS
-from .analyzer import ANALYZER_VERSION, analyze
+from .analyzer import analyze
 from .storage import Database, dumps, now, search_text
 
 LABELS = dict(LABELS_VI)

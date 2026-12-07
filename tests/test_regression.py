@@ -39,7 +39,7 @@ if str(SRC) not in sys.path:
 
 from telegram_demo import analyzer  # noqa: E402
 from telegram_demo.cli import demo_telegram as web  # noqa: E402
-from telegram_demo.analyzer import (SCAM_GROUPS, analyze, demo_posts, group_summary,  # noqa: E402
+from telegram_demo.analyzer import (analyze, demo_posts, group_summary,  # noqa: E402
                       level_of, no_accent, normalize)
 
 JSON_DIR = ROOT / "json_folder"          # mọi file .json nằm trong đây

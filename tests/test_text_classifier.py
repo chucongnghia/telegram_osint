@@ -1,17 +1,14 @@
 """Offline classification regression tests; no production DB/network/API keys."""
 from __future__ import annotations
 
-import copy
 import io
 import json
-import os
 import sqlite3
 import sys
 import tempfile
 import unittest
 from contextlib import closing, redirect_stdout, redirect_stderr
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
