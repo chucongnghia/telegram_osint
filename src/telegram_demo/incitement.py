@@ -18,7 +18,7 @@ from __future__ import annotations
 import re
 import unicodedata
 
-RUBRIC_VERSION = "incitement-v2:2026-12-02"
+RUBRIC_VERSION = "incitement-v3:2026-12-07"
 
 THRESHOLD_SUSPICIOUS, THRESHOLD_HIGH_RISK = 25, 60
 
@@ -116,10 +116,14 @@ NON_ACTION_FOLLOWERS = {
     "lật": ("trang",),
 }
 
-#: Từ khoá đe doạ; cần thêm cấu trúc "sẽ ..." hoặc "nếu ... thì".
+#: Cụm đe doạ rõ ràng; cần đại từ chỉ người trong cùng câu.
 THREAT_KEYWORDS = [
     "sẽ giết", "sẽ đánh", "sẽ trả thù", "biết nhà", "biết mặt", "rồi sẽ biết",
-    "đừng để tao gặp", "sẽ cho mày biết", "chờ đấy", "trả thù", "thanh toán",
+    "đừng để tao gặp", "sẽ cho mày biết", "chờ đấy",
+]
+#: Chỉ bổ sung bằng chứng khi câu đã có cụm đe doạ rõ ràng.
+THREAT_MODIFIERS = [
+    "trả thù", "thanh toán",
     "nếu không", "hậu quả", "tự chịu trách nhiệm",
 ]
 
@@ -432,9 +436,36 @@ def assess(text: str, ocr_text: str = "", *, channel: str = "", has_media: bool 
         signals.append({"label_vi": name_vi, "points": round(best[0], 1), "matched": best[1][:6]})
 
     # 2) Đe doạ có cấu trúc
-    threat_hits = hits(THREAT_KEYWORDS, body)
-    conditional = bool(hits(["nếu", "hễ", "khi nào"], body)) and bool(hits(["sẽ"], body))
-    if threat_hits and (conditional or bool(hits(["sẽ"], body))):
+    threat_matches: set[str] = set()
+    for raw_sentence in sentences("\n".join([text or "", ocr_text or ""])):
+        sentence = normalize(raw_sentence)
+        if not hits(["mày", "chúng mày", "mi", "bọn mày", "mầy", "tao", "bọn tao"], sentence):
+            continue
+        quotes = _quoted_spans(sentence)
+        cues = []
+        cue_spans = []
+        for keyword in THREAT_KEYWORDS:
+            spans, haystack = _occurrences(keyword, sentence)
+            followers = NON_ACTION_FOLLOWERS.get(keyword.removeprefix("sẽ "), ())
+            spans = [(start, end) for start, end in spans
+                     if not _inside_span(start, quotes)
+                     and not _followed_by(haystack, end, followers)]
+            if spans:
+                cues.append(keyword)
+                cue_spans.extend(spans)
+        if not cues or _negated_sentence(sentence, sorted(cue_spans)):
+            continue
+        # "Đừng để tao gặp" là lời đe doạ, không phải lời khuyên ngăn hành vi.
+        reporting_text = sentence
+        for start, end in reversed(_occurrences("đừng để tao gặp", sentence)[0]):
+            reporting_text = reporting_text[:start] + reporting_text[end:]
+        if hits(NEGATION_PATTERNS, reporting_text) or hits(
+                REPORTING_PATTERNS + NEWS_MARKERS, reporting_text):
+            continue
+        threat_matches.update(cues)
+        threat_matches.update(action_hits(THREAT_MODIFIERS, sentence))
+    threat_hits = [word for word in THREAT_KEYWORDS + THREAT_MODIFIERS if word in threat_matches]
+    if threat_hits:
         points = 32 * min(1.0, 0.9 + 0.1 * len(threat_hits))
         group_scores["threat"] = points
         group_matches["threat"] = threat_hits

@@ -46,8 +46,8 @@ class RubricShapeTests(unittest.TestCase):
         self.assertIn("HÀNH ĐỘNG", question["instructions"])
 
     def test_rubric_version_is_pinned(self):
-        self.assertTrue(incitement.RUBRIC_VERSION == "incitement-v2:2026-12-02")
-        self.assertEqual(incitement.RUBRIC_VERSION.split(":")[:2], ["incitement-v2", "2026-12-02"])
+        self.assertTrue(incitement.RUBRIC_VERSION == "incitement-v3:2026-12-07")
+        self.assertEqual(incitement.RUBRIC_VERSION.split(":")[:2], ["incitement-v3", "2026-12-07"])
 
 
 class AssessTests(unittest.TestCase):
@@ -80,6 +80,77 @@ class AssessTests(unittest.TestCase):
         threat = incitement.assess(THREAT)
         self.assertEqual(threat["category"], "threat")
         self.assertGreaterEqual(threat["score"], 25)
+
+    def test_benign_future_sentences_are_not_threats(self):
+        for text in (
+            "Nếu không mưa thì cuối tuần mình sẽ đi cắm trại.",
+            "Tháng sau tôi sẽ thanh toán hoá đơn.",
+            "Biến đổi khí hậu sẽ gây hậu quả nghiêm trọng.",
+            "Nếu không có gì thay đổi, chúng tôi sẽ thông báo sau.",
+        ):
+            with self.subTest(text=text):
+                result = incitement.assess(text)
+                self.assertEqual(result["score"], 0)
+                self.assertEqual(result["level"], "Normal")
+
+        result = incitement.assess("Tôi sẽ trả thù bằng cách học thật giỏi.")
+        self.assertEqual(result["level"], "Normal")
+        self.assertNotIn("Đe doạ", [signal["label_vi"] for signal in result["signals"]])
+
+    def test_direct_threats_with_and_without_future_marker(self):
+        for text in ("Biết nhà mày rồi đấy, chờ đấy.",
+                     "Mày mà còn đăng bài thì tao sẽ đánh."):
+            with self.subTest(text=text):
+                result = incitement.assess(text)
+                self.assertEqual(result["category"], "threat")
+                self.assertGreaterEqual(result["score"], 25)
+                threat = next(signal for signal in result["signals"]
+                              if signal["label_vi"] == "Đe doạ")
+                self.assertEqual(threat["points"], 32)
+
+    def test_threat_cue_and_person_must_be_in_the_same_sentence(self):
+        for text in ("Mày nghe đây. Rồi sẽ biết.",
+                     "Chờ đấy.\nMày nghe đây.",
+                     "Biết nhà rồi đấy.", "Chờ đấy."):
+            with self.subTest(text=text):
+                self.assertEqual(incitement.assess(text)["score"], 0)
+        self.assertEqual(incitement.assess("Chờ đấy.", ocr_text="Mày nghe đây.")["score"], 0)
+
+    def test_ambiguous_threat_words_require_a_strong_cue(self):
+        for text in ("Nếu không mưa thì mày sẽ đi cắm trại.",
+                     "Mày sẽ thấy hậu quả của biến đổi khí hậu.",
+                     "Tao sẽ thanh toán cho mày.",
+                     "Mày sẽ tự chịu trách nhiệm.",
+                     "Mày muốn trả thù à?"):
+            with self.subTest(text=text):
+                result = incitement.assess(text)
+                self.assertEqual(result["level"], "Normal")
+                self.assertNotIn("Đe doạ", [signal["label_vi"] for signal in result["signals"]])
+
+    def test_negated_quoted_and_reported_threats_are_not_direct_threats(self):
+        for text in ("Tao không sẽ giết mày.", "Tao chưa biết nhà mày.",
+                     "Đừng nói sẽ đánh mày.", '"Tao sẽ giết mày."',
+                     "Lên án lời đe doạ: tao sẽ giết mày.",
+                     'Theo hãng tin, hắn nói "biết nhà mày rồi, chờ đấy".'):
+            with self.subTest(text=text):
+                result = incitement.assess(text)
+                self.assertEqual(result["level"], "Normal")
+                self.assertNotIn("Đe doạ", [signal["label_vi"] for signal in result["signals"]])
+
+    def test_threat_matching_filters_non_action_followers(self):
+        for text in ("Tao sẽ đánh giá mày.", "Tao sẽ giết thời gian với mày."):
+            with self.subTest(text=text):
+                self.assertEqual(incitement.assess(text)["score"], 0)
+        result = incitement.assess("Biết nhà mày rồi, chờ đấy, tao sẽ thanh toán hoá đơn.")
+        threat = next(signal for signal in result["signals"] if signal["label_vi"] == "Đe doạ")
+        self.assertNotIn("thanh toán", threat["matched"])
+
+    def test_unrelated_sentence_context_does_not_cancel_a_threat(self):
+        for prefix in ("Đừng quên mua sữa.", "Theo hãng tin, trời đẹp."):
+            with self.subTest(prefix=prefix):
+                result = incitement.assess(prefix + " Biết nhà mày rồi, chờ đấy.")
+                self.assertEqual(result["category"], "threat")
+                self.assertEqual(result["score"], 32)
 
     def test_news_and_warnings_are_downgraded(self):
         for text in (NEWS, WARNING):
@@ -194,6 +265,11 @@ class AnalyzerWiringTests(unittest.TestCase):
         channels = {post["channel"] for post in posts}
         self.assertIn("kichdong.bienhoa", channels)
         self.assertIn("canhbao.antoan", channels)
+        threats = [analyze(post) for post in posts if post["channel"] == "dedoa.canhan"]
+        self.assertEqual(len(threats), 3)
+        for result in threats:
+            self.assertEqual(result["incitement_category"], "threat")
+            self.assertGreaterEqual(result["risk_score"], 25)
 
 
 if __name__ == "__main__":
