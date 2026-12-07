@@ -31,13 +31,14 @@ class JobBuilderMixin:
     def build_job(self, kind, database, params, job_id):
         from .. import dashboard_service as ds
 
+        if kind == "watch":
+            raise DashboardError("Dùng theo dõi dài hạn: Tạo lượt theo dõi hoặc main.py watch add / watch run.", "unsupported")
         if not isinstance(params, dict):
             raise DashboardError("params phải là object.")
         supported = {
             "collect": {"backend", "channels", "limit", "session", "jev", "jev_limit", "demo",
                         "linked_groups", "since", "until"},
             "linked_groups": {"channels", "session", "backend"},
-            "watch": {"channels", "session", "jev", "jev_limit", "minutes", "cycles", "once"},
             "classify": {"limit", "query", "username", "include_demo", "recheck", "message_ids"},
             "lookup": {"username", "limit", "backend", "session"},
             "search": {"keyword", "limit", "backend", "session"},
@@ -64,7 +65,7 @@ class JobBuilderMixin:
         argv, interpreter = [], sys.executable
         output = str(ds.JSON_DIR / f"dashboard_{job_id}.json")
         dbflag = ["--db", str(db)]
-        if kind in ("collect", "collect_analyze", "watch", "lookup", "search"):
+        if kind in ("collect", "collect_analyze", "lookup", "search"):
             demo = _boolean(p.setdefault("demo", False), "demo") if kind in ("collect", "collect_analyze") else False
             backend = p.setdefault("backend", "web" if demo else "api")
             if backend not in ("api", "web"):
@@ -79,43 +80,34 @@ class JobBuilderMixin:
                 interpreter = str(candidate)
             elif p.get("session"):
                 _text(p["session"], "session", 100)
-            if kind in ("collect", "collect_analyze", "watch"):
+            if kind in ("collect", "collect_analyze"):
                 p["channels"] = _text(p.get("channels", ""), "channels", 2000, not demo)
                 names = self._names(p["channels"]) if p["channels"] else []
                 argv = ["api" if backend == "api" else "web", *dbflag, "--out", output, "--no-photo", "--no-report"]
                 for name in names:
-                    argv += ["--watch" if kind == "watch" else "--channel", name]
-                if kind in ("collect", "collect_analyze"):
-                    p["limit"] = _integer(p.get("limit", 20), "limit", 1, 1000)
-                    p["linked_groups"] = _boolean(p.get("linked_groups", False), "linked_groups")
-                    argv += ["--limit", str(p["limit"])]
-                    bounds = {}
-                    for field in ("since", "until"):
-                        raw = p.get(field)
-                        if not raw:
-                            continue
-                        text = _text(raw, field, 40, True)
-                        try:
-                            bounds[field] = parse_boundary(text, end_of_day=field == "until")
-                        except ValueError:
-                            raise DashboardError(f"{field}: nhập ngày YYYY-MM-DD hoặc mốc ISO 8601.")
-                    if len(bounds) == 2 and bounds["since"] >= bounds["until"]:
-                        raise DashboardError("Ngày bắt đầu phải trước ngày kết thúc.")
-                    for field, moment in bounds.items():
-                        p[field] = moment.isoformat().replace("+00:00", "Z")
-                        argv += [f"--{field}", p[field]]
-                    if p["linked_groups"]:
-                        argv += ["--include-linked-groups"]
-                    if demo:
-                        argv += ["--demo"]
-                else:
-                    p["cycles"] = _integer(p.get("cycles", 0), "cycles", 0, 1000)
-                    p["once"] = _boolean(p.get("once", True), "once")
-                    argv += ["--cycles", str(p["cycles"])]
-                    if p["once"]:
-                        minutes = _integer(p.get("minutes", 5), "minutes", 1, 1440)
-                        p["minutes"] = minutes
-                        argv += ["--watch-once", "--interval", str(minutes * 60)]
+                    argv += ["--channel", name]
+                p["limit"] = _integer(p.get("limit", 20), "limit", 1, 1000)
+                p["linked_groups"] = _boolean(p.get("linked_groups", False), "linked_groups")
+                argv += ["--limit", str(p["limit"])]
+                bounds = {}
+                for field in ("since", "until"):
+                    raw = p.get(field)
+                    if not raw:
+                        continue
+                    text = _text(raw, field, 40, True)
+                    try:
+                        bounds[field] = parse_boundary(text, end_of_day=field == "until")
+                    except ValueError:
+                        raise DashboardError(f"{field}: nhập ngày YYYY-MM-DD hoặc mốc ISO 8601.")
+                if len(bounds) == 2 and bounds["since"] >= bounds["until"]:
+                    raise DashboardError("Ngày bắt đầu phải trước ngày kết thúc.")
+                for field, moment in bounds.items():
+                    p[field] = moment.isoformat().replace("+00:00", "Z")
+                    argv += [f"--{field}", p[field]]
+                if p["linked_groups"]:
+                    argv += ["--include-linked-groups"]
+                if demo:
+                    argv += ["--demo"]
                 p["jev"] = _boolean(p.get("jev", False), "jev")
                 p["jev_limit"] = _integer(p.get("jev_limit", 10), "jev_limit", 1, 1000)
                 if p["jev"]:
@@ -300,7 +292,7 @@ class JobBuilderMixin:
                 p[key] = _boolean(p.get(key, False), key)
                 if p[key]:
                     argv += ["--" + key.replace("_", "-")]
-        if kind in ("collect", "collect_analyze", "watch") and p["backend"] == "api":
+        if kind in ("collect", "collect_analyze") and p["backend"] == "api":
             argv += ["--non-interactive"]
         return ([interpreter, str(ds.PROJECT_ROOT / "main.py"), *argv] if kind != "db_backup" else None), p, db
 

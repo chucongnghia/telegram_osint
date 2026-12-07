@@ -180,6 +180,26 @@ def search_text(text: str) -> str:
     return " ".join(text.split())
 
 
+# Shared by collected-source browsing and durable watch eligibility.
+COLLECTED_SOURCE_SQL = """(
+    EXISTS (SELECT 1 FROM messages collected WHERE collected.entity_id=e.id)
+    OR EXISTS (SELECT 1 FROM group_summaries collected_summary WHERE collected_summary.entity_id=e.id)
+)"""
+
+
+def watch_source_rows(conn, source_id=None):
+    """Collected Telegram chats/channels, including legacy web channel rows."""
+    sql = f"""SELECT e.* FROM entities e WHERE {COLLECTED_SOURCE_SQL}
+        AND e.namespace='telegram'
+        AND lower(COALESCE(e.kind,'')) NOT IN ('user','bot')
+        AND e.peer_type IN ('channel','chat')"""
+    args = ()
+    if source_id is not None:
+        sql += " AND e.id=?"
+        args = (source_id,)
+    return [dict(row) for row in conn.execute(sql + " ORDER BY e.title COLLATE NOCASE,e.id", args)]
+
+
 def add_storage_arguments(parser, *, collection: bool = False) -> None:
     parser.add_argument("--db", default=os.environ.get("TELEGRAM_DB_PATH") or str(DEFAULT_DB),
                         metavar="FILE", help="SQLite database (mặc định data/telegram.sqlite3)")

@@ -60,6 +60,21 @@ class DashboardNoninteractiveTests(unittest.TestCase):
                 opened.assert_awaited_once_with(123, "fixture", interactive=False, session="fixture", bot=bot)
                 bot_opened.assert_not_awaited()
 
+    def test_live_watch_tip_only_for_simple_targeted_user_mode(self):
+        variants = ({}, {"watch_once": True}, {"cycles": 2}, {"media_dir": "fixture"},
+                    {"ocr": True}, {"jev": True}, {"watch": []}, {"bot": True})
+        for overrides in variants:
+            values = {"watch": ["@fixture"], "watch_once": False, "cycles": 0,
+                      "media_dir": None, "ocr": False, "jev": False}
+            values.update({key: value for key, value in overrides.items() if key != "bot"})
+            out = io.StringIO()
+            with self.subTest(overrides=overrides), redirect_stdout(out), \
+                    patch.object(api, "_run_watch", AsyncMock(return_value=0)) as run:
+                self.assertEqual(asyncio.run(api.run_watch(SimpleNamespace(**values), 123, "fixture",
+                                                           bot=overrides.get("bot", False))), 0)
+                run.assert_awaited_once()
+            self.assertEqual("main.py watch add" in out.getvalue(), not overrides)
+
     def test_collect_forwards_noninteractive_for_user_and_bot(self):
         for bot in (False, True):
             with self.subTest(bot=bot), redirect_stderr(io.StringIO()):

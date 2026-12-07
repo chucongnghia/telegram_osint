@@ -7,6 +7,8 @@ import re
 from datetime import datetime, timezone
 from urllib.parse import urlsplit
 
+from ..storage import COLLECTED_SOURCE_SQL as _COLLECTED_SOURCE_SQL
+
 
 MAX_BODY = 65536
 
@@ -18,22 +20,13 @@ IMAGE_OCR_TYPES = {ext: IMAGE_TYPES[ext] for ext in (".jpg", ".jpeg", ".png", ".
 
 MEDIA_TYPES = {**IMAGE_TYPES, **VIDEO_TYPES}
 
-# entities also holds search candidates, profiles and relationship metadata.
-# A source belongs to the collected list only once collection data exists.
-_COLLECTED_SOURCE_SQL = """(
-    EXISTS (SELECT 1 FROM messages collected WHERE collected.entity_id=e.id)
-    OR EXISTS (SELECT 1 FROM group_summaries collected_summary WHERE collected_summary.entity_id=e.id)
-)"""
-
 TERMINAL = {"succeeded", "failed", "cancelled"}
 
-LONG_JOB_KINDS = {"watch"}
+LONG_JOB_KINDS = set()
 
-LANE_WORKERS = {"short": 1, "long": 2}
+LANE_WORKERS = {"short": 1}
 
 CANCEL_GRACE_SECONDS = 3
-
-WATCH_CANCEL_GRACE_SECONDS = 20
 
 TERMINATE_GRACE_SECONDS = 2
 

@@ -13,7 +13,7 @@ export async function submitForm(event) {
   if (form.dataset.busy === 'true' || !form.reportValidity()) return;
   const kind = form.dataset.form;
   const params = values(form);
-  if (['collect', 'watch', 'lookup', 'search', 'collect-search', 'download'].includes(kind)) {
+  if (['collect', 'lookup', 'search', 'collect-search', 'download'].includes(kind)) {
     // Ignore stale controls; Telegram connection choices belong to the server.
     delete params.backend; delete params.session;
   }
@@ -24,6 +24,7 @@ export async function submitForm(event) {
   const errorNode = $('[data-form-error]', form);
   if (errorNode) { errorNode.hidden = true; errorNode.textContent = ''; }
   if (kind === 'message-analyze') { await submitMessageAnalysis(form, params); return; }
+  if (kind === 'watch') { formError(form, 'Dùng Tạo lượt theo dõi để theo dõi dài hạn.'); return; }
   if (kind === 'watch-create') { await submitWatchCreate(form, params); return; }
   const config = state.bootstrap?.config || {};
   let visionBody = null;
@@ -130,22 +131,9 @@ export async function submitForm(event) {
     if (!window.confirm('Tìm nguồn bằng Telegram API?\nTác vụ dùng mạng và phiên CLI đã đăng nhập; kết quả được lưu vào cơ sở dữ liệu đang chọn.')) return;
     searchParams = { keyword, limit };
   } else {
-    if (['collect', 'watch'].includes(kind)) {
+    if (kind === 'collect') {
       params.channels = String(params.channels || '').trim();
       if (!lines(params.channels).length) { formError(form, 'Nhập ít nhất một kênh hoặc nhóm công khai.'); return; }
-      if (kind === 'watch') {
-        delete params.limit; delete params.backend;
-        const infinite = $('[name="infinite"]', form)?.checked === true;
-        delete params.infinite; // UI-only checkbox; the API accepts once instead.
-        params.once = !infinite;
-        params.cycles = Number(params.cycles);
-        if (!Number.isInteger(params.cycles) || params.cycles < 0 || params.cycles > 1000) { formError(form, 'Số tin mới phải là 0..1000 (0 = không giới hạn).'); return; }
-        if (infinite) { delete params.minutes; }
-        else {
-          params.minutes = Number(params.minutes);
-          if (!Number.isInteger(params.minutes) || params.minutes < 1 || params.minutes > 1440) { formError(form, 'Cửa sổ theo dõi phải là 1..1440 phút.'); return; }
-        }
-      }
     }
     if (kind === 'download') {
       let url;
@@ -227,17 +215,12 @@ export async function submitForm(event) {
   finally { delete form.dataset.busy; if (submit) { submit.disabled = false; submit.removeAttribute('aria-busy'); } }
 }
 export function syncFormOptions() {
-  for (const prefix of ['collect', 'watch']) {
+  for (const prefix of ['collect']) {
     const form = $(`form[data-form="${prefix}"]`);
     if (!form) continue;
     const enabled = $('[name="jev"]', form)?.checked;
     const budgetInput = $('[name="jev_limit"]', form);
     if (budgetInput) budgetInput.disabled = !enabled;
-    if (prefix === 'watch') {
-      const infinite = $('[name="infinite"]', form)?.checked === true;
-      const minutes = $('[name="minutes"]', form);
-      if (minutes) minutes.disabled = infinite;
-    }
     const budget = $('[name="jev_limit"]', form)?.value || 10;
     const note = $(`[data-budget="${prefix}"]`, form);
     if (note) note.textContent = enabled ? `Ngân sách Jev: tối đa ${number(budget)} yêu cầu trong lần chạy này. Có thể phát sinh chi phí.` : 'Jev đang tắt. Không gửi yêu cầu phân loại mô hình trong tác vụ này.';

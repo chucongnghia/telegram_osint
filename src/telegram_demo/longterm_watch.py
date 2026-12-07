@@ -4,6 +4,8 @@ One manager owns one lazy worker thread/event loop and at most one connected
 client. ``connection_factory(session)`` may return a client (or ``(client, error)``)
 synchronously or asynchronously; it exists for offline tests/embedding. Clients
 must provide get_entity, iter_messages and disconnect, as Telethon does.
+An advisory sidecar lease permits only one worker per store. Optional Telegram
+updates only wake that worker; polling remains the sole message ingestion path.
 
 Collection runs use a deterministic import_key before the dashboard receipt is
 committed. If the process dies between those two databases, replay reuses the
@@ -14,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import closing
+import fcntl
 import inspect
 import json
 import math
@@ -132,10 +135,26 @@ async def _connect(session: str):
 
 
 class WatchManager:
-    """Own durable watches; backoff(attempt) optionally supplies retry seconds."""
+    """Own durable watches; backoff(attempt) optionally supplies retry seconds.
 
-    def __init__(self, store_path, *, connection_factory=None, poll_seconds=3,
-                 auto_resume: bool = False, backoff=None):
+    run_workers=False opens a store-only management client. A foreground runner
+    may set database_name to scope recovery and scheduling to one collection DB;
+    the dashboard's default runner handles every collection DB in this store.
+    """
+
+    def __init__(self, store_path, *, connection_factory=None, poll_seconds=3, event_poll_seconds=30,
+                 auto_resume: bool = False, backoff=None, run_workers: bool = True,
+                 database_name: str | None = None):
+        # Management clients only mutate durable intent. They neither recover
+        # interrupted rows nor claim the lease/start a Telegram connection.
+        self._run_workers = run_workers
+        self._database_name = database_name
+        self._poll_seconds = float(poll_seconds)
+        self._event_poll_seconds = float(event_poll_seconds)
+        for name, seconds in (("poll_seconds", self._poll_seconds),
+                              ("event_poll_seconds", self._event_poll_seconds)):
+            if not math.isfinite(seconds) or seconds <= 0:
+                raise ValueError(f"{name} must be positive and finite")
         self.store_path = Path(store_path).expanduser().resolve()
         self.store_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         fd = os.open(self.store_path, os.O_CREAT | os.O_RDWR, 0o600)
@@ -155,17 +174,8 @@ class WatchManager:
                                      ("auto_resume", "INTEGER NOT NULL DEFAULT 0")):
                 if name not in columns:
                     self._store.execute(f"ALTER TABLE longterm_watches ADD COLUMN {name} {definition}")
-            self._store.execute(
-                "UPDATE longterm_watches SET status='paused',phase='interrupted',desired=0,"
-                "auto_resume=CASE WHEN desired=1 THEN 1 ELSE 0 END,"
-                "error='interrupted',retry_at=NULL,updated_at=? WHERE status IN (?,?,?,?)",
-                (_now(), *_ACTIVE))
-            self._store.execute("UPDATE longterm_watches SET auto_resume=0 WHERE status='error'")
         self._factory = connection_factory or _connect
-        self._poll_seconds = float(poll_seconds)
-        if not math.isfinite(self._poll_seconds) or self._poll_seconds <= 0:
-            self._store.close()
-            raise ValueError("poll_seconds must be positive and finite")
+        self._runner_fd = None
         self._closed = False
         self._thread = None
         self._loop = None
@@ -175,16 +185,91 @@ class WatchManager:
         self._client = None
         self._client_session = None
         self._disconnect_failed = False
+        self._event_handler = None
+        self._event_builder = None
+        self._resolved_peers = {}
+        self._event_watches = {}
+        self._event_pending = set()
         self._due = {}
         self._backoff = backoff or _backoff
         self._retry_counts = {row["id"]: row["retry_count"] or 0 for row in self._store.execute(
             "SELECT id,retry_count FROM longterm_watches")}
-        if auto_resume:
-            rows = self._store.execute("SELECT * FROM longterm_watches WHERE auto_resume=1").fetchall()
-            for row in rows:
-                self._resume_watch(row, reset_retry=False)
-            if any(self._running(row["id"]) for row in rows):
-                self._start()
+        # Recovery is a runner operation too: opening a second dashboard must
+        # never interrupt watches owned by a live worker in another manager.
+        try:
+            if self._run_workers and self._acquire_runner_lock():
+                with self._store:
+                    self._store.execute(
+                        "UPDATE longterm_watches SET status='paused',phase='interrupted',desired=0,"
+                        "auto_resume=CASE WHEN desired=1 THEN 1 ELSE 0 END,"
+                        "error='interrupted',retry_at=NULL,updated_at=? WHERE status IN (?,?,?,?)"
+                        + self._scope_sql(), (_now(), *_ACTIVE, *self._scope_args()))
+                    self._store.execute("UPDATE longterm_watches SET auto_resume=0 WHERE status='error'"
+                                        + self._scope_sql(), self._scope_args())
+                if auto_resume:
+                    rows = self._store.execute("SELECT * FROM longterm_watches WHERE auto_resume=1"
+                                               + self._scope_sql(), self._scope_args()).fetchall()
+                    for row in rows:
+                        self._resume_watch(row, reset_retry=False)
+                    if any(self._running(row["id"]) for row in rows):
+                        self._start()
+        except BaseException:
+            self._release_runner_lock()
+            self._store.close()
+            raise
+        finally:
+            if self._thread is None:
+                self._release_runner_lock()
+
+    def _acquire_runner_lock(self):
+        if self._runner_fd is not None:
+            return True
+        # Separate from JobStore's lease on the database inode. Never unlink
+        # this file: a replacement inode would allow two simultaneous owners.
+        fd = os.open(str(self.store_path) + ".watch-lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+        try:
+            os.fchmod(fd, 0o600)
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            os.close(fd)
+            return False
+        except BaseException:
+            os.close(fd)
+            raise
+        self._runner_fd = fd
+        return True
+
+    def _scope_sql(self):
+        return " AND database_name=?" if self._database_name is not None else ""
+
+    def _scope_args(self):
+        return (self._database_name,) if self._database_name is not None else ()
+
+    def start(self):
+        """Keep a foreground runner alive, including while no watches exist."""
+        self._start()
+        return self.runner_status()
+
+    def _release_runner_lock(self):
+        if self._runner_fd is not None:
+            os.close(self._runner_fd)
+            self._runner_fd = None
+
+    def runner_status(self) -> str:
+        """Return 'here', 'elsewhere', or 'idle' without starting a worker."""
+        with self._lock:
+            if self._closed:
+                return "idle"
+            if self._runner_fd is not None:
+                return "here"
+            if not self._acquire_runner_lock():
+                return "elsewhere"
+            self._release_runner_lock()
+            return "idle"
+
+    @property
+    def runner_active_elsewhere(self) -> bool:
+        return self.runner_status() == "elsewhere"
 
     def _check_open(self):
         if self._closed:
@@ -223,10 +308,21 @@ class WatchManager:
             self._loop.call_soon_threadsafe(wake)
 
     def _start(self):
-        if self._thread is None:
-            self._thread = threading.Thread(target=self._thread_main, name="telegram-longterm-watch", daemon=True)
-            self._thread.start()
-        self._notify()
+        with self._lock:
+            self._check_open()
+            if not self._run_workers:
+                return
+            if self._thread is None or not self._thread.is_alive():
+                if not self._acquire_runner_lock():
+                    return
+                self._thread = threading.Thread(target=self._thread_main, name="telegram-longterm-watch", daemon=True)
+                try:
+                    self._thread.start()
+                except BaseException:
+                    self._thread = None
+                    self._release_runner_lock()
+                    raise
+            self._notify()
 
     def create(self, database: Path, database_name: str, source: dict, since: str, session: str = '') -> dict:
         since = _date(since).isoformat()
@@ -279,6 +375,7 @@ class WatchManager:
                         "UPDATE longterm_watches SET desired=0,status=?,auto_resume=0,retry_at=NULL,updated_at=? WHERE id=?",
                         ("pausing" if current else "paused", _now(), watch_id))
                 self._notify(cancel=current)
+                self._refresh_event_watches()
             return self._snapshot(self._row(watch_id, database_name))
 
     def resume(self, watch_id: str, database_name: str) -> dict:
@@ -331,6 +428,7 @@ class WatchManager:
                         "UPDATE longterm_watches SET desired=0,status=?,auto_resume=0,retry_at=NULL,updated_at=? WHERE id=?",
                         ("pausing" if current else "paused", _now(), watch_id))
                 self._notify(cancel=current)
+                self._refresh_event_watches()
                 self._idle.wait_for(lambda: self._current != watch_id or self._closed,
                                     timeout=_DELETE_TIMEOUT_SECONDS)
                 self._check_open()
@@ -343,6 +441,8 @@ class WatchManager:
                     self._store.execute("DELETE FROM longterm_watches WHERE id=? AND database_name=?",
                                         (watch_id, database_name))
                 self._due.pop(watch_id, None)
+                self._resolved_peers.pop(watch_id, None)
+                self._event_pending.discard(watch_id)
                 self._retry_counts.pop(watch_id, None)
                 return {"deleted": True, "id": watch_id}
             finally:
@@ -354,18 +454,24 @@ class WatchManager:
                 return
             self._closed = True
             self._idle.notify_all()
-            with self._store:
-                self._store.execute(
-                    "UPDATE longterm_watches SET auto_resume=CASE WHEN desired=1 THEN 1 ELSE 0 END,"
-                    "desired=0,status=CASE WHEN id=? THEN 'pausing' ELSE 'paused' END,"
-                    "phase='interrupted',error='interrupted',"
-                    "updated_at=?,retry_at=NULL WHERE status IN (?,?,?,?)", (self._current, _now(), *_ACTIVE))
+            if self._runner_fd is not None:
+                self._interrupt_on_close()
             self._notify(cancel=True)
             thread = self._thread
         if thread is not None:
             thread.join()  # No 'paused'/closed claim while a commit is still running.
         with self._lock:
+            self._release_runner_lock()
             self._store.close()
+
+    def _interrupt_on_close(self):
+        with self._store:
+            self._store.execute(
+                "UPDATE longterm_watches SET auto_resume=CASE WHEN desired=1 THEN 1 ELSE 0 END,"
+                "desired=0,status=CASE WHEN id=? THEN 'pausing' ELSE 'paused' END,"
+                "phase='interrupted',error='interrupted',"
+                "updated_at=?,retry_at=NULL WHERE status IN (?,?,?,?)" + self._scope_sql(),
+                (self._current, _now(), *_ACTIVE, *self._scope_args()))
 
     def _update(self, watch_id, **values):
         with self._lock, self._store:
@@ -379,9 +485,89 @@ class WatchManager:
             return not self._closed and row is not None and row["desired"] and row["status"] != "pausing"
 
     def _thread_main(self):
-        asyncio.run(self._run())
+        try:
+            asyncio.run(self._run())
+        finally:
+            with self._lock:
+                self._release_runner_lock()
+
+    def _register_events(self):
+        client = self._client
+        if not (callable(getattr(client, "add_event_handler", None)) and
+                callable(getattr(client, "remove_event_handler", None))):
+            return
+        try:
+            from telethon import events
+            builder = events.NewMessage()  # No static chat filter to become stale.
+        except ImportError:
+            return
+
+        async def hint(event):
+            try:
+                chat_id = event.chat_id  # Never inspect event.message or its content.
+                with self._lock:
+                    if self._closed or self._event_handler is not hint:
+                        return
+                    if chat_id not in self._event_watches:
+                        return
+                    loop = self._loop
+                if loop is not None:
+                    loop.call_soon_threadsafe(wake_chat, chat_id)
+            except Exception:
+                pass  # Update delivery must never fail because of a watch hint.
+
+        def wake_chat(chat_id):
+            try:
+                with self._lock:
+                    if self._closed or self._event_handler is not hint:
+                        return
+                    for watch_id in self._event_watches.get(chat_id, ()):
+                        row = self._store.execute(
+                            "SELECT desired,status,retry_at FROM longterm_watches WHERE id=?", (watch_id,)).fetchone()
+                        # Recheck durable intent: pause/delete may have won the
+                        # race, including in another process. Preserve RPC waits.
+                        if row is not None and row["desired"] and row["status"] != "pausing" and not row["retry_at"]:
+                            self._due[watch_id] = 0
+                            self._event_pending.add(watch_id)
+                            if self._wake is not None:
+                                self._wake.set()
+            except Exception:
+                pass
+
+        with self._lock:
+            self._event_handler, self._event_builder = hint, builder
+        try:
+            client.add_event_handler(hint, builder)
+        except Exception:
+            self._unregister_events()  # Poll normally if optional updates fail.
+
+    def _unregister_events(self):
+        with self._lock:
+            handler, builder = self._event_handler, self._event_builder
+            self._event_handler, self._event_builder = None, None
+            self._resolved_peers.clear()
+            self._event_watches.clear()
+            self._event_pending.clear()
+        if handler is not None:
+            try:
+                self._client.remove_event_handler(handler, builder)
+            except Exception:
+                pass  # A late callback is inert even if removal itself fails.
+
+    def _refresh_event_watches(self):
+        with self._lock:
+            watches = {}
+            if self._event_handler is not None:
+                for row in self._store.execute(
+                        "SELECT id FROM longterm_watches WHERE desired=1 AND status!='pausing' AND session=?",
+                        (self._client_session,)):
+                    peer = self._resolved_peers.get(row["id"])
+                    if peer is not None:
+                        watches.setdefault(peer, set()).add(row["id"])
+            self._event_watches = watches
 
     async def _disconnect(self):
+        self._unregister_events()
         if self._client is None:
             return True
         try:
@@ -404,21 +590,36 @@ class WatchManager:
             while not self._closed:
                 self._wake.clear()
                 with self._lock:
+                    self._refresh_event_watches()
                     rows = self._store.execute(
-                        "SELECT * FROM longterm_watches WHERE desired=1 ORDER BY started_at,id").fetchall()
+                        "SELECT * FROM longterm_watches WHERE desired=1" + self._scope_sql()
+                        + " ORDER BY started_at,id", self._scope_args()).fetchall()
                 for row in rows:
                     if self._closed:
                         break
                     watch_id = row["id"]
                     with self._lock:
+                        # A store-only client may have resumed this watch while
+                        # this runner retained an old polling/backoff deadline.
+                        if row["status"] == "queued" and not row["retry_at"]:
+                            self._due.pop(watch_id, None)
+                            self._retry_counts[watch_id] = row["retry_count"] or 0
                         if not self._running(watch_id) or self._due.get(watch_id, 0) > time.monotonic():
                             continue
                         self._current = watch_id
+                        self._event_pending.discard(watch_id)
                         self._task = asyncio.create_task(self._tick(row))
                         task = self._task
                     try:
                         full = await task
-                        self._due[watch_id] = time.monotonic() + (0 if full else self._poll_seconds)
+                        # A hint arriving during a fetch deserves another turn;
+                        # do not overwrite it with the fallback deadline.
+                        with self._lock:
+                            immediate = full or watch_id in self._event_pending
+                            self._event_pending.discard(watch_id)
+                            interval = (self._event_poll_seconds if self._event_handler is not None
+                                        else self._poll_seconds)
+                            self._due[watch_id] = time.monotonic() + (0 if immediate else interval)
                     except asyncio.CancelledError:
                         pass
                     except Exception as exc:
@@ -459,7 +660,8 @@ class WatchManager:
                             self._current, self._task = None, None
                             self._idle.notify_all()
                 with self._lock:
-                    active = self._store.execute("SELECT COUNT(*) FROM longterm_watches WHERE desired=1").fetchone()[0]
+                    active = self._store.execute("SELECT COUNT(*) FROM longterm_watches WHERE desired=1"
+                                                 + self._scope_sql(), self._scope_args()).fetchone()[0]
                 if not active and not self._disconnect_failed:
                     await self._disconnect()
                 if self._closed:
@@ -474,7 +676,8 @@ class WatchManager:
             await self._disconnect()
             with self._lock:
                 with self._store:
-                    self._store.execute("UPDATE longterm_watches SET status='paused',desired=0,updated_at=? WHERE status IN (?,?,?,?)", (_now(), *_ACTIVE))
+                    self._store.execute("UPDATE longterm_watches SET status='paused',desired=0,updated_at=? WHERE status IN (?,?,?,?)"
+                                        + self._scope_sql(), (_now(), *_ACTIVE, *self._scope_args()))
                 self._current, self._task = None, None
                 self._loop, self._wake = None, None
                 self._idle.notify_all()
@@ -499,6 +702,11 @@ class WatchManager:
         if tid is None:
             source["telegram_id"] = str(resolved_id)
             self._update(row["id"], source_json=json.dumps(source))
+        if self._event_handler is not None:
+            from telethon.utils import get_peer_id
+            with self._lock:
+                self._resolved_peers[row["id"]] = get_peer_id(_typed_peer(resolved_type, resolved_id))
+                self._refresh_event_watches()
         return entity, source
 
     def _preflight(self, row):
@@ -549,6 +757,7 @@ class WatchManager:
             if result is None:
                 raise RuntimeError("connection_failed")
             self._client, self._client_session = result, row["session"]
+            self._register_events()
         entity, source = await self._resolve(self._client, row)
         self._preflight(row)  # Source/database may disappear while resolving.
         since = _date(row["since"])

@@ -6,8 +6,6 @@ import json
 import os
 import re
 import shutil
-import sqlite3
-from contextlib import closing
 from urllib.parse import urlsplit
 
 from .common import (
@@ -250,38 +248,10 @@ class SettingsMixin:
 
     def _session(self, raw):
         from .. import dashboard_service as ds
+        from ..watch_sessions import watch_session
 
         raw = _text(raw, "session", 100)
-        sessions = self.config()["sessions"]
-        if not raw:
-            # Prefer the CLI default, then the most recently used user session.
-            # Inspect only auth-key presence, never return or log key material.
-            candidates = []
-            for name in sessions:
-                if name == "tg_session" or name.startswith("tg_session_"):
-                    path = ds.SESSIONS_DIR / f"{name}.session"
-                    try:
-                        if path.is_file() and not path.is_symlink():
-                            candidates.append((name, path, path.stat().st_mtime_ns))
-                    except OSError:
-                        continue
-            candidates.sort(key=lambda item: (item[0] != "tg_session", -item[2], item[0]))
-            for name, path, _ in candidates:
-                try:
-                    with closing(sqlite3.connect(path.absolute().as_uri() + "?mode=ro", uri=True, timeout=1)) as conn:
-                        authenticated = conn.execute(
-                            "SELECT 1 FROM sessions WHERE auth_key IS NOT NULL AND length(auth_key)>0 LIMIT 1"
-                        ).fetchone()
-                    if authenticated:
-                        return name
-                except (sqlite3.Error, OSError):
-                    continue
-            raise DashboardError(
-                "Chưa có phiên Telegram đã đăng nhập. Chạy main.py api --login bằng CLI rồi thử lại.",
-                "session_required", 409)
-        if not re.fullmatch(r"[A-Za-z0-9_-]{1,100}", raw) or raw not in sessions:
-            raise DashboardError("Phiên Telegram không tồn tại; đăng nhập lại bằng CLI rồi thử lại.", "session_required", 409)
-        if not (raw == "tg_session" or raw.startswith("tg_session_")):
-            # Existing CLI prepends tg_session_ to arbitrary names.
-            raise DashboardError("Tên phiên chưa được CLI hỗ trợ trực tiếp; cần dùng phiên tg_session*.", "session_required", 409)
-        return raw
+        try:
+            return watch_session(ds.SESSIONS_DIR, raw)
+        except ValueError as exc:
+            raise DashboardError(str(exc), "session_required", 409) from None

@@ -7,11 +7,12 @@ luận pháp lý; người có thẩm quyền phải duyệt.
 
 > Bắt đầu nhanh tại [README](<../README.md>). Các lệnh dưới đây chạy từ thư mục gốc
 > project, qua [điểm vào chung](<../main.py>): `web`, `api`, `groups`, `search`,
-> `profile`, `db`, `classify`, `video`, `image`, `download`, `dashboard`. Dùng [`python3 main.py COMMAND --help`](<../main.py>) để xem cờ.
+> `profile`, `db`, `classify`, `video`, `image`, `download`, `dashboard`, `watch`. Dùng [`python3 main.py COMMAND --help`](<../main.py>) để xem cờ.
 > Không còn script CLI ở thư mục gốc; mã triển khai nằm trong [gói nguồn](<../src/telegram_demo/>).
 
 ## Mục lục
 
+- [Theo dõi dài hạn (watch)](#theo-dõi-dài-hạn-watch)
 - [Dashboard trình duyệt: `python3 main.py dashboard --open`](<DASHBOARD.md>)
 - [Phân tích video: FFmpeg → Whisper/thị giác → Jev](<VIDEO.md>)
 - [Bảy nhãn Jev và ba mức heuristic](#bảy-nhãn-jev-và-ba-mức-heuristic)
@@ -28,6 +29,62 @@ luận pháp lý; người có thẩm quyền phải duyệt.
 - [Telegram API và đăng nhập](#hai-cách-thu-thập-chọn-1-hoặc-dùng-cả-hai)
 - [Phiên đăng nhập](#phiên-lưu-ở-đâu-và-phân-biệt-bot-với-tài-khoản-người-dùng)
 - [Tìm group kín](#tìm-group-kín-groups)
+
+## Theo dõi dài hạn (watch)
+
+`python3 main.py watch` dùng cùng WatchManager và kho trạng thái
+`data/dashboard.sqlite3` với dashboard. Lượt tạo ở CLI xuất hiện trong dashboard
+và có thể dừng, tiếp tục hoặc xóa từ cả hai nơi. `--db` chọn database thu thập;
+lượt được nhóm theo tên file database, giống dashboard. Dùng cùng đường dẫn
+`--db` ở cả hai nơi (mặc định `data/telegram.sqlite3`).
+
+```bash
+# Thu thập nguồn một lần trước khi tạo lượt; đăng nhập bằng api --login nếu cần.
+python3 main.py api --channel @tenkenh --limit 1
+python3 main.py watch add @tenkenh --since now
+python3 main.py watch --db data/telegram.sqlite3 add https://t.me/tenkenh --since 2026-01-01T00:00:00Z --session tg_session
+python3 main.py watch list
+python3 main.py watch run
+python3 main.py watch pause ab12cd34
+python3 main.py watch resume ab12cd34
+python3 main.py watch delete ab12cd34          # chỉ xem trước
+python3 main.py watch delete ab12cd34 --yes    # xóa lượt; giữ tin đã thu thập
+```
+
+`SOURCE` nhận @username, link t.me hoặc ID **nội bộ của nguồn trong SQLite**
+(không phải Telegram ID). Chỉ kênh/nhóm Telegram đã có tin hoặc tổng kết thu thập
+mới đủ điều kiện; hồ sơ người dùng, bot và ứng viên tìm kiếm chưa thu thập bị từ chối.
+`--since` là `now` hoặc thời điểm ISO có múi giờ, không trong tương lai.
+`--session` nhận tên phiên người dùng có sẵn trong `sessions/`, ví dụ
+`tg_session_phu`; bỏ trống ưu tiên phiên mặc định đã đăng nhập, rồi phiên người dùng
+đã đăng nhập được dùng gần nhất. Lệnh không hỏi OTP hay tạo phiên mới.
+ID lượt trong các lệnh quản lý có thể là tiền tố đủ dài để không trùng lượt khác.
+
+`add` và `resume` ghi ý định vào kho; cần dashboard hoặc `watch run` để thực sự
+thu thập. Mỗi kho chỉ có **một runner tại một thời điểm**. Nếu dashboard hoặc một
+`watch run` khác đã giữ khóa, `watch run` thông báo rồi thoát thành công; các lệnh
+quản lý vẫn cập nhật kho để runner nhận thay đổi. `watch run` chạy foreground và
+chỉ xử lý các lượt của `--db` đã chọn. Ctrl+C/SIGTERM đóng kết nối và giữ mốc tiếp tục.
+
+Runner lấy bù lịch sử từ `--since` theo thứ tự cũ đến mới, tối đa 100 tin mỗi đợt,
+sau đó dùng sự kiện tin mới làm tín hiệu đánh thức và polling làm nguồn thu thập
+chính xác: **tin mới thường về trong vài giây; dự phòng kiểm tra mỗi 30 s** khi
+nhận được sự kiện Telegram. Nếu client không hỗ trợ sự kiện, kiểm tra mỗi 3 s.
+CLI in tiến độ khoảng mỗi 2 s khi bộ đếm đổi, chỉ kèm đoạn tin cuối tối đa 80 ký tự.
+Không tải media, OCR, chạy Jev hay tự tham gia nhóm.
+
+Khi runner được khởi động lại (`watch run`, hoặc dashboard khởi tạo WatchManager
+khi mở danh sách/thao tác theo dõi), các lượt đang chạy trước lúc tắt sẽ tự tiếp tục
+từ mốc bền vững. Lượt đã chủ động pause hoặc lỗi kết thúc không tự chạy lại.
+FloodWait chờ theo thời gian Telegram trả về; lỗi mạng tạm thời thử lại với
+backoff có jitter (khoảng 5 s đến tối đa 15 phút), dừng sau 20 lỗi mạng liên tiếp.
+Lỗi phiên/quyền truy cập/nguồn cần xử lý nguyên nhân rồi `resume`.
+
+Dùng **`api --watch` cho chế độ trực tiếp/ngắn hạn** khi cần tài khoản bot,
+theo dõi mọi hội thoại, tải media/OCR/Jev ngay trên từng tin, hoặc
+`--watch-once`/`--cycles`. Chế độ này nhận sự kiện trong tiến trình, không dùng
+mốc tự tiếp tục của watch dài hạn; hãy dùng `watch add` + `watch run` cho nhu cầu
+thu thập bền vững thông thường.
 
 ## Bản đầu: tin nhắn văn bản → Jev → SQLite
 
@@ -388,7 +445,7 @@ Chạy qua dispatcher với tên lệnh ở cột mô tả.
 
 | File | Việc |
 |---|---|
-| [main.py](<../main.py>) | Điểm vào chung: `web`, `api`, `groups`, `search`, `profile`, `db`, `classify`, `video`, `image`, `download`, `dashboard`. |
+| [main.py](<../main.py>) | Điểm vào chung: `web`, `api`, `groups`, `search`, `profile`, `db`, `classify`, `video`, `image`, `download`, `dashboard`, `watch`. |
 | [paths.py](<../src/telegram_demo/paths.py>) | Neo đường dẫn mặc định theo `PROJECT_ROOT`. |
 | [`keyword_usernames.py`](<../src/telegram_demo/cli/keyword_usernames.py>) | `search` — **Chức năng 1, tách riêng**: nhập keyword → in danh sách username liên quan. |
 | [`username_info.py`](<../src/telegram_demo/cli/username_info.py>) | `profile` — **Chức năng 2, tách riêng**: nhập username → in thông tin tài khoản đó. |
@@ -662,7 +719,7 @@ python3 main.py db --db data/telegram.sqlite3 prune --job-files --messages-older
 
 Khuyến nghị đặt lịch định kỳ `python3 main.py db prune --messages-older-than 180 --yes`, đồng thời giữ khoảng 3 backup theo nhu cầu vận hành. Chạy bản xem trước để kiểm tra phạm vi trước khi đặt lịch. Backup và bản xuất độc lập cũng chứa dữ liệu cũ nên cần lịch dọn riêng tương ứng.
 
-Dashboard tự xóa JSON tạm của các tác vụ `collect`, `collect_analyze`, `linked_groups`, `watch`, `lookup`, `search` có `--db` sau khi worker kết thúc, kể cả lỗi/hủy; kết quả đã lưu được đọc từ SQLite, nhật ký từ kho tác vụ. Để chủ động giữ bản JSON, đặt `TG_DASHBOARD_KEEP_JOB_JSON=1` trước khi khởi động dashboard. Biến này chỉ tắt dọn tự động; `db prune --job-files --yes` vẫn dọn file cũ theo yêu cầu. Nếu tiến trình bị kill/mất điện trước khi dọn, dùng lệnh này để dọn phần còn sót.
+Dashboard tự xóa JSON tạm của các tác vụ `collect`, `collect_analyze`, `linked_groups`, `lookup`, `search` có `--db` sau khi worker kết thúc, kể cả lỗi/hủy; kết quả đã lưu được đọc từ SQLite, nhật ký từ kho tác vụ. Để chủ động giữ bản JSON, đặt `TG_DASHBOARD_KEEP_JOB_JSON=1` trước khi khởi động dashboard. Biến này chỉ tắt dọn tự động; `db prune --job-files --yes` vẫn dọn file cũ theo yêu cầu. Nếu tiến trình bị kill/mất điện trước khi dọn, dùng lệnh này để dọn phần còn sót.
 
 ### Chức năng 2 — `profile`: username hoặc ID → thông tin tài khoản
 
@@ -784,7 +841,7 @@ python3 -m unittest discover -s tests -v      # không cần mạng, không cầ
 Mốc sau thêm tải video theo link, **trước tích hợp Jev vào collector**: **284 test thành công**
 trong venv API; Python hệ thống chạy cùng 284 test với 1 test cần Telethon được bỏ qua.
 Đây là số liệu lịch sử, không phải tổng suite sau tích hợp mới. Trong đó [19 test bố cục](<../tests/test_layout.py>)
-kiểm tra launcher (hiện gồm 11 CLI), import động, thư mục làm việc khác, mặc định DB/JSON/ảnh/
+kiểm tra launcher (hiện gồm 13 CLI), import động, thư mục làm việc khác, mặc định DB/JSON/ảnh/
 phiên đăng nhập và cách giữ nguyên đường dẫn tuỳ chỉnh. Các test không gọi API có phí.
 [85 test video](<../tests/test_video_pipeline.py>) bao gồm FFmpeg/Whisper/vision giả lập,
 HTTP loopback cục bộ, migration v1/v2 → v3, cache/partial/error, evidence và bridge.

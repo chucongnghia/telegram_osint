@@ -33,7 +33,6 @@ from .common import (
     TERMINAL,
     TERMINATE_GRACE_SECONDS,
     VIDEO_TYPES,
-    WATCH_CANCEL_GRACE_SECONDS,
     WORKER_POLL_SECONDS,
     _now,
     _number_text,
@@ -536,9 +535,7 @@ class JobsMixin:
             pass
 
     def _finish_cancel(self, job_id, process):
-        with self._lock:
-            grace = (WATCH_CANCEL_GRACE_SECONDS if self._jobs.get(job_id, {}).get("kind") == "watch"
-                     else CANCEL_GRACE_SECONDS)
+        grace = CANCEL_GRACE_SECONDS
         for sig, timeout in ((None, grace), (signal.SIGTERM, TERMINATE_GRACE_SECONDS),
                              (signal.SIGKILL, KILL_GRACE_SECONDS)):
             with self._lock:
@@ -576,7 +573,7 @@ class JobsMixin:
             ids = [j["id"] for j in self._jobs.values() if j["status"] not in TERMINAL]
         for job_id in ids:
             self.cancel(job_id)
-        deadline = time.monotonic() + max(WATCH_CANCEL_GRACE_SECONDS, CANCEL_GRACE_SECONDS) + \
+        deadline = time.monotonic() + CANCEL_GRACE_SECONDS + \
             TERMINATE_GRACE_SECONDS + KILL_GRACE_SECONDS + WORKER_POLL_SECONDS + 1
         for workers in self._workers.values():
             for worker in workers:

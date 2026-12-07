@@ -909,6 +909,13 @@ def _flush_watch(path, records, backend, pending):
 
 async def run_watch(args, api_id: int, api_hash: str, bot: bool = False) -> int:
     """Treat SIGTERM and SIGINT as one graceful watch cancellation."""
+    if (not bot and getattr(args, "watch", None)
+            and not any(getattr(args, name, False) for name in
+                        ("watch_once", "cycles", "media_dir", "ocr", "jev"))):
+        import shlex
+        target = shlex.quote(str(args.watch[0]))
+        print(f"[i] Để theo dõi bền vững qua lần khởi động lại, dùng: "
+              f"python3 main.py watch add {target} --since now && python3 main.py watch run")
     loop = asyncio.get_running_loop()
     previous = {}
     stopped = asyncio.Event()
@@ -1399,7 +1406,7 @@ def _main() -> int:
                    help="OCR cục bộ ảnh đã tải (cần --media-dir, Tesseract vie+eng và "
                         "FFmpeg/FFprobe); không tự tải model, chấm lại điểm")
     p.add_argument("--watch", action="append", metavar="@KENH/NHOM",
-                   help="theo dõi tin nhắn MỚI (lặp lại được; bỏ trống = mọi hội thoại)")
+                   help="theo dõi trực tiếp/ngắn hạn tin MỚI; dài hạn dùng main.py watch (lặp lại được)")
     p.add_argument("--watch-once", action="store_true",
                    help="chờ tối đa --interval giây rồi thoát, không theo dõi mãi")
     p.add_argument("--interval", type=int, default=60,

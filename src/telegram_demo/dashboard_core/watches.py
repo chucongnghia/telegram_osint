@@ -5,23 +5,13 @@ import re
 import sqlite3
 from datetime import datetime, timezone
 
-from .common import DashboardError, _COLLECTED_SOURCE_SQL, _integer, _now, _text
+from ..storage import watch_source_rows
+
+from .common import DashboardError, _integer, _now, _text
 
 
 class WatchesMixin:
-    @staticmethod
-    def _watch_source_rows(conn, source_id=None):
-        # Profiles/search candidates are not collected sources. Legacy web rows
-        # may have kind=unknown but still carry the channel peer type.
-        sql = f"""SELECT e.* FROM entities e WHERE {_COLLECTED_SOURCE_SQL}
-            AND e.namespace='telegram'
-            AND lower(COALESCE(e.kind,'')) NOT IN ('user','bot')
-            AND e.peer_type IN ('channel','chat')"""
-        args = ()
-        if source_id is not None:
-            sql += " AND e.id=?"
-            args = (source_id,)
-        return [dict(row) for row in conn.execute(sql + " ORDER BY e.title COLLATE NOCASE,e.id", args)]
+    _watch_source_rows = staticmethod(watch_source_rows)
 
     def _watch_source(self, name, source_id):
         _integer(source_id, "source_id", 1, 2**62)

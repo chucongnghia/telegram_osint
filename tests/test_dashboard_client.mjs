@@ -500,31 +500,17 @@ function form(kind, entries, extra = {}) {
     querySelectorAll() { return []; },
   };
 }
-const watch = form('watch', [['channels', '@fixture\n@second'], ['cycles', 3], ['minutes', 5], ['infinite', false], ['limit', 10], ['backend', 'web'], ['session', 'obsolete-session']]);
-await client.submitForm({ target: watch, preventDefault() {} });
-const created = requests.findLast(request => request.options.method === 'POST' && request.options.body.includes('"kind":"watch"'));
-assert(created, 'watch sends an actual job request');
-const body = JSON.parse(created.options.body);
-assert.equal(created.url.search, '', 'job creation has no query parameters');
-assert.equal(body.db, 'fixture.db', 'job creation sends selected database in JSON body');
-assert.equal(body.params.channels, '@fixture\n@second');
-assert.equal(body.params.once, true, 'watch defaults to a finite window');
-assert.equal(body.params.minutes, 5, 'finite window is in minutes');
-assert(!Object.hasOwn(body.params, 'limit'), 'watch drops unsupported history limit defensively');
-assert(!Object.hasOwn(body.params, 'backend'), 'watch lets the server choose API internally');
-assert(!Object.hasOwn(body.params, 'session'), 'watch lets the server choose a logged-in session');
-for (const name of Object.keys(body.params)) assert(allowedJobFields.watch.includes(name), `watch payload supports ${name}`);
-assert.equal(body.params.cycles, 3, 'cycles remains max-new-message cap');
-assert(!Object.hasOwn(body.params, 'infinite'), 'finite watch strips the UI-only checkbox parameter');
-const infiniteWatch = form('watch', [['channels', '@fixture'], ['infinite', 'on'], ['cycles', 0], ['minutes', 5]], { '[name="infinite"]': { checked: true } });
-await client.submitForm({ target: infiniteWatch, preventDefault() {} });
-const infiniteBody = JSON.parse(requests.findLast(request => request.options.method === 'POST' && request.options.body.includes('"kind":"watch"')).options.body);
-assert.equal(infiniteBody.params.once, false, 'infinite watch drops --watch-once');
-assert(!Object.hasOwn(infiniteBody.params, 'minutes'), 'infinite watch sends no window');
-assert.equal(infiniteBody.params.cycles, 0, 'cycles 0 means unlimited new messages');
-assert(!Object.hasOwn(infiniteBody.params, 'infinite'), 'infinite watch sends once:false, never the UI-only infinite parameter');
-for (const name of Object.keys(infiniteBody.params)) assert(allowedJobFields.watch.includes(name), `infinite watch payload supports ${name}`);
-assert(confirmations > 0, 'network job requires browser confirmation');
+const staleWatch = form('watch', [['channels', '@fixture'], ['cycles', 3], ['minutes', 5]]);
+const beforeStaleWatch = requests.length;
+await client.submitForm({ target: staleWatch, preventDefault() {} });
+assert.equal(requests.length, beforeStaleWatch, 'stale watch form cannot submit subprocess jobs');
+const historicWatch = { id: 'historic-watch', kind: 'watch', status: 'succeeded', params: { channels: '@fixture', once: true, minutes: 5, cycles: 3 } };
+assert(client.jobParamsShort(historicWatch).includes('@fixture'));
+assert(client.jobParamsShort(historicWatch).includes('phút: 5'));
+client.state.jobs = [historicWatch];
+assert(client.jobsMarkup().includes('historic-watch'), 'historic watch records still render');
+assert(client.jobsMarkup().includes('Theo dõi'), 'historic watch label remains available');
+assert.equal(client.jobResultTarget(historicWatch).params.username, 'fixture');
 const mediaPosts = () => requests.filter((request) => request.options.method === 'POST' && /"kind":"(?:image|video)_/.test(request.options.body));
 const submit = (item) => client.submitForm({ target: item, preventDefault() {} });
 for (const [kind, entries, expected] of [
@@ -579,7 +565,7 @@ await client.submitForm({ target: keyForm, preventDefault() {} });
 assert.equal(password.value, '', 'password is cleared even when confirmation is cancelled');
 assert.equal(requests.length, requestCount, 'cancelled confirmation sends no key');
 assert(!/\blocalStorage\s*(?:\.\s*(?:setItem|getItem|removeItem|clear)\b|\[)/.test(source), 'client never persists secrets in localStorage');
-console.log('PASS finite watch job payload, confirmation, and cleared password');
+console.log('PASS obsolete watch form rejection, historic watch rendering, and cleared password');
 
 // Vision settings: fields, labels, placement, status rows, and provider behavior.
 const visionSettings = rendered.Settings;

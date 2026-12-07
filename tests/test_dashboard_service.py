@@ -395,7 +395,6 @@ class DashboardTest(unittest.TestCase):
         self.telegram_session()
         operations = (
             ("collect", {"channels": "publicone"}),
-            ("watch", {"channels": "publicone"}),
             ("lookup", {"username": "123456789"}),
             ("search", {"keyword": "tin tức"}),
             ("linked_groups", {"channels": "publicone"}),
@@ -408,9 +407,9 @@ class DashboardTest(unittest.TestCase):
                 self.assertEqual(argv[argv.index("--session") + 1], "tg_session")
                 self.assertEqual(argv[0], str(self.root / ".venv-api" / "bin" / "python"))
                 self.assertNotIn("--login", argv)
-                if kind in ("collect", "watch", "lookup", "search"):
+                if kind in ("collect", "lookup", "search"):
                     self.assertEqual(params["backend"], "api")
-                if kind in ("collect", "watch"):
+                if kind == "collect":
                     self.assertIn("--non-interactive", argv)
                 if kind in ("lookup", "search"):
                     self.assertIn("--api", argv)
@@ -1116,28 +1115,26 @@ class DashboardTest(unittest.TestCase):
                                  ("group_discover", {}), ("video_analyze", {"path": "../anything.mp4"})):
                 with self.assertRaises(ds.DashboardError):
                     self.app.build_job(kind, None, params, "id")
-        (self.root / "sessions" / "tg_session_test.session").write_bytes(b"not read")
-        argv, params, _ = self.app.build_job("watch", None,
-            {"channels": "one", "session": "tg_session_test", "cycles": 8, "minutes": 2}, "id")
-        self.assertIn("--watch-once", argv)
-        self.assertIn("--non-interactive", argv)
-        self.assertNotIn("-c", argv)
-        self.assertEqual(params["cycles"], 8)
-        self.assertEqual(params["minutes"], 2)
-        self.assertEqual(argv[argv.index("--interval") + 1], "120")
-        self.assertEqual(argv[argv.index("--session") + 1], "tg_session_test")
-        # Vô hạn: bỏ --watch-once; cycles 0 = không giới hạn số tin.
-        infinite, infinite_params, _ = self.app.build_job("watch", None,
-            {"channels": "one", "session": "tg_session_test", "once": False, "cycles": 0}, "id")
-        self.assertNotIn("--watch-once", infinite)
-        self.assertNotIn("--interval", infinite)
-        self.assertEqual(infinite_params["cycles"], 0)
-        with self.assertRaises(ds.DashboardError):
-            self.app.build_job("watch", None,
-                {"channels": "one", "session": "tg_session_test", "minutes": 0}, "id")
-        with self.assertRaises(ds.DashboardError):
-            self.app.build_job("watch", None,
-                {"channels": "one", "session": "tg_session_test", "minutes": 1441}, "id")
+        for params in ({"channels": "one"}, {"channels": "one", "once": False}):
+            with self.assertRaises(ds.DashboardError) as rejected:
+                self.app.build_job("watch", None, params, "id")
+            self.assertEqual(rejected.exception.code, "unsupported")
+            self.assertIn("theo dõi dài hạn", str(rejected.exception))
+
+    def test_watch_job_post_is_unsupported_and_historic_records_remain(self):
+        with self.assertRaises(ds.DashboardError) as rejected:
+            self.app.submit({"kind": "watch", "params": {"channels": "one"}})
+        self.assertEqual(rejected.exception.code, "unsupported")
+        historic = {"id": "historic-watch", "kind": "watch", "status": "succeeded",
+                    "created_at": "2020-01-01T00:00:00Z", "started_at": None,
+                    "ended_at": "2020-01-01T00:01:00Z", "exit_code": 0,
+                    "params": {"channels": "one", "once": True, "minutes": 2}}
+        self.app._store.record(historic)
+        self.app.close()
+        restarted = ds.DashboardApp(self.dbpath)
+        self.addCleanup(restarted.close)
+        self.assertIn("historic-watch", [row["id"] for row in restarted.jobs()])
+        self.assertEqual(restarted.job("historic-watch")["params"], historic["params"])
 
     def test_collect_analyze_shares_collect_argv_and_requires_media_choice(self):
         self.telegram_session()
@@ -1266,47 +1263,17 @@ class DashboardTest(unittest.TestCase):
         self.assertIn("--message-id", part_argv)
         self.assertEqual(part_argv[part_argv.index("--message-id") + 1], "41")
 
-    def test_watch_lane_capacity_does_not_block_short_jobs(self):
-        started = {name: threading.Event() for name in ("one", "two", "three", "short")}
-        release = threading.Event()
-        self.addCleanup(release.set)
-
-        def run(job, argv):
-            started[job["params"]["name"]].set()
-            if job["kind"] == "watch":
-                while job["id"] not in self.app._cancelled:
-                    if release.wait(0.01):
-                        break
-            return 0
-
-        def build(kind, database, params, job_id):
-            return ["fake-child"], params, self.dbpath
-
-        with patch.object(self.app, "build_job", side_effect=build), \
-                patch.object(self.app, "_run_child", side_effect=run):
-            first = self.app.submit({"kind": "watch", "params": {"name": "one"}})
-            second = self.app.submit({"kind": "watch", "params": {"name": "two"}})
-            self.assertTrue(started["one"].wait(3))
-            self.assertTrue(started["two"].wait(3))
-            third = self.app.submit({"kind": "watch", "params": {"name": "three"}})
-            short = self.app.submit({"kind": "collect", "params": {"name": "short"}})
-            self.assertTrue(started["short"].wait(3))
+    def test_only_short_lane_has_workers(self):
+        with patch.object(self.app, "build_job", return_value=(["fake"], {}, self.dbpath)), \
+                patch.object(self.app, "_run_child", return_value=0):
+            job = self.app.submit({"kind": "collect"})
             self.app._queues["short"].join()
-            self.assertEqual(self.app.job(short["id"])["status"], "succeeded")
+            self.assertEqual(self.app.job(job["id"])["status"], "succeeded")
+            self.assertEqual(set(self.app._workers), {"short"})
             self.assertEqual(len(self.app._workers["short"]), 1)
-            self.assertEqual(len(self.app._workers["long"]), 2)
-            self.assertEqual(self.app.job(third["id"])["status"], "queued")
-            self.assertFalse(started["three"].is_set())
-            self.app.cancel(first["id"])
-            self.assertTrue(started["three"].wait(3))
-            self.app.cancel(second["id"])
-            self.app.cancel(third["id"])
-            self.app._queues["long"].join()
-            for job in (first, second, third):
-                self.assertEqual(self.app.job(job["id"])["status"], "cancelled")
 
-    def test_close_cancels_running_and_queued_jobs_in_both_lanes(self):
-        started = {kind: threading.Event() for kind in ("watch", "collect")}
+    def test_close_cancels_running_and_queued_short_jobs(self):
+        started = {"collect": threading.Event()}
         release = threading.Event()
         self.addCleanup(release.set)
 
@@ -1321,7 +1288,7 @@ class DashboardTest(unittest.TestCase):
                 patch.object(self.app, "_run_child", side_effect=run):
             store_path = self.app._store.path
             jobs = []
-            for kind, count in (("watch", 4), ("collect", 2)):
+            for kind, count in (("collect", 6),):
                 jobs.append(self.app.submit({"kind": kind}))
                 self.assertTrue(started[kind].wait(3))
                 jobs.extend(self.app.submit({"kind": kind}) for _ in range(count - 1))
@@ -1329,7 +1296,7 @@ class DashboardTest(unittest.TestCase):
             for job in jobs:
                 self.assertEqual(self.app.job(job["id"])["status"], "cancelled")
                 self.assertTrue(self.app._jobs[job["id"]]["_drained"])
-            for lane in ("short", "long"):
+            for lane in ("short",):
                 self.assertEqual(self.app._queues[lane].unfinished_tasks, 0)
                 self.assertTrue(all(not worker.is_alive() for worker in self.app._workers[lane]))
             with closing(sqlite3.connect(store_path)) as conn:
@@ -1340,10 +1307,10 @@ class DashboardTest(unittest.TestCase):
                 self.app.submit({"kind": "collect"})
             self.assertEqual(closed.exception.code, "closed")
 
-    def test_lane_queues_fill_independently_and_global_job_cap_remains(self):
+    def test_short_queue_capacity_and_global_job_cap_remains(self):
         with patch.object(self.app, "build_job", side_effect=lambda k, d, p, i: (["fake"], p, self.dbpath)), \
                 patch.object(threading.Thread, "start"):
-            for kind in ("watch", "collect"):
+            for kind in ("collect",):
                 for _ in range(8):
                     self.app.submit({"kind": kind})
                 with self.assertRaises(ds.DashboardError) as full:
@@ -1351,18 +1318,18 @@ class DashboardTest(unittest.TestCase):
                 self.assertEqual(full.exception.code, "queue_full")
                 self.assertIn("Hàng đợi", str(full.exception))
             # Fill the retained-job cap without relying on worker scheduling.
-            for index in range(24):
+            for index in range(32):
                 self.app._jobs[f"retained-{index}"] = {"status": "running", "kind": "collect"}
             with self.assertRaises(ds.DashboardError) as full:
-                self.app.submit({"kind": "watch"})
+                self.app.submit({"kind": "collect"})
             self.assertIn("40", str(full.exception))
         # These queues deliberately have no running workers.
         self.app._jobs.clear()
         for workers in self.app._workers.values():
             workers.clear()
 
-    def test_cancel_grace_depends_on_kind_and_escalates_owned_process(self):
-        for kind, grace in (("watch", 20), ("collect", 3)):
+    def test_cancel_grace_escalates_owned_process(self):
+        for kind, grace in (("watch", 3), ("collect", 3)):
             with self.subTest(kind=kind):
                 process = Mock()
                 process.wait.side_effect = [ds.subprocess.TimeoutExpired("fake", grace),

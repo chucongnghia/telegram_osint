@@ -13,6 +13,7 @@ sys.pycache_prefix = str(PROJECT_ROOT / ".cache" / "python")
 COMMANDS = {
     "web": ("demo_telegram", "Thu thập Telegram công khai, không cần API"),
     "api": ("demo_telegram_api", "Thu thập/đăng nhập bằng Telegram API"),
+    "watch": ("watch", "Theo dõi dài hạn, dùng chung trạng thái với dashboard"),
     "groups": ("find_private_groups", "Khám phá, tham gia và đọc nhóm kín"),
     "search": ("keyword_usernames", "Tìm username theo từ khoá"),
     "profile": ("username_info", "Tra hồ sơ theo username"),
