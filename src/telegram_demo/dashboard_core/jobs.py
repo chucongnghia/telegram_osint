@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import fcntl
 import os
 import queue
 import re
@@ -19,6 +20,8 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 from ..message_parts import attach_message_parts
+from ..private_io import unlink_private_file
+from ..retention import JOB_JSON_PATTERN
 
 from .common import (
     CANCEL_GRACE_SECONDS,
@@ -67,6 +70,18 @@ class JobStore:
             self.conn.executescript(self.SCHEMA)
             self.conn.commit()
         os.chmod(path, 0o600)
+        # A shared lease lets CLI cleanup distinguish a live dashboard from
+        # interrupted jobs in durable history, without probing network sockets.
+        self._lease = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+        try:
+            fcntl.flock(self._lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            pass  # Another dashboard still owns its recorded jobs.
+        else:
+            with self.conn:
+                self.conn.execute("UPDATE dashboard_jobs SET status='failed',ended_at=? "
+                                  "WHERE status NOT IN ('succeeded','failed','cancelled')", (_now(),))
+        fcntl.flock(self._lease, fcntl.LOCK_SH)
 
     def record(self, job: dict) -> None:
         with self._lock:
@@ -129,6 +144,9 @@ class JobStore:
                 self.conn.close()
             except sqlite3.Error:
                 pass
+            if self._lease is not None:
+                os.close(self._lease)
+                self._lease = None
 
 
 class JobsMixin:
@@ -312,6 +330,10 @@ class JobsMixin:
                     self._persist(job)
             finally:
                 # Queue accounting must survive cleanup failure as well as CLI failure.
+                try:
+                    self._cleanup_job_json(job)
+                except OSError as exc:
+                    self._log(job, f"Không dọn được JSON tác vụ: {exc}")
                 with self._lock:
                     self._processes.pop(job_id, None)
                     if job_id in self._cancelled:
@@ -320,6 +342,18 @@ class JobsMixin:
                     job["_drained"] = True
                     self._persist(job)
                 job_queue.task_done()
+
+    def _cleanup_job_json(self, job):
+        from .. import dashboard_service as ds
+
+        argv = job.get("_argv") or []
+        name = f"dashboard_{job['id']}.json"
+        output = str(ds.JSON_DIR / name)
+        if (os.environ.get("TG_DASHBOARD_KEEP_JOB_JSON") == "1" or "--db" not in argv
+                or "--no-db" in argv or "--out" not in argv):
+            return
+        if argv[argv.index("--out") + 1] == output:
+            unlink_private_file(ds.JSON_DIR, name, JOB_JSON_PATTERN)
 
     def _run_child(self, job, argv):
         """Run one CLI child and return its exit code; the worker owns the process group."""

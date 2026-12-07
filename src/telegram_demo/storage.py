@@ -215,10 +215,21 @@ def persist_payload(payload: dict | list, source: str = "", *, classify: bool = 
 
 
 class Database:
-    def __init__(self, path: str | Path = DEFAULT_DB):
+    def __init__(self, path: str | Path = DEFAULT_DB, *, readonly: bool = False):
         self.path = str(path)
         self.conn: sqlite3.Connection | None = None
         try:
+            if readonly:
+                from .retention import readonly_snapshot
+
+                target = Path(self.path).expanduser().absolute()
+                self.path = str(target)
+                self._readonly_context = readonly_snapshot(target)
+                self.conn = self._readonly_context.__enter__()
+                if (self.conn.execute("PRAGMA application_id").fetchone()[0] != APPLICATION_ID
+                        or self.conn.execute("PRAGMA user_version").fetchone()[0] != SCHEMA_VERSION):
+                    raise ValueError("Database cần được khởi tạo/nâng cấp trước khi xem trước dọn dữ liệu")
+                return
             if self.path != ":memory:":
                 target = Path(self.path).expanduser().absolute()
                 target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -278,6 +289,10 @@ class Database:
         if self.conn is not None:
             self.conn.close()
             self.conn = None
+        context = getattr(self, "_readonly_context", None)
+        if context is not None:
+            self._readonly_context = None
+            context.__exit__(None, None, None)
 
     @contextmanager
     def transaction(self):
@@ -823,6 +838,11 @@ class Database:
         rows = self.conn.execute(f"SELECT * FROM messages WHERE {column}=?", (value,)).fetchall()
         entity = self.conn.execute("SELECT * FROM entities WHERE id=?", (entity_id,)).fetchone()
         prune = self._payload_pruner(entity, {r["message_id"] for r in rows}, whole_source)
+        return self._delete_selected(selected, (value,), prune, whole_source=whole_source)
+
+    def _delete_selected(self, selected, parameters, prune, *, whole_source=False):
+        """Shared thorough deletion for a single message/source or a retention batch."""
+        rows = self.conn.execute(f"SELECT * FROM messages WHERE id IN ({selected})", parameters).fetchall()
         files = set()
         for row in rows:
             files.update(self._record_files(json.loads(row["record_json"])))
@@ -832,7 +852,7 @@ class Database:
         # search results / summaries) may have no run_messages at all.
         runs = self.conn.execute("SELECT id,payload_json FROM runs" if whole_source else
             f"SELECT id,payload_json FROM runs WHERE id IN (SELECT run_id FROM run_messages WHERE message_id IN ({selected}))",
-            () if whole_source else (value,)).fetchall()
+            () if whole_source else parameters).fetchall()
         for run in runs:
             payload = json.loads(run["payload_json"])
             pruned = prune(payload)
@@ -852,19 +872,19 @@ class Database:
                     self.conn.execute("UPDATE invite_links SET record_json=? WHERE run_id=? AND invite=?",
                                       (dumps(kept[0]), run["id"], invite["invite"]))
         result["classifications"] = self.conn.execute(
-            f"DELETE FROM message_classifications WHERE message_row_id IN ({selected})", (value,)).rowcount
+            f"DELETE FROM message_classifications WHERE message_row_id IN ({selected})", parameters).rowcount
         for kind in ("image", "video"):
             table = f"{kind}_analyses"
             for analysis in self.conn.execute(
-                    f"SELECT artifact_dir,source_path FROM {table} WHERE message_row_id IN ({selected})", (value,)):
+                    f"SELECT artifact_dir,source_path FROM {table} WHERE message_row_id IN ({selected})", parameters):
                 if analysis["artifact_dir"]:
                     files.add((analysis["artifact_dir"], True))
                 if analysis["source_path"]:
                     files.add((analysis["source_path"], False))
             self.conn.execute(f"DELETE FROM {kind}_classifications WHERE {kind}_analysis_id IN "
-                              f"(SELECT id FROM {table} WHERE message_row_id IN ({selected}))", (value,))
+                              f"(SELECT id FROM {table} WHERE message_row_id IN ({selected}))", parameters)
             result[table] = self.conn.execute(
-                f"DELETE FROM {table} WHERE message_row_id IN ({selected})", (value,)).rowcount
+                f"DELETE FROM {table} WHERE message_row_id IN ({selected})", parameters).rowcount
         return result, files
 
     def _finish_delete(self, result, files):
@@ -940,6 +960,77 @@ class Database:
             self.conn.execute("DELETE FROM messages WHERE id=?", (message_id,))
             self._purge_deleted_fts()
             result.update(message_id=message_id, entity_id=row["entity_id"], messages=1)
+        return self._finish_delete(result, files)
+
+    def _retention_entities(self, entity_ids):
+        from .retention import watched_entity_ids
+
+        candidates = list(entity_ids)
+        if not candidates:
+            return []
+        protected = watched_entity_ids(paths.DATA_DIR, self.path)
+        # Identity audit and profile/discovery references are evidence independent
+        # of message age. Never cascade them as a side effect of retention.
+        sql = """SELECT e.id FROM entities e WHERE
+            NOT EXISTS (SELECT 1 FROM messages WHERE entity_id=e.id)
+            AND NOT EXISTS (SELECT 1 FROM entity_alias_history WHERE entity_id=e.id)
+            AND NOT EXISTS (SELECT 1 FROM entity_merges WHERE old_entity_id=e.id OR new_entity_id=e.id)
+            AND NOT EXISTS (SELECT 1 FROM profile_snapshots WHERE entity_id=e.id)
+            AND NOT EXISTS (SELECT 1 FROM common_groups WHERE owner_id=e.id OR group_id=e.id)
+            AND NOT EXISTS (SELECT 1 FROM group_summaries WHERE entity_id=e.id)
+            AND NOT EXISTS (SELECT 1 FROM search_results WHERE entity_id=e.id)"""
+        entities = []
+        # Only consider sources whose messages this purge deleted; bound each
+        # query so large purges stay within SQLite's variable limit.
+        for offset in range(0, len(candidates), 900):
+            batch = candidates[offset:offset + 900]
+            placeholders = ",".join("?" for _ in batch)
+            entities.extend(row[0] for row in self.conn.execute(
+                sql + f" AND e.id IN ({placeholders})", batch) if row[0] not in protected)
+        return entities
+
+    def purge_messages_before(self, cutoff, *, dry_run=False) -> dict:
+        """Purge Telegram posted_at strictly before cutoff in one transaction.
+
+        Invalid/absent posted times survive. Retain run/profile evidence; only
+        message content is pruned from snapshots. Temporary selection avoids
+        SQLite variable limits, N transactions, N checkpoints and N FTS merges.
+        """
+        if isinstance(cutoff, datetime):
+            cutoff = cutoff.astimezone(timezone.utc).isoformat()
+        if self.conn.execute("SELECT julianday(?)", (cutoff,)).fetchone()[0] is None:
+            raise ValueError("Mốc thời gian không hợp lệ")
+        predicate = "julianday(posted_at) < julianday(?)"
+        if dry_run:
+            return {"messages": self.conn.execute(
+                f"SELECT COUNT(*) FROM messages WHERE {predicate}", (cutoff,)).fetchone()[0]}
+        self.conn.execute("PRAGMA secure_delete=ON")
+        with self.conn:
+            self.conn.execute("BEGIN IMMEDIATE")
+            self.conn.execute("CREATE TEMP TABLE retention_messages(id INTEGER PRIMARY KEY)")
+            try:
+                self.conn.execute(f"INSERT INTO retention_messages SELECT id FROM messages WHERE {predicate}", (cutoff,))
+                selected = "SELECT id FROM retention_messages"
+                ids_by_entity = {}
+                for row in self.conn.execute(f"SELECT entity_id,message_id FROM messages WHERE id IN ({selected})"):
+                    ids_by_entity.setdefault(row["entity_id"], set()).add(row["message_id"])
+                pruners = {eid: self._payload_pruner(self.conn.execute(
+                    "SELECT * FROM entities WHERE id=?", (eid,)).fetchone(), ids, False)
+                    for eid, ids in ids_by_entity.items()}
+
+                def prune(payload):
+                    for pruner in pruners.values():
+                        payload = pruner(payload)
+                    return payload
+
+                result, files = self._delete_selected(selected, (), prune)
+                result["messages"] = self.conn.execute(f"DELETE FROM messages WHERE id IN ({selected})").rowcount
+                entities = self._retention_entities(ids_by_entity.keys())
+                self.conn.executemany("DELETE FROM entities WHERE id=?", ((eid,) for eid in entities))
+                result["entities"] = len(entities)
+                self._purge_deleted_fts()
+            finally:
+                self.conn.execute("DROP TABLE retention_messages")
         return self._finish_delete(result, files)
 
     def delete_source(self, entity_id: int | None = None, *, username: str = "",

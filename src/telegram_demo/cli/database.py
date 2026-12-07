@@ -7,11 +7,13 @@ import json
 import os
 import sqlite3
 import sys
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from ..analyzer import json_path, resolve_json
-from ..paths import JSON_DIR
-from ..private_io import write_private_json
+from ..paths import DATA_DIR, JSON_DIR
+from ..private_io import unlink_private_file, write_private_json
+from ..retention import BACKUP_FILE_PATTERN, JOB_JSON_PATTERN, backup_plan, job_file_plan
 from ..storage import SCHEMA_VERSION, Database, add_storage_arguments
 
 
@@ -20,6 +22,53 @@ def positive(value: str) -> int:
     if number < 1:
         raise argparse.ArgumentTypeError("phải >= 1")
     return number
+
+
+def nonnegative(value: str) -> int:
+    number = int(value)
+    if number < 0:
+        raise argparse.ArgumentTypeError("phải >= 0")
+    return number
+
+
+def prune_data(args):
+    plans = []
+    if args.job_files:
+        plans.append((JSON_DIR, JOB_JSON_PATTERN, job_file_plan(JSON_DIR, DATA_DIR, args.older_than or 0)))
+    if args.backups:
+        plans.append((DATA_DIR, BACKUP_FILE_PATTERN, backup_plan(DATA_DIR, args.db, args.keep)))
+    for directory, _, files in plans:
+        print(f"[i] {'Sẽ xóa' if not args.yes else 'Đã chọn'} {len(files)} file trong {directory}:")
+        for name in sorted(files):
+            print(f"  {directory / name}")
+    if args.messages_older_than is not None:
+        cutoff = datetime.now(timezone.utc) - timedelta(days=args.messages_older_than)
+        with Database(args.db, readonly=not args.yes) as db:
+            result = db.purge_messages_before(cutoff, dry_run=not args.yes)
+            print(f"[i] {'Đã xóa' if args.yes else 'Sẽ xóa'} {result['messages']} tin có ngày Telegram trước {cutoff.isoformat()}")
+            if args.yes:
+                print(f"[i] Đã xóa {result['entities']} nguồn trống không còn tham chiếu; "
+                      f"cập nhật {result['runs_rewritten']} run; {result['classifications']} phân loại, "
+                      f"{result['image_analyses']} phân tích ảnh, {result['video_analyses']} phân tích video, "
+                      f"{result['files_deleted']} file")
+                for warning in result["warnings"]:
+                    print(f"[!] {warning}", file=sys.stderr)
+    if not args.yes:
+        print("[!] Chỉ xem trước; thêm --yes để xóa thật.", file=sys.stderr)
+        return 1
+    for directory, pattern, files in plans:
+        # Replan immediately before unlinking: protect newly started jobs and
+        # backups whose age/rank/identity changed since the printed plan.
+        current = (job_file_plan(JSON_DIR, DATA_DIR, args.older_than or 0) if pattern is JOB_JSON_PATTERN
+                   else backup_plan(DATA_DIR, args.db, args.keep))
+        deleted = sum(unlink_private_file(directory, name, pattern, expected=info)
+                      for name, info in files.items() if name in current)
+        print(f"[i] Đã xóa {deleted} file trong {directory}")
+    if args.vacuum:
+        with Database(args.db) as db:
+            db.vacuum()
+        print("[i] Đã VACUUM SQLite")
+    return 0
 
 
 def main(argv=None) -> int:
@@ -61,11 +110,32 @@ def main(argv=None) -> int:
     message = commands.add_parser("delete-message", help="xóa một tin nhắn và phân loại Jev của nó")
     message.add_argument("message_id", type=positive, help="ID nội bộ của tin (cột id bảng messages)")
     message.add_argument("--yes", action="store_true", help="xác nhận xóa thật; không có cờ này chỉ xem trước")
-    for command in (source, message):
+    prune = commands.add_parser("prune", help="dọn dữ liệu quá hạn; mặc định chỉ xem trước")
+    prune.add_argument("--job-files", action="store_true", help="dọn JSON tác vụ dashboard cũ, bỏ qua tác vụ đang chạy và file mới 10 phút")
+    prune.add_argument("--older-than", type=nonnegative, help="tuổi file JSON theo ngày (mặc định 0)")
+    prune.add_argument("--messages-older-than", type=nonnegative, help="xóa tin có ngày Telegram cũ hơn số ngày này")
+    prune.add_argument("--backups", action="store_true", help="dọn *backup*.sqlite3 trong data/ cùng WAL/SHM")
+    prune.add_argument("--keep", type=nonnegative, help="số backup mới nhất cần giữ (bắt buộc với --backups)")
+    prune.add_argument("--yes", action="store_true", help="xác nhận xóa thật; không có cờ này chỉ xem trước")
+    for command in (source, message, prune):
         command.add_argument("--vacuum", action="store_true", help="thu gọn SQLite sau khi xóa (có thể chậm)")
     args = parser.parse_args(argv)
     if args.no_db:
         parser.error("database.py quản lý SQLite nên không nhận --no-db")
+    if args.command == "prune":
+        if not (args.job_files or args.backups or args.messages_older_than is not None):
+            parser.error("prune cần --job-files, --messages-older-than hoặc --backups")
+        if args.older_than is not None and not args.job_files:
+            parser.error("--older-than cần --job-files")
+        if args.backups != (args.keep is not None):
+            parser.error("--backups và --keep N cần dùng cùng nhau")
+        if (args.messages_older_than is not None or args.vacuum) and not Path(args.db).expanduser().is_file():
+            parser.error("Database chưa tồn tại; không thể dọn tin/VACUUM")
+        try:
+            return prune_data(args)
+        except (ValueError, OSError, sqlite3.Error, TypeError, OverflowError) as exc:
+            print(f"[!] Dọn dữ liệu: {exc}", file=sys.stderr)
+            return 2
     if args.command not in ("init", "import-json") and not Path(args.db).expanduser().is_file():
         print("[!] Database chưa tồn tại. Chạy: python3 main.py db init", file=sys.stderr)
         return 2

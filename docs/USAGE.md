@@ -284,7 +284,7 @@ trước khi nâng cấp (artifact cục bộ, không đi kèm bản clone mới
 
 Kết quả thu thập thành công được **tự lưu vào SQLite**, kể cả các lệnh tra username / tìm
 keyword **không có `--out`**. JSON vẫn được xuất theo cách cũ, với quy ước tên trần nằm
-trong [`json_folder/`](<../json_folder/>); SQLite không thay thế hay xoá các bản xuất đó.
+trong [`json_folder/`](<../json_folder/>); bản xuất CLI được giữ, còn JSON tạm của tác vụ dashboard được dọn sau khi tác vụ kết thúc (xem mục thời hạn lưu bên dưới).
 SQLite dùng `sqlite3` của thư viện chuẩn Python: **không cần pip, không cần máy chủ DB**.
 Telethon chỉ cần khi dùng backend API như trước.
 
@@ -623,7 +623,31 @@ Xóa nguồn sẽ xóa luôn toàn bộ tin nhắn của nguồn và các bản 
 `analyses`, `run_messages`, hồ sơ và nhóm chung liên quan bị xóa theo khóa ngoại. Không có `--yes`
 thì lệnh chỉ in ra số lượng sẽ xóa và thoát với mã 1. Nên chạy `db backup` trước khi xóa hàng loạt.
 
-Thao tác xóa cũng loại nội dung tương ứng khỏi snapshot của run, xóa phân tích ảnh/video và dọn file media/artifact trong các thư mục dữ liệu do dự án quản lý; file ngoài phạm vi này hoặc không xóa được sẽ có cảnh báo. SQLite bật `secure_delete` và thu gọn WAL sau khi xóa; thêm `--vacuum` vào lệnh xóa CLI để thu gọn database (có thể chậm), dashboard chỉ trả khuyến nghị VACUUM. Các file backup có sẵn, JSON đã xuất trước đó như `json_folder/dashboard_*.json`, và nội dung trên Telegram vẫn còn, cần được xử lý riêng.
+Thao tác xóa cũng loại nội dung tương ứng khỏi snapshot của run, xóa phân tích ảnh/video và dọn file media/artifact trong các thư mục dữ liệu do dự án quản lý; file ngoài phạm vi này hoặc không xóa được sẽ có cảnh báo. SQLite bật `secure_delete` và thu gọn WAL sau khi xóa; thêm `--vacuum` vào lệnh xóa CLI để thu gọn database (có thể chậm), dashboard chỉ trả khuyến nghị VACUUM. Các file backup có sẵn, JSON đã xuất trước đó, và nội dung trên Telegram vẫn còn, cần được xử lý riêng.
+
+### Dọn dữ liệu / thời hạn lưu
+
+`db prune` mặc định **chỉ xem trước**, in số tin và danh sách file dự kiến xóa, thoát với mã 1 như `delete-source`. Thêm `--yes` mới áp dụng (thành công: mã 0). Có thể kết hợp các nhóm tùy chọn:
+
+Xem trước đọc bản sao tạm của DB/WAL để không tạo hoặc sửa WAL/SHM cạnh DB nguồn; cần đủ dung lượng trong thư mục tạm. Nếu DB thay đổi liên tục trong lúc sao chép, lệnh yêu cầu thử lại, không dùng bản sao thiếu nhất quán.
+
+```bash
+python3 main.py db prune --job-files                         # JSON dashboard cũ
+python3 main.py db prune --job-files --older-than 7 --yes      # JSON cũ hơn 7 ngày
+python3 main.py db prune --messages-older-than 180              # xem trước tin quá 180 ngày
+python3 main.py db prune --messages-older-than 180 --yes --vacuum
+python3 main.py db prune --backups --keep 3                    # xem trước, giữ 3 backup mới nhất
+python3 main.py db --db data/telegram.sqlite3 prune --job-files --messages-older-than 180 --backups --keep 3 --yes
+```
+
+- `--job-files`: chỉ file thường có tên đúng `dashboard_<32 ký tự hex thường>.json` trực tiếp trong `json_folder/`. Mặc định `--older-than 0`; luôn bỏ qua file sửa trong 10 phút gần nhất và tác vụ chưa kết thúc của dashboard đang chạy. Khi dashboard đã dừng, trạng thái cũ còn ghi là đang chạy không ngăn dọn file. Không theo symlink, không đụng `dashboard_secrets.json`, `tg_api.json` hay JSON xuất khác.
+- `--messages-older-than DAYS`: dùng ngày đăng Telegram (`messages.posted_at`), mốc tính theo UTC, không dùng ngày thu thập. Tin đúng tại mốc, không có ngày hoặc ngày không đọc được được giữ. Xóa theo batch trong một transaction, gồm phiên bản cũ, heuristic/Jev, phân tích/phân loại ảnh-video, liên kết run, FTS, nội dung tin trong snapshot và file media/artifact thuộc dự án. Chỉ xóa nguồn trống không còn tham chiếu; giữ nguồn có lịch sử bí danh/gộp, hồ sơ/nhóm/kết quả tìm kiếm và mọi lượt theo dõi dài hạn, kể cả lượt đã dừng để có thể tiếp tục. Run được giữ sau khi bỏ tin quá hạn khỏi payload; hồ sơ và dữ liệu audit không có thời hạn xóa tự động. Muốn quên hẳn một nguồn, dùng `delete-source` và quản lý lượt theo dõi riêng.
+- `--backups --keep N`: giữ N file `*backup*.sqlite3` mới nhất trong `data/` theo thời gian sửa, dọn file cũ hơn cùng `-wal`/`-shm` của chúng. `N=0` dọn hết backup đủ điều kiện; luôn bảo vệ DB đang chọn bằng `--db` cùng WAL/SHM của nó, kể cả tên có chữ `backup`. Không đụng DB khác, symlink hoặc WAL/SHM không có file backup chính. Với `db backup TARGET`, nên đặt tên `data/backup-YYYYMMDD.sqlite3` để thuộc phạm vi dọn này; tên/đường dẫn khác cần quản lý riêng.
+- `--vacuum`: chỉ chạy sau khi áp dụng `--yes`, dùng để thu gọn SQLite; có thể chậm với DB lớn. Lệnh không tạo lịch chạy tự động.
+
+Khuyến nghị đặt lịch định kỳ `python3 main.py db prune --messages-older-than 180 --yes`, đồng thời giữ khoảng 3 backup theo nhu cầu vận hành. Chạy bản xem trước để kiểm tra phạm vi trước khi đặt lịch. Backup và bản xuất độc lập cũng chứa dữ liệu cũ nên cần lịch dọn riêng tương ứng.
+
+Dashboard tự xóa JSON tạm của các tác vụ `collect`, `collect_analyze`, `linked_groups`, `watch`, `lookup`, `search` có `--db` sau khi worker kết thúc, kể cả lỗi/hủy; kết quả đã lưu được đọc từ SQLite, nhật ký từ kho tác vụ. Để chủ động giữ bản JSON, đặt `TG_DASHBOARD_KEEP_JOB_JSON=1` trước khi khởi động dashboard. Biến này chỉ tắt dọn tự động; `db prune --job-files --yes` vẫn dọn file cũ theo yêu cầu. Nếu tiến trình bị kill/mất điện trước khi dọn, dùng lệnh này để dọn phần còn sót.
 
 ### Chức năng 2 — `profile`: username hoặc ID → thông tin tài khoản
 
