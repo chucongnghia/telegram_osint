@@ -3,7 +3,22 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
 
-const source = await readFile(new URL('../src/telegram_demo/dashboard/app.js', import.meta.url), 'utf8');
+// Follow static dependencies once, including the function-only navigation cycles.
+// Keep every declaration in the same VM scope so the contract tests can still
+// exercise internal functions without exposing them on the production window.
+const modules = new Map();
+async function loadModule(url) {
+  if (modules.has(url.href)) return '';
+  modules.set(url.href, null);
+  const text = await readFile(url, 'utf8');
+  let dependencies = '';
+  for (const match of text.matchAll(/^(?:import|export) \{[^\n]+\} from '([^']+)';$/gm)) {
+    dependencies += await loadModule(new URL(match[1], url));
+  }
+  modules.set(url.href, text);
+  return dependencies + text.replace(/^(?:import|export) \{[^\n]+\} from '[^']+';\n/gm, '') + '\n';
+}
+const source = await loadModule(new URL('../src/telegram_demo/dashboard/app.js', import.meta.url));
 const shell = await readFile(new URL('../src/telegram_demo/dashboard/index.html', import.meta.url), 'utf8');
 const styles = await readFile(new URL('../src/telegram_demo/dashboard/style.css', import.meta.url), 'utf8');
 const sharedFieldRule = styles.match(/^\.field \{([^}]+)\}/m)?.[1] || '';
@@ -145,7 +160,7 @@ const context = vm.createContext({
   },
 });
 // Remove module declaration keywords only in the isolated copy. Production source is unchanged.
-vm.runInContext(source.replace(/^export (?=(?:async )?function)/gm, '') + `
+vm.runInContext(source.replace(/^export (?=(?:async )?function|const|let|class)/gm, '') + `
   globalThis.clientTest = {
     state, api, showPageError, renderOverview, renderMessages, renderSources,
     renderCollection, renderProfiles, renderVideo, renderImage, mediaSeconds, mediaTimestamp, mediaStageNote, imageDetails, videoDetails, videoEvidence, confirmJob, renderJobs,

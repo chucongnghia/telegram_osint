@@ -1,0 +1,144 @@
+import { $, $$, LABELS, SOURCE_KINDS, badge, button, empty, esc, field, formEnd, icon, info, list, number, panel, selectOptions, state, textInput } from './common.js';
+import { api } from './api.js';
+import { messageTable } from './messages.js';
+
+// The chart uses current Jev labels only. Missing, stale and failed results are not labels.
+const LABEL_COLORS = Object.freeze(['#c44e52', '#d97a36', '#b58a17', '#a94f70', '#487fa8', '#31827c', '#7a8793']);
+const chartCount = (value) => Number.isFinite(Number(value)) ? Math.max(0, Math.floor(Number(value))) : 0;
+function overviewLabelValues(labels) {
+  const counts = new Map(list(labels).map((item) => [item.label, chartCount(item.count)]));
+  const values = Object.entries(LABELS).map(([key, label], index) => ({ key, label, count: counts.get(key) || 0, color: LABEL_COLORS[index] }));
+  // Preserve saved labels from earlier rubrics instead of silently dropping their messages.
+  const savedLabels = { other: 'Nội dung khác', reporting_warning: 'Tường thuật / cảnh báo', scam_indicators: 'Nhãn cũ: lừa đảo' };
+  const savedColors = { other: '#8c654e', reporting_warning: '#5271a8', scam_indicators: '#9c566a' };
+  for (const [key, count] of counts) {
+    if (count && !Object.hasOwn(LABELS, key)) values.push({ key, label: Object.hasOwn(savedLabels, key) ? savedLabels[key] : `Nhãn đã lưu: ${key}`, count, color: Object.hasOwn(savedColors, key) ? savedColors[key] : '#536271' });
+  }
+  return values;
+}
+function chartLabelLines(label, limit = 17) {
+  return label.split(' ').reduce((lines, word) => {
+    if (lines.length && `${lines.at(-1)} ${word}`.length <= limit) lines[lines.length - 1] += ` ${word}`;
+    else lines.push(word);
+    return lines;
+  }, []);
+}
+function labelBarChart(values, scope) {
+  const width = 840, height = 440, left = 62, top = 36, plotWidth = 756, plotHeight = 246;
+  const maximum = Math.max(1, ...values.map((item) => item.count));
+  const unit = 10 ** Math.floor(Math.log10(maximum / 4));
+  const step = Math.max(1, [1, 2, 5, 10].map((x) => x * unit).find((x) => x >= maximum / 4) || 1);
+  const ceiling = Math.ceil(maximum / step) * step, base = top + plotHeight;
+  const ticks = Array.from({ length: Math.round(ceiling / step) + 1 }, (_, index) => {
+    const count = index * step, y = base - count / ceiling * plotHeight;
+    return `<line x1="${left}" x2="${left + plotWidth}" y1="${y}" y2="${y}" class="overview-gridline"/><text x="${left - 10}" y="${y + 4}" text-anchor="end">${number(count)}</text>`;
+  }).join('');
+  const band = plotWidth / values.length;
+  const bars = values.map((item, index) => {
+    const x = left + band * (index + .5), barHeight = item.count / ceiling * plotHeight;
+    const lines = chartLabelLines(item.label, Math.min(17, Math.floor(band / 6.5)));
+    return `<g data-label="${esc(item.key)}" data-count="${item.count}"><title>${esc(item.label)}: ${number(item.count)} tin nhắn</title><rect x="${x - 23}" y="${base - barHeight}" width="46" height="${barHeight}" rx="3" fill="${item.color}"/><text class="overview-bar-value" x="${x}" y="${base - barHeight - 9}" text-anchor="middle">${number(item.count)}</text><text x="${x}" y="${base + 22}" text-anchor="middle">${lines.map((line, row) => `<tspan x="${x}" dy="${row ? 16 : 0}">${esc(line)}</tspan>`).join('')}</text></g>`;
+  }).join('');
+  return `<div class="overview-bar-scroll" tabindex="0" role="region" aria-label="Biểu đồ cột, cuộn ngang để xem đủ nhãn"><svg class="overview-bar" viewBox="0 0 ${width} ${height}" role="img" aria-labelledby="label-chart-title label-chart-desc"><title id="label-chart-title">Số tin nhắn theo nhãn Jev · ${esc(scope)}</title><desc id="label-chart-desc">${esc(values.map((item) => `${item.label}: ${item.count}`).join('; '))}</desc><text x="0" y="15" class="overview-axis-title">Số tin nhắn</text>${ticks}<line x1="${left}" x2="${left}" y1="${top}" y2="${base}" class="overview-axis"/><line x1="${left}" x2="${left + plotWidth}" y1="${base}" y2="${base}" class="overview-axis"/>${bars}<text x="${left + plotWidth / 2}" y="${height - 4}" text-anchor="middle" class="overview-axis-title">Nhãn phân loại</text></svg></div>`;
+}
+function labelPieChart(values, scope) {
+  const total = values.reduce((sum, item) => sum + item.count, 0);
+  if (!total) return '<div class="overview-chart-empty" role="status">Chưa có kết quả Jev hiện hành để vẽ biểu đồ tròn.</div>';
+  let angle = -Math.PI / 2;
+  const slices = values.filter((item) => item.count).map((item) => {
+    const next = angle + item.count / total * 2 * Math.PI;
+    const start = [160 + 132 * Math.cos(angle), 160 + 132 * Math.sin(angle)];
+    const end = [160 + 132 * Math.cos(next), 160 + 132 * Math.sin(next)];
+    const shape = item.count === total ? '<circle cx="160" cy="160" r="132"/>' : `<path d="M160,160 L${start.join(',')} A132,132 0 ${next - angle > Math.PI ? 1 : 0},1 ${end.join(',')} Z"/>`;
+    angle = next;
+    return `<g fill="${item.color}" stroke="white" stroke-width="2" data-label="${esc(item.key)}" data-count="${item.count}"><title>${esc(item.label)}: ${number(item.count)} tin nhắn (${(item.count / total * 100).toLocaleString('vi-VN', { maximumFractionDigits: 1 })}%)</title>${shape}</g>`;
+  }).join('');
+  return `<svg class="overview-pie" viewBox="0 0 320 320" role="img" aria-labelledby="label-chart-title label-chart-desc"><title id="label-chart-title">Tỷ lệ tin nhắn theo nhãn Jev · ${esc(scope)}</title><desc id="label-chart-desc">${esc(values.map((item) => `${item.label}: ${item.count}`).join('; '))}</desc>${slices}</svg>`;
+}
+function overviewScope(data) {
+  return list(data.sources).find((source) => String(source.id) === state.overviewSource) || null;
+}
+function overviewChartMarkup(data) {
+  const source = overviewScope(data);
+  const title = source ? source.title || source.username || `Nguồn #${source.id}` : 'Tất cả nguồn';
+  const values = overviewLabelValues(source ? source.labels : data.labels);
+  const classified = values.reduce((sum, item) => sum + item.count, 0);
+  const total = chartCount(source ? source.message_count : data.counts?.messages);
+  const legend = values.map((item) => `<li><span class="overview-label-swatch" style="background:${item.color}"></span><span>${esc(item.label)}</span><strong>${number(item.count)}</strong>${state.overviewChart === 'pie' ? `<span class="overview-percent">${(classified ? item.count / classified * 100 : 0).toLocaleString('vi-VN', { maximumFractionDigits: 1 })}%</span>` : ''}</li>`).join('');
+  return `<div class="overview-scope" role="status" aria-live="polite"><h3>${esc(title)}</h3><span>${number(classified)} / ${number(total)} tin đã phân loại</span><span>${number(Math.max(0, total - classified))} tin chưa có nhãn hiện hành</span></div><div class="overview-chart-visual${state.overviewChart === 'pie' ? ' is-pie' : ''}">${state.overviewChart === 'pie' ? labelPieChart(values, title) : labelBarChart(values, title)}</div>${!classified && state.overviewChart !== 'pie' ? '<div class="overview-zero-note">Chưa có kết quả Jev hiện hành; các nhãn đều có 0 tin.</div>' : ''}<ul class="overview-label-legend" aria-label="Số tin nhắn theo nhãn">${legend}</ul>`;
+}
+function overviewSourceTable(data) {
+  const sources = list(data.sources).filter((source) => chartCount(source.message_count) > 0).slice(0, 8);
+  if (!sources.length) return empty('Chưa có nguồn chứa tin nhắn', 'Thu thập dữ liệu để xem thống kê theo nguồn.');
+  return `<div class="overview-source-scroll"><table class="data-table overview-source-table"><thead><tr><th scope="col">Nguồn</th><th scope="col">Số tin</th><th scope="col">Có nhãn Jev</th></tr></thead><tbody>${sources.map((source) => `<tr data-action="overview-source" data-source-id="${esc(source.id)}" data-overview-source="${esc(source.id)}"${String(source.id) === state.overviewSource ? ' class="is-selected"' : ''}><th scope="row"><button type="button" class="overview-source-button" data-action="overview-source" data-source-id="${esc(source.id)}" aria-pressed="${String(source.id) === state.overviewSource}">${esc(source.title || source.username || `Nguồn #${source.id}`)}</button><span class="overview-source-handle">${esc(source.username ? `@${String(source.username).replace(/^@/, '')}` : SOURCE_KINDS[source.kind] || 'Nguồn đã lưu')}${source.namespace === 'demo' ? ' · Dữ liệu thử' : ''}</span></th><td>${number(source.message_count)}</td><td>${number(source.classified_count)}</td></tr>`).join('')}</tbody></table></div>`;
+}
+export function updateOverviewChart() {
+  if (state.view !== 'overview' || state.overviewDb !== state.db || !state.overview) return;
+  const slot = $('#overview-chart-content');
+  if (slot) slot.innerHTML = overviewChartMarkup(state.overview);
+  $$('#overview-workspace [data-overview-source]').forEach((row) => row.classList.toggle('is-selected', row.dataset.overviewSource === state.overviewSource));
+  $$('#overview-workspace button[data-action="overview-source"]').forEach((control) => control.setAttribute('aria-pressed', (control.dataset.sourceId || '') === state.overviewSource ? 'true' : 'false'));
+  $$('#overview-workspace button[data-action="overview-chart"]').forEach((control) => control.setAttribute('aria-pressed', control.dataset.chart === state.overviewChart ? 'true' : 'false'));
+}
+function sourceDisplay(value) {
+  const text = String(value || '');
+  const pathLike = /^(?:\/|[A-Za-z]:[\\/]|\.{1,2}[\\/]|\\\\)/.test(text)
+    || (!/^[A-Za-z][A-Za-z\d+.-]*:\/\//.test(text) && /^[^\s]+[\\/][^\s]+\.(?:db|sqlite3?|jsonl?|ndjson|csv|txt)$/i.test(text));
+  return pathLike ? text.split(/[\\/]/).filter(Boolean).at(-1) || text : text;
+}
+export async function renderOverview(signal) {
+  const revision = state.revision, db = state.db;
+  const data = await api('overview', { signal });
+  if (signal?.aborted || revision !== state.revision || db !== state.db) return '';
+  if (state.overviewDb !== db) state.overviewSource = '';
+  state.overview = data; state.overviewDb = db;
+  if (!overviewScope(data)) state.overviewSource = '';
+  const counts = data.counts || {};
+  const stats = [
+    ['Tổng tin nhắn', counts.messages, 'Đã lưu trong SQLite', 'message'],
+    ['Nguồn dữ liệu', counts.entities, 'Kênh, nhóm và hồ sơ đã lưu', 'sources'],
+    ['Kết quả Jev', counts.classified, 'Kết quả phân loại đã ghi nhận', 'scan'],
+    ['Cần xem xét', counts.flagged, 'Tín hiệu cần người duyệt · không phải kết luận pháp lý', 'alert'],
+  ].map(([label, value, meta, name]) => `<article class="stat-card"><div class="stat-label">${esc(label)}<span class="stat-icon">${icon(name)}</span></div><div class="stat-value">${number(value)}</div><div class="stat-meta">${esc(meta)}</div></article>`).join('');
+  const sourcePanel = panel('Nguồn nổi bật', '', `<div class="overview-table-note">8 nguồn có nhiều tin nhất · chọn một nguồn để xem biểu đồ</div>${overviewSourceTable(data)}`, button('Tất cả nguồn', 'overview-source', `data-source-id="" aria-pressed="${!state.overviewSource}"`));
+  const chartControls = `<div class="overview-chart-switch" role="group" aria-label="Dạng biểu đồ"><button type="button" data-action="overview-chart" data-chart="bar" aria-pressed="${state.overviewChart === 'bar'}">Biểu đồ cột</button><button type="button" data-action="overview-chart" data-chart="pie" aria-pressed="${state.overviewChart === 'pie'}">Biểu đồ tròn</button></div>`;
+  const chartPanel = panel('Phân bố nhãn Jev', '', `<div id="overview-chart-content">${overviewChartMarkup(data)}</div>`, chartControls);
+  return `<div class="section-stack overview-page"><div class="stats-grid">${stats}</div><div id="overview-workspace" class="overview-workspace">${sourcePanel}${chartPanel}</div>${panel('Tin nhắn gần đây', 'Nhãn Jev và điểm heuristic được hiển thị độc lập.', messageTable((data.recent_messages || []).slice(0, 5)), button('Xem tin nhắn', 'messages'))}</div>`;
+}
+export async function renderProfiles(signal) {
+  const query = state.params.get('query') || '';
+  const data = await api(`profiles?query=${encodeURIComponent(query)}`, { signal });
+  const wanted = String(state.params.get('highlight') || '').replace(/^@/, '').toLowerCase();
+  const rows = list(data.items).map((item) => {
+    const hit = wanted && [item.username, item.title].some((value) => String(value || '').replace(/^@/, '').toLowerCase() === wanted);
+    return `<tr${hit ? ' class="row-highlight"' : ''}><td><div class="source-name">${esc(item.title || item.username || 'Hồ sơ không có tên')}</div><div class="source-meta">${esc(item.username ? `@${String(item.username).replace(/^@/, '')}` : '')}</div></td><td>${esc(item.kind || '—')}</td><td class="text-cell">${esc(item.bio || 'Chưa có giới thiệu')}</td><td>${number(item.participants_count)}</td><td>${esc(Array.isArray(item.common_groups) ? item.common_groups.map((group) => typeof group === 'string' ? group : group.title || group.username || '').join(', ') : item.common_groups || '—')}</td><td>${esc(item.phone || 'Không công khai')}</td></tr>`;
+  }).join('');
+  return `<div class="section-stack"><div class="split-grid">${panel('Tra cứu username hoặc ID', 'Chỉ dùng thông tin công khai qua Telegram API.', `<form data-form="lookup"><div class="form-grid">${field('lookup-users', 'Username hoặc ID cần tra cứu', textInput('lookup-users', 'username', '', 'required maxlength="100" placeholder="@username hoặc 123456789"'), 'ID số (ví dụ 123456789 hoặc -100...) chỉ tra được bằng Telegram API.', true)}</div>${formEnd('Tra cứu hồ sơ', 'Cần mạng; kết quả sẽ được ghi vào SQLite.')}</form>`)}${panel('Tìm hồ sơ theo từ khóa', 'Gửi tác vụ tìm kiếm, không suy đoán thông tin riêng tư.', `<form data-form="search"><div class="form-grid">${field('profile-search-query', 'Từ khóa tìm kiếm', textInput('profile-search-query', 'keyword', '', 'required maxlength="200"'))}${field('profile-search-limit', 'Giới hạn kết quả', textInput('profile-search-limit', 'limit', 20, 'type="number" min="1" max="100" required'))}</div>${formEnd('Tìm hồ sơ', 'Tác vụ có thể dùng mạng.', false)}</form>`)}</div>${panel('Hồ sơ đã lưu', `${number(data.total)} hồ sơ phù hợp`, `<form data-form="profiles-filter" class="toolbar">${field('profiles-filter-query', 'Tìm trong hồ sơ đã lưu', textInput('profiles-filter-query', 'query', query, 'type="search" maxlength="256"'))}<button type="submit" class="btn btn--secondary">Lọc hồ sơ</button></form>${rows ? `<div class="table-wrap"><table class="data-table"><thead><tr><th>Hồ sơ</th><th>Loại</th><th>Giới thiệu công khai</th><th>Thành viên</th><th>Nhóm chung đã lưu</th><th>Điện thoại đã lưu</th></tr></thead><tbody>${rows}</tbody></table></div>` : empty('Chưa có hồ sơ phù hợp', 'Tra cứu một username/ID hoặc đổi từ khóa lọc.')}`)}</div>`;
+}
+function visionStatusMeta(config) {
+  if (!config.vision_configured) return '<div class="source-meta">Chưa cấu hình. Nhập khóa và model bên dưới hoặc dùng biến môi trường máy chủ.</div>';
+  const label = config.vision_provider === 'openai' ? 'OpenAI-compatible' : 'Gemini';
+  const model = typeof config.vision_model === 'string' && config.vision_model ? config.vision_model : 'chưa có model';
+  const scope = config.vision_remote ? 'gửi ảnh ra ngoài, có thể tính phí' : 'endpoint cục bộ, ảnh không rời máy này';
+  return `<div class="source-meta">${esc(`${label} · ${model}`)} · ${esc(scope)}</div>`;
+}
+function visionSettingsPanel(config) {
+  const provider = config.vision_provider === 'openai' ? 'openai' : 'gemini';
+  const model = typeof config.vision_model === 'string' ? config.vision_model : '';
+  const urlAttrs = `maxlength="400" placeholder="http://127.0.0.1:11434/v1/chat/completions"${provider === 'gemini' ? ' disabled' : ''}`;
+  return panel('Đặt khóa thị giác (Gemini / OpenAI-compatible)', 'Khóa chỉ được gửi khi bạn xác nhận. Máy chủ lưu cấu hình vào file riêng trên máy (quyền 0600, không mã hoá).', `<form data-form="vision"><div class="form-grid">${field('vision-provider', 'Nhà cung cấp thị giác', `<select id="vision-provider" name="vision_provider">${selectOptions([['gemini', 'Gemini API'], ['openai', 'OpenAI-compatible / Qwen-VL cục bộ']], provider)}</select>`)}${field('vision-model', 'Tên model', textInput('vision-model', 'vision_model', model, 'required maxlength="200" placeholder="vd: gemini-2.5-flash"'))}${field('vision-key', 'Khóa API thị giác (lưu file cục bộ 0600)', '<input id="vision-key" name="vision_key" type="password" autocomplete="off" spellcheck="false" maxlength="512">', 'Lưu vào json_folder/dashboard_secrets.json (0600, không mã hoá), không hiển thị lại. Để trống nếu endpoint loopback không cần khóa.', true)}${field('vision-url', 'URL endpoint (OpenAI-compatible)', textInput('vision-url', 'vision_url', '', urlAttrs), 'Chỉ dùng HTTP cho loopback (127.0.0.1, localhost, ::1); endpoint từ xa phải dùng HTTPS và cần khóa.', true)}</div>${formEnd('Lưu cấu hình thị giác', 'Lưu cấu hình không xác thực khóa; chỉ lần chạy thật mới cho biết khóa hợp lệ và có thể bị tính phí.')}</form><div class="divider"></div>${button('Xóa cấu hình thị giác', 'clear-vision')}`);
+}
+function telegramApiStatus(config) {
+  if (!config.api_configured) return '<div class="source-meta">Chưa cấu hình — API cần api_id/api_hash.</div>';
+  const shown = config.api_id === null || config.api_id === undefined || config.api_id === '' ? '—' : String(config.api_id);
+  return `<div class="source-meta">api_id ${esc(shown)} · api_hash lưu trong json_folder/tg_api.json (0600, không mã hoá, văn bản thuần).</div>`;
+}
+function telegramApiPanel(config) {
+  const configured = Boolean(config.api_configured);
+  const apiId = configured && config.api_id !== null && config.api_id !== undefined ? String(config.api_id) : '';
+  return panel('Cấu hình phiên Telegram', 'api_id/api_hash dùng chung với CLI qua json_folder/tg_api.json (0600, không mã hoá).', `<div class="activity-list"><div class="activity-row">${icon('key')}<div><div class="source-name">Telegram API</div>${telegramApiStatus(config)}</div>${badge(configured ? 'Đã cấu hình' : 'Chưa cấu hình', configured ? 'success' : 'warning')}</div></div><form data-form="telegram-api" id="telegram-api-form"><div class="form-grid">${field('telegram-api-id', 'api_id', textInput('telegram-api-id', 'api_id', apiId, 'type="number" min="1" max="2147483647" step="1" inputmode="numeric" required'), 'Số nguyên Telegram cấp cho ứng dụng.')}${field('telegram-api-hash', 'api_hash', '<input id="telegram-api-hash" name="api_hash" type="password" maxlength="32" pattern="[0-9a-fA-F]{32}" autocomplete="off" spellcheck="false" required>', 'Đúng 32 ký tự hex (0-9, a-f); không hiển thị lại sau khi lưu.', true)}</div>${formEnd('Lưu cấu hình API', 'Ghi file cục bộ; không kiểm chứng với Telegram.')}</form><p class="hint">Đăng nhập/OTP vẫn chỉ thực hiện qua CLI: .venv-api/bin/python main.py api --login.</p>`);
+}
+export async function renderSettings() {
+  const config = state.bootstrap?.config || {};
+  return `<div class="section-stack">${panel('Kết nối mô hình', 'Dashboard chỉ hiển thị trạng thái; không đọc hoặc hiển thị lại khóa đã lưu.', `<div class="activity-list"><div class="activity-row">${icon('key')}<div><div class="source-name">Jev</div><div class="source-meta">Khóa lưu file cục bộ 0600 (json_folder/dashboard_secrets.json), không mã hoá.</div></div>${badge(config.jev_configured ? 'Đã cấu hình' : 'Chưa cấu hình', config.jev_configured ? 'success' : 'warning')}</div><div class="activity-row">${icon('scan')}<div><div class="source-name">Mô hình thị giác</div>${visionStatusMeta(config)}</div>${badge(config.vision_configured ? 'Đã cấu hình' : 'Chưa cấu hình', config.vision_configured ? 'success' : 'neutral')}</div><div class="activity-row">${icon('message')}<div><div class="source-name">Whisper cục bộ</div><div class="source-meta">Không tự động tải trọng số từ giao diện này.</div></div>${badge(config.whisper_available ? 'Sẵn sàng' : 'Chưa sẵn sàng', config.whisper_available ? 'success' : 'neutral')}</div></div>`)}<div class="split-grid">${panel('Đặt khóa Jev cho phiên này', 'Khóa chỉ được gửi khi bạn xác nhận; lưu file cục bộ 0600 để lần sau không phải nhập lại.', `<form data-form="settings"><div class="form-grid">${field('settings-jev-key', 'Khóa API Jev', '<input id="settings-jev-key" name="jev_key" type="password" autocomplete="off" spellcheck="false" required>', 'Trường khóa được xóa ngay sau khi gửi.', true)}</div>${formEnd('Đặt khóa Jev', 'Cấu hình không đồng nghĩa khóa đã được nhà cung cấp xác thực.')}</form><div class="divider"></div>${button('Xóa khóa phiên', 'clear-key')}`)}${visionSettingsPanel(config)}</div>${telegramApiPanel(config)}${panel('Dữ liệu và sao lưu', 'Bản sao lưu tạo bằng tác vụ backend, không sửa dữ liệu gốc.', `<dl class="meta-list"><dt>Cơ sở dữ liệu đang dùng</dt><dd>${esc(state.db || 'Chưa có')}</dd><dt>Phiên bản dashboard</dt><dd>${esc(state.bootstrap?.version || 'Chưa cung cấp')}</dd><dt>Phiên Telegram có sẵn</dt><dd>${number(list(config.sessions).length)}</dd></dl>${button('Tạo bản sao lưu', 'backup')}<p class="hint">Bạn sẽ xác nhận trước khi ghi một file sao lưu mới. Tên và kết quả thực tế được ghi trong nhật ký tác vụ.</p>`)}${info('Đăng nhập Telegram bằng CLI hiện có trước khi dùng tác vụ API. Dashboard không hỏi mã OTP, mật khẩu Telegram hay thông tin đăng nhập tương tác.')}</div>`;
+}

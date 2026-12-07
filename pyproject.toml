@@ -24,7 +24,7 @@ where = ["src"]
 namespaces = false
 
 [tool.setuptools.package-data]
-telegram_demo = ["dashboard/*", "dashboard/assets/**/*"]
+telegram_demo = ["dashboard/*", "dashboard/js/*.js", "dashboard/assets/**/*"]
 
 [tool.ruff]
 target-version = "py311"

@@ -1,0 +1,196 @@
+/* Local dashboard client. No data, credentials, or synthetic metrics are persisted here. */
+export const $ = (selector, scope = document) => scope.querySelector(selector);
+export const $$ = (selector, scope = document) => [...scope.querySelectorAll(selector)];
+export const esc = (value) => String(value ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+export const number = (value) => Number.isFinite(Number(value)) ? new Intl.NumberFormat('vi-VN').format(Number(value)) : '—';
+export const list = (value) => Array.isArray(value) ? value : [];
+export const pretty = (value) => typeof value === 'string' ? value : JSON.stringify(value ?? null, null, 2);
+export const date = (value) => {
+  if (!value) return 'Chưa ghi nhận';
+  const parsed = new Date(value);
+  return Number.isNaN(parsed.getTime()) ? String(value) : parsed.toLocaleString('vi-VN');
+};
+export const LABELS = Object.freeze({
+  call_to_violence: 'Kêu gọi bạo lực',
+  call_to_property_damage: 'Kêu gọi phá hoại tài sản',
+  obstruct_officials: 'Chống người thi hành công vụ',
+  call_against_state: 'Kêu gọi chống chính quyền',
+  call_to_protest: 'Kêu gọi biểu tình/tụ tập',
+  threat: 'Đe doạ',
+  criticism: 'Phê bình / chính kiến (không phải kêu gọi)',
+  insufficient_information: 'Không đủ thông tin',
+});
+const LABEL_TONES = Object.freeze({
+  call_to_violence: 'danger',
+  call_to_property_damage: 'danger',
+  obstruct_officials: 'warning',
+  call_against_state: 'danger',
+  call_to_protest: 'warning',
+  threat: 'danger',
+  criticism: 'blue',
+  insufficient_information: 'neutral',
+});
+export const LEVEL_LABELS = Object.freeze({ 'High-risk': 'Rủi ro cao', Suspicious: 'Cần xem xét', Normal: 'Thông thường' });
+export const levelLabel = (level) => LEVEL_LABELS[level] || level || 'Chưa chấm';
+export const VIEWS = Object.freeze({
+  overview: ['Tổng quan', 'Dữ liệu Telegram, trong một góc nhìn.'],
+  messages: ['Tin nhắn', 'Tìm nội dung kêu gọi/kích động hành vi phạm pháp và xem tín hiệu cần người duyệt.'],
+  sources: ['Nguồn dữ liệu', 'Các kênh và nhóm đã có trong cơ sở dữ liệu.'],
+  collection: ['Thu thập dữ liệu', 'Chọn nguồn công khai và giới hạn trước khi bắt đầu.'],
+  image: ['Ảnh và OCR', 'Đọc chữ trong ảnh cục bộ, đối chiếu bằng chứng và giữ riêng đánh giá Jev.'],
+  video: ['Phân tích video', 'Đối chiếu lời nói, khung hình và các khoảng trống bằng chứng.'],
+  profiles: ['Hồ sơ công khai', 'Tra cứu hồ sơ đã lưu hoặc gửi một lần tra cứu mới.'],
+  jobs: ['Tác vụ', 'Trạng thái thực thi và nhật ký từ tiến trình cục bộ.'],
+  settings: ['Cài đặt', 'Kết nối mô hình và quản lý dữ liệu cục bộ.'],
+});
+export const JOB_NAMES = {
+  collect: 'Thu thập tin nhắn', watch: 'Theo dõi nguồn', classify: 'Phân loại tin nhắn',
+  collect_analyze: 'Thu thập & phân tích',
+  lookup: 'Tra cứu hồ sơ', search: 'Tìm hồ sơ', download: 'Tải video',
+  message_extract: 'Trích xuất phần ảnh / video',
+  image_analyze: 'Đọc ảnh và OCR', image_classify: 'Phân loại ảnh',
+  video_analyze: 'Phân tích video', video_classify: 'Phân loại video', db_backup: 'Sao lưu dữ liệu',
+};
+export const STATUS_NAMES = {
+  queued: 'Đang chờ', pending: 'Đang chờ', running: 'Đang chạy', success: 'Thành công',
+  succeeded: 'Hoàn tất', completed: 'Hoàn tất', done: 'Hoàn tất', error: 'Lỗi', failed: 'Thất bại',
+  cancelled: 'Đã hủy', canceled: 'Đã hủy', cancelling: 'Đang hủy', skipped: 'Đã bỏ qua', partial: 'Thiếu một phần',
+  ready: 'Sẵn sàng', extracted: 'Đã lấy mẫu',
+};
+export const state = {
+  bootstrap: null, db: '', view: 'overview', params: new URLSearchParams(),
+  controller: null, revision: 0, jobs: [], pollTimer: null, polling: false,
+  expandedJobs: new Map(), selectedVideo: '', videos: null, selectedImage: '', images: null, drawerTrigger: null, drawerRevision: 0,
+  messageAnalysis: null, analysisTrigger: null, messageSelection: new Set(), messageSelecting: false,
+  watches: null, watchesDb: '', watchTimer: null, watchPolling: false, watchError: '',
+  watchCreate: null, watchTrigger: null, watchActions: new Set(),
+  collectSources: [], collectRange: { since: '', until: '', sinceTime: '', untilTime: '' }, searchResults: [], searchJobId: '', linkedJobId: '', resultsLoaded: false,
+  collectionDrafts: new Map(), mediaDrafts: new Map(), librarySources: new Map(),
+  overview: null, overviewDb: '', overviewSource: '', overviewChart: 'bar',
+};
+const COLLECTION_TABS = Object.freeze([
+  ['search', 'Tìm nguồn theo từ khóa'],
+  ['selected', 'Nguồn đã chọn'],
+  ['watch', 'Thu thập và theo dõi dài hạn'],
+]);
+export const WORKSPACE_TABS = Object.freeze({
+  collection: COLLECTION_TABS,
+  image: [['library', 'Thư viện ảnh'], ['analyze', 'Phân tích ảnh'], ['results', 'Kết quả đã lưu']],
+  video: [['library', 'Thư viện và tải video'], ['analyze', 'Phân tích video'], ['results', 'Kết quả đã lưu']],
+});
+export const SOURCE_KINDS = Object.freeze({ user: 'Người dùng', chat: 'Nhóm', channel: 'Kênh', unknown: 'Không rõ' });
+export const DEFAULT_COLLECT_LIMIT = 20;
+export const MAX_COLLECT_LIMIT = 1000;
+// The analyze tabs persist their last submitted configuration here; the batch
+// dialog can reuse it or override it for one run without touching the pages.
+export const MEDIA_DEFAULTS_KEY = 'telegram-dashboard-media-defaults-v1';
+export const BASE_MEDIA_DEFAULTS = Object.freeze({
+  image: Object.freeze({ ocr_language: 'vie+eng', vision: false }),
+  video: Object.freeze({ language: 'vi', model: 'tiny', interval: 5, ocr: true, ocr_language: 'vie+eng', vision: true }),
+});
+let toastTimer;
+
+export function icon(name, size = 20) {
+  const paths = {
+    arrow: '<path d="M5 12h14m-6-6 6 6-6 6"/>',
+    message: '<path d="M21 11.5a8.5 8.5 0 0 1-8.5 8.5H4l-2 2v-10A8.5 8.5 0 0 1 10.5 3h2A8.5 8.5 0 0 1 21 11.5Z"/><path d="M7 9h9M7 13h6"/>',
+    sources: '<rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><path d="M14 17.5h7m-3.5-3.5v7"/>',
+    scan: '<path d="M8 3H3v5m13-5h5v5M3 16v5h5m13-5v5h-5M8 12l3 3 5-6"/>',
+    collect: '<path d="M12 3v9m0 0 3.5-3.5M12 12 8.5 8.5"/><path d="M4 12.5 6 9h12l2 3.5V17a3 3 0 0 1-3 3H7a3 3 0 0 1-3-3v-4.5Z"/>',
+    'collect-analyze': '<path d="M13.5 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h3"/><path d="M13.5 3v5H19"/><path d="M8 8.5h3.5M8 12h2.5"/><circle cx="15.5" cy="15" r="3.5"/><path d="m18.2 17.7 2.3 2.3"/>',
+    alert: '<path d="m12 3 10 18H2L12 3Z"/><path d="M12 9v5m0 3h.01"/>',
+    search: '<circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/>',
+    inbox: '<path d="m4 4-2 12v4h20v-4L20 4H4Z"/><path d="M2 15h6l2 3h4l2-3h6"/>',
+    check: '<path d="m5 12 4 4L19 6"/>',
+    clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+    play: '<path d="m9 5 11 7-11 7V5Z"/>',
+    key: '<circle cx="8" cy="8" r="5"/><path d="m12 12 9 9m-5-5 3-3m-6 0 3-3"/>',
+    trash: '<path d="M4 7h16M9 7V5h6v2m-8 0 1 13h8l1-13M10 11v6M14 11v6"/>',
+    'plus-circle': '<circle cx="12" cy="12" r="9"/><path d="M8 12h8m-4-4v8"/>',
+    close: '<path d="m6 6 12 12M6 18 18 6"/>',
+    external: '<path d="M14 3h7v7m0-7L10 14m0-11H3v18h18v-7"/>',
+    refresh: '<path d="M20 7v5h-5M4 17v-5h5"/><path d="M6 7a7 7 0 0 1 12-2l2 3M4 16l2 3a7 7 0 0 0 12-2"/>',
+  };
+  return `<svg width="${Number(size) || 20}" height="${Number(size) || 20}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths[name] || paths.inbox}</svg>`;
+}
+export function badge(text, tone = 'neutral') {
+  const safeTone = ['neutral', 'danger', 'warning', 'success', 'blue'].includes(tone) ? tone : 'neutral';
+  return `<span class="badge ${safeTone}">${esc(text)}</span>`;
+}
+export function statusBadge(status) {
+  const tone = ['error', 'failed'].includes(status) ? 'danger' : ['success', 'succeeded', 'completed', 'done', 'ready'].includes(status) ? 'success' : ['queued', 'pending', 'running', 'partial', 'cancelling'].includes(status) ? 'warning' : 'neutral';
+  return badge(STATUS_NAMES[status] || status || 'Chưa có trạng thái', tone);
+}
+export function labelBadge(label, status) {
+  if (['error', 'failed'].includes(status)) return badge('Lỗi phân loại', 'danger');
+  if (status === 'stale') return badge('Kết quả cũ · cần phân loại lại', 'warning');
+  if (!label || !Object.hasOwn(LABELS, label)) return badge(status === 'skipped' ? 'Đã bỏ qua' : 'Chưa phân loại');
+  return badge(LABELS[label], LABEL_TONES[label] || 'neutral');
+}
+export function demoBadge(namespace) { return namespace === 'demo' ? badge('Dữ liệu thử', 'blue') : ''; }
+export function panel(title, subtitle, content, action = '') {
+  return `<section class="panel"><div class="panel-header"><div><h2 class="panel-title">${esc(title)}</h2>${subtitle ? `<p class="panel-subtitle">${esc(subtitle)}</p>` : ''}</div>${action}</div><div class="panel-body">${content}</div></section>`;
+}
+export function button(label, action, extra = '', primary = false, variant = '', raw = false) {
+  return `<button type="button" class="btn ${primary ? 'btn--primary' : 'btn--secondary'}${variant ? ` ${esc(variant)}` : ''}" data-action="${esc(action)}" ${extra}>${raw ? label : esc(label)}</button>`;
+}
+export function iconAction(action, name, label, disabled = '', primary = false) {
+  const text = name === 'collect' ? 'Thu thập' : 'Thu thập & phân tích';
+  return `<button type="button" class="collect-icon-button${primary ? ' collect-icon-button--primary' : ''}" data-action="${esc(action)}" aria-label="${esc(label)}" title="${esc(label)}" ${disabled}><span class="collect-icon-button__icon">${icon(name, 30)}</span><span class="collect-icon-button__label">${esc(text)}</span></button>`;
+}
+export function empty(title, description, action = '') {
+  return `<div class="empty-state"><div class="empty-icon">${icon('inbox', 28)}</div><h3>${esc(title)}</h3><p>${esc(description)}</p>${action}</div>`;
+}
+export function info(text, tone = '') { return `<div class="info-banner ${tone}" role="note">${icon('alert', 18)}<span>${esc(text)}</span></div>`; }
+export function externalUrl(value) {
+  try { const url = new URL(String(value)); return ['https:', 'http:'].includes(url.protocol) ? url.href : ''; } catch { return ''; }
+}
+export function mediaUrl(path) {
+  if (typeof path !== 'string' || !path || /(^[\\/]|(^|[\\/])\.\.([\\/]|$))/.test(path)) return '';
+  return `/api/media?path=${encodeURIComponent(path)}`;
+}
+export function safeMediaUrl(value) {
+  try {
+    const url = new URL(String(value), location.origin);
+    return url.origin === location.origin && url.pathname === '/api/media' ? url.href : '';
+  } catch { return ''; }
+}
+export function toast(message, error = false) {
+  const target = $('#toast');
+  if (!target) return;
+  clearTimeout(toastTimer);
+  target.textContent = message;
+  target.classList.toggle('is-error', error);
+  target.classList.add('visible');
+  target.hidden = false;
+  toastTimer = setTimeout(() => { target.classList.remove('visible'); target.hidden = true; }, error ? 9000 : 5000);
+}
+export function connection(text, failed = false) {
+  const target = $('#connection-status');
+  if (target) { target.textContent = text; target.classList.toggle('is-error', failed); }
+}
+export function selectOptions(options, selected = '') {
+  return options.map(([value, label]) => `<option value="${esc(value)}"${String(value) === String(selected) ? ' selected' : ''}>${esc(label)}</option>`).join('');
+}
+export function field(id, label, input, hint = '', full = false) {
+  return `<div class="field${full ? ' field--full' : ''}"><label for="${esc(id)}">${esc(label)}</label>${input}${hint ? `<p class="hint" id="${esc(id)}-hint">${esc(hint)}</p>` : ''}</div>`;
+}
+export function textInput(id, name, value = '', attrs = '') { return `<input id="${esc(id)}" name="${esc(name)}" value="${esc(value)}" ${attrs}>`; }
+export function check(id, name, label, checked = false, extra = '') { return `<label class="toggle-row" for="${esc(id)}"><span>${esc(label)}</span><input class="check-input" type="checkbox" id="${esc(id)}" name="${esc(name)}"${checked ? ' checked' : ''}${extra ? ` ${extra}` : ''}></label>`; }
+export function formEnd(label, hint = '', primary = true) {
+  return `<div class="form-actions"><button class="btn ${primary ? 'btn--primary' : 'btn--secondary'}" type="submit">${esc(label)}</button>${hint ? `<span class="hint">${esc(hint)}</span>` : ''}</div><p class="field-error" data-form-error role="alert" hidden></p><p class="inline-status" data-form-status role="status"></p>`;
+}
+export function keyWarning() {
+  return state.bootstrap?.config?.jev_configured ? '' : `<div class="info-banner">${icon('key', 18)}<span>Chưa cấu hình khóa Jev. Tác vụ gọi mô hình cần khóa hợp lệ.</span>${button('Mở cài đặt', 'settings')}</div>`;
+}
+export function values(form) {
+  const result = Object.fromEntries(new FormData(form));
+  $$('input[type="checkbox"][name]', form).forEach((input) => { result[input.name] = input.checked; });
+  $$('input[type="number"][name]', form).forEach((input) => { result[input.name] = Number(input.value); });
+  return result;
+}
+export function lines(value) { return String(value || '').split(/[\n,]+/).map((item) => item.trim()).filter(Boolean); }
+export function formError(form, message) {
+  const target = $('[data-form-error]', form);
+  if (target) { target.hidden = false; target.textContent = message; }
+}
