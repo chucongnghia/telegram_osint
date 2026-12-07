@@ -32,6 +32,7 @@ from telegram_demo import analyzer, storage
 from telegram_demo.cli import database, demo_telegram as web, demo_telegram_api as api
 from telegram_demo.cli import find_private_groups as groups, keyword_usernames as search
 from telegram_demo.cli import username_info as profile
+from telegram_demo.collection_jev import CollectionJev
 from telegram_demo.jev_client import JevError
 from telegram_demo.text_classifier import LABELS, QUESTIONS
 
@@ -98,10 +99,9 @@ class IntegrationCase(unittest.TestCase):
         self.directory = Path(self.temp.name)
         self.db_path = self.directory / "collection.sqlite3"
         self.out = self.directory / "collection.json"
-        # Preserve all mutable CLI globals even when a test raises or fails.
-        previous = (storage._active_path, storage._active_tool, storage._active_jev)
-        self.addCleanup(self.restore_storage, previous)
-        storage._active_path, storage._active_tool, storage._active_jev = None, "", None
+        storage.reset_storage()
+        self.addCleanup(storage.reset_storage)
+        self.config = None
         self.stack = ExitStack()
         self.addCleanup(self.stack.close)
         self.stack.enter_context(patch.dict(os.environ, {}, clear=True))
@@ -126,15 +126,16 @@ class IntegrationCase(unittest.TestCase):
         self.group_open = self.stack.enter_context(patch.object(
             groups, "open_client", new_callable=AsyncMock, side_effect=AssertionError("Group auth forbidden")))
 
-    @staticmethod
-    def restore_storage(previous):
-        storage._active_path, storage._active_tool, storage._active_jev = previous
+    def install_storage(self, args, tool):
+        self.config = None
+        self.config = storage.configure_storage(args, tool)
+        return self.config
 
     def configure(self, *flags, tool="integration"):
         parser = argparse.ArgumentParser()
         storage.add_storage_arguments(parser, collection=True)
         args = parser.parse_args(["--db", str(self.db_path), *flags])
-        storage.configure_storage(args, tool)
+        self.install_storage(args, tool)
         return args
 
     def enable_key(self):
@@ -142,7 +143,8 @@ class IntegrationCase(unittest.TestCase):
         os.environ["TYPESAFE_API_KEY"] = "offline-fixture-key"
 
     def invoke(self, module, *flags):
-        with patch.object(sys, "argv", ["fixture", "--db", str(self.db_path), *flags]):
+        with patch.object(sys, "argv", ["fixture", "--db", str(self.db_path), *flags]), \
+                patch.object(module, "configure_storage", side_effect=self.install_storage):
             return module.main()
 
     def sql(self, statement, parameters=()):
@@ -181,6 +183,52 @@ class IntegrationCase(unittest.TestCase):
 
 
 class TestSharedStorageIntegration(IntegrationCase):
+    def test_sqlite_failure_never_creates_or_updates_json_export(self):
+        self.db_path.mkdir()
+        self.configure()
+        for existing in (False, True):
+            for writer in ("write_json", "watch_flush"):
+                with self.subTest(existing=existing, writer=writer):
+                    if existing:
+                        self.out.write_bytes(b'{"previous": true}')
+                    with self.assertRaisesRegex(RuntimeError, "Không lưu được SQLite"):
+                        if writer == "write_json":
+                            analyzer.write_json(str(self.out), [post(1)], "telethon")
+                        else:
+                            api._flush_watch(str(self.out), [post(1)], "telethon", [post(1)])
+                    if existing:
+                        self.assertEqual(self.out.read_bytes(), b'{"previous": true}')
+                    else:
+                        self.assertFalse(self.out.exists())
+        self.ask.assert_not_called()
+
+    def test_write_json_classifies_only_after_committed_run_and_export_exist(self):
+        self.enable_key()
+        self.configure("--jev")
+
+        def process(path, run_id):
+            self.assertEqual(path, str(self.db_path))
+            self.assertTrue(self.out.is_file())
+            saved = self.sql("SELECT payload_json FROM runs WHERE id=?", (run_id,))
+            self.assertEqual(json.loads(saved[0]["payload_json"]), self.payload())
+
+        with patch.object(CollectionJev, "process_run", side_effect=process) as hook:
+            analyzer.write_json(str(self.out), [post(1)], "telethon")
+        hook.assert_called_once_with(str(self.db_path), 1)
+        self.ask.assert_not_called()
+
+    def test_json_export_failure_preserves_sqlite_and_does_not_classify(self):
+        self.enable_key()
+        self.configure("--jev")
+        with patch.object(analyzer, "write_private_json", side_effect=OSError("export failed")), \
+                patch.object(CollectionJev, "process_run") as hook:
+            with self.assertRaisesRegex(OSError, "export failed"):
+                analyzer.write_json(str(self.out), [post(1)], "telethon")
+        self.assertEqual(self.count("runs"), 1)
+        self.assertFalse(self.out.exists())
+        hook.assert_not_called()
+        self.ask.assert_not_called()
+
     def test_saved_run_is_committed_and_storage_connection_closed_before_hook(self):
         original_database = storage.Database
         opened = []
@@ -193,7 +241,6 @@ class TestSharedStorageIntegration(IntegrationCase):
         record = post(1)
         record["analysis"] = analyzer.analyze(record)
         expected = analyzer.json_payload([record], "telethon")
-        self.configure()
 
         def process(path, run_id):
             self.assertEqual(path, str(self.db_path))
@@ -206,16 +253,19 @@ class TestSharedStorageIntegration(IntegrationCase):
                 conn.rollback()
 
         hook = Mock(side_effect=process)
-        storage._active_jev = SimpleNamespace(process_run=hook)
+        self.enable_key()
+        self.configure("--jev")
+        self.stack.enter_context(patch.object(self.config.jev, "process_run", hook))
         with patch.object(storage, "Database", TrackingDatabase):
             rid = storage.persist_payload(expected, source="fixture")
         hook.assert_called_once_with(str(self.db_path), rid)
         self.assertEqual(self.count("analyses"), 1)
 
     def test_write_json_passes_classify_false_and_extra_to_real_storage(self):
-        self.configure()
         hook = Mock()
-        storage._active_jev = SimpleNamespace(process_run=hook)
+        self.enable_key()
+        self.configure("--jev")
+        self.stack.enter_context(patch.object(self.config.jev, "process_run", hook))
         record = post(1)
         record["analysis"] = analyzer.analyze(record)
         result = analyzer.write_json(str(self.out), [record], "telethon", extra={"marker": "kept"}, classify=False)
@@ -226,8 +276,10 @@ class TestSharedStorageIntegration(IntegrationCase):
         self.ask.assert_not_called()
 
     def test_hook_error_keeps_json_run_and_original_heuristic(self):
-        self.configure()
-        storage._active_jev = SimpleNamespace(process_run=Mock(side_effect=RuntimeError("fixture failure")))
+        self.enable_key()
+        self.configure("--jev")
+        self.stack.enter_context(patch.object(
+            self.config.jev, "process_run", side_effect=RuntimeError("fixture failure")))
         record = post(1, "Tuyển cộng tác viên hoàn tiền 100% làm nhiệm vụ nhận hoa hồng")
         record["analysis"] = analyzer.analyze(record)
         with self.assertRaisesRegex(RuntimeError, "fixture failure"):
@@ -239,18 +291,17 @@ class TestSharedStorageIntegration(IntegrationCase):
     def test_reconfiguration_clears_previous_hook_including_validation_failure(self):
         self.enable_key()
         self.configure("--jev")
-        old = storage._active_jev
+        old = self.config.jev
         self.assertIsNotNone(old)
         self.configure()
-        self.assertIsNone(storage._active_jev)
+        self.assertIsNone(self.config.jev)
         storage.persist_payload({"posts": [post(1)]})
         self.ask.assert_not_called()
         self.configure("--jev")
         os.environ.pop("TYPESAFE_API_KEY")
         with self.assertRaisesRegex(RuntimeError, "TYPESAFE_API_KEY"):
             self.configure("--jev")
-        self.assertIsNone(storage._active_jev)
-        self.assertIsNone(storage._active_path)
+        self.assertIsNone(self.config)
         self.assertIsNone(storage.persist_payload({"posts": [post(2)]}))
         self.assertEqual(self.count("runs"), 1)
 
@@ -286,8 +337,8 @@ class TestCollectorCLIIntegration(IntegrationCase):
                           ("--jev-include-demo",), ("--jev-dry-run",)):
                 with self.subTest(module=module.__name__, flags=flags):
                     self.assertEqual(self.invoke(module, *flags), 1)
-                    self.assertIsNone(storage._active_path)
-                    self.assertIsNone(storage._active_jev)
+                    self.assertIsNone(self.config)
+                    self.assertIsNone(storage.persist_payload({"posts": [post(1)]}))
         self.assertNotIn("Traceback", self.stderr.getvalue())
         self.ask.assert_not_called()
         self.open_client.assert_not_called()
@@ -354,7 +405,7 @@ class TestCollectorCLIIntegration(IntegrationCase):
     def test_default_disabled_and_no_db_keep_model_and_classification_writes_off(self):
         self.prepare_web(post(1))
         self.assertEqual(self.invoke(web, "--channel", "fixture", "--out", str(self.out), "--no-report"), 0)
-        self.assertIsNone(storage._active_jev)
+        self.assertIsNone(self.config.jev)
         self.assertEqual(self.count("message_classifications"), 0)
         self.assertEqual(self.count("runs"), 1)
         self.assertEqual(self.invoke(web, "--channel", "fixture", "--out", str(self.out), "--no-db", "--no-report"), 0)
@@ -367,7 +418,7 @@ class TestCollectorCLIIntegration(IntegrationCase):
                                      "--no-report", "--jev", "--jev-dry-run"), 0)
         self.assertEqual(self.count("messages"), 2)
         self.assertEqual(self.count("message_classifications"), 0)
-        self.assertEqual(storage._active_jev.previewed_total, 2)
+        self.assertEqual(self.config.jev.previewed_total, 2)
         self.ask.assert_not_called()
 
     def test_api_batch_with_fake_telethon_client_uses_real_history_and_dedup(self):
@@ -472,7 +523,7 @@ class TestAsyncWatchIntegration(IntegrationCase):
         self.assertEqual(self.count("message_classifications"), 5)
         self.assertEqual(self.count("analyses"), 10)  # event runs plus complete snapshot
         self.assertEqual(client.disconnects, 1)
-        self.assertEqual(storage._active_jev.attempts_total, 5)
+        self.assertEqual(self.config.jev.attempts_total, 5)
 
     def test_watch_bounded_queue_drains_already_accepted_callbacks(self):
         async def concurrent_producer(client):
@@ -489,15 +540,15 @@ class TestAsyncWatchIntegration(IntegrationCase):
         self.assert_complete_watch(80)
         self.assertEqual(self.ask.call_count, 3)
         self.assertEqual(self.count("message_classifications"), 3)
-        self.assertEqual(storage._active_jev.attempts_total, 3)
-        self.assertEqual(storage._active_jev.remaining, 0)
+        self.assertEqual(self.config.jev.attempts_total, 3)
+        self.assertEqual(self.config.jev.remaining, 0)
 
     def test_watch_default_request_budget_is_shared_across_events(self):
         self.assertEqual(self.run_watch(FakeClient(count=14)), 0)
         self.assert_complete_watch(14)
         self.assertEqual(self.ask.call_count, 10)
         self.assertEqual(self.count("message_classifications"), 10)
-        self.assertEqual(storage._active_jev.attempts_total, 10)
+        self.assertEqual(self.config.jev.attempts_total, 10)
 
     def test_watch_event_loop_heartbeat_and_incremental_commit_during_blocked_ask(self):
         started, release = threading.Event(), threading.Event()
@@ -545,7 +596,7 @@ class TestAsyncWatchIntegration(IntegrationCase):
 
         async def producer(client):
             await client.emit(1)
-            await self.wait_until(lambda: storage._active_jev.failed)
+            await self.wait_until(lambda: self.config.jev.failed)
             # These are produced after failure, not merely queued before it.
             for mid in range(2, 7):
                 await client.emit(mid)
@@ -553,7 +604,7 @@ class TestAsyncWatchIntegration(IntegrationCase):
         self.assertEqual(self.run_watch(FakeClient(producer=producer)), 1)
         self.assert_complete_watch(6)
         self.ask.assert_called_once()
-        self.assertEqual(storage._active_jev.attempts_total, 1)
+        self.assertEqual(self.config.jev.attempts_total, 1)
         self.assertEqual(self.count("analyses"), 12)
         results = self.sql("SELECT status,label,error_code,input_text FROM message_classifications")
         self.assertEqual(results, [{"status": "error", "label": None,
@@ -594,8 +645,8 @@ class TestAsyncWatchIntegration(IntegrationCase):
         self.assertEqual(self.run_watch(FakeClient(count=6), flags=(
             "--jev", "--jev-dry-run", "--jev-limit", "2")), 0)
         self.assert_complete_watch(6)
-        self.assertEqual(storage._active_jev.previewed_total, 2)
-        self.assertEqual(storage._active_jev.attempts_total, 0)
+        self.assertEqual(self.config.jev.previewed_total, 2)
+        self.assertEqual(self.config.jev.attempts_total, 0)
         self.assertEqual(self.count("message_classifications"), 0)
         self.ask.assert_not_called()
 

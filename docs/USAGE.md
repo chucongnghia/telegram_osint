@@ -288,6 +288,15 @@ trong [`json_folder/`](<../json_folder/>); bản xuất CLI được giữ, còn
 SQLite dùng `sqlite3` của thư viện chuẩn Python: **không cần pip, không cần máy chủ DB**.
 Telethon chỉ cần khi dùng backend API như trước.
 
+### Nguồn dữ liệu chính
+
+SQLite ([`data/telegram.sqlite3`](<../data/telegram.sqlite3>) mặc định) là **nguồn dữ liệu chính**.
+Các file kết quả `json_folder/*.json` là bản xuất/snapshot theo từng lần chạy, ghi riêng tư
+với quyền `0600`, được git-ignore và có thể xóa mà không mất dữ liệu đã lưu trong SQLite.
+Điều này không áp dụng cho file cấu hình/credential như `tg_api.json` hay `dashboard_secrets.json`.
+Với JSON đầu ra của tác vụ dashboard, dùng `db prune --job-files`; xem
+[Dọn dữ liệu / thời hạn lưu](#dọn-dữ-liệu--thời-hạn-lưu).
+
 ### Đường dẫn và vận hành
 
 - Mọi CLI thu thập / tra cứu dùng chung `--db PATH`, biến môi trường `TELEGRAM_DB_PATH`,
@@ -350,9 +359,12 @@ semantic version); JSON import giữ phiên bản đã khai báo, hoặc `unvers
 biết phiên bản, không gán giả phiên bản hiện tại. Import cũng lập chỉ mục tin nhắn trong
 `found[].history` của bản xuất discovery cũ, nếu có, mà không sửa snapshot gốc.
 
-JSON và SQLite là hai lần ghi riêng, **không phải một transaction chung**. Nếu SQLite báo
-lỗi sau khi xuất JSON, file JSON vẫn còn để nhập lại; CLI trả mã lỗi thay vì báo lưu DB
-thành công. Snapshot mỗi run được giữ đầy đủ nên dung lượng DB tăng theo số lần thu thập.
+SQLite và JSON là hai lần ghi riêng, **không phải một transaction chung**: lưu bộ dữ liệu
+vào SQLite trước, xuất JSON sau, rồi mới chạy Jev tùy chọn. Nếu lưu SQLite lỗi, CLI báo lỗi
+và không tạo/cập nhật bản xuất JSON. Nếu xuất JSON hoặc Jev lỗi, dữ liệu đã lưu trong SQLite
+vẫn còn; có thể dùng `db export RUN_ID` để xuất lại. Với `--no-db`, chỉ ghi JSON như trước.
+Watch lưu từng batch vào SQLite trước khi cập nhật snapshot JSON; bước flush không gọi Jev.
+Snapshot mỗi run được giữ đầy đủ nên dung lượng DB tăng theo số lần thu thập.
 
 Định danh ổn định dùng **loại thực thể + Telegram ID**, còn username chỉ là alias có thể
 đổi. Dữ liệu web chưa có ID dùng định danh username **tạm thời**, được làm giàu khi API

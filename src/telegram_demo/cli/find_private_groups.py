@@ -77,7 +77,7 @@ DEFAULT_SESSION = str(SESSIONS_DIR / "tg_session")
 # Dùng chung quy ước đường dẫn JSON với các script khác: mọi file .json nằm trong
 # json_folder/. analyzer.py thuần stdlib nên import được cả khi máy thiếu Telethon.
 from ..analyzer import NOUN_API, analyze, clean_text, json_path, json_payload, resolve_json  # noqa: E402
-from ..storage import add_storage_arguments, configure_storage, persist_payload  # noqa: E402
+from ..storage import add_storage_arguments, classify_run, configure_storage, persist_payload  # noqa: E402
 
 # Link mời nhóm kín: t.me/+hash (mới) và t.me/joinchat/hash (cũ)
 RE_INVITE = re.compile(r"(?:https?://)?t\.me/(?:\+[\w-]{8,}|joinchat/[\w-]{8,})", re.I)
@@ -484,8 +484,6 @@ async def run(args) -> int:
         "joined": sum(1 for r in found.items.values() if r["joined"]),
         "found": found.as_list(),
     }
-    write_private_json(args.out, payload, indent=2)
-
     # Preserve the complete found/history output, and expose actual messages in
     # the standard posts shape so storage can index them with their chat identity.
     posts = []
@@ -502,8 +500,10 @@ async def run(args) -> int:
                     post[key] = group[key]
             post["analysis"] = analyze(post)
             posts.append(post)
-    persist_payload(json_payload(posts, "private-groups", noun=NOUN_API, extra=payload),
-                    source=args.out)
+    run_id = persist_payload(json_payload(posts, "private-groups", noun=NOUN_API, extra=payload),
+                             source=args.out, classify=False)
+    write_private_json(args.out, payload, indent=2)
+    classify_run(run_id)
 
     print(f"\n[i] Đã lưu {len(found.items)} link mời "
           f"({sum(1 for r in found.items.values() if r['joined'])} đã join) vào {args.out}")

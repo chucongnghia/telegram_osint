@@ -21,6 +21,17 @@ Server mặc định chỉ lắng nghe `127.0.0.1`. Đây là ứng dụng riên
 
 ### Chia sẻ trong mạng WiFi/LAN
 
+Dashboard dùng **HTTP thuần**, nên khóa chia sẻ và cookie đi qua mạng **không được mã hóa**.
+Khuyến nghị dùng SSH tunnel: giữ dashboard nghe trên loopback (chạy `python3 main.py dashboard`,
+không bật `--share`, không cần khóa chia sẻ), rồi chạy trên máy truy cập:
+
+```bash
+ssh -L 8765:127.0.0.1:8765 user@host
+```
+
+Mở `http://127.0.0.1:8765/` trên máy truy cập. Một lựa chọn khác là mạng riêng như
+Tailscale/WireGuard. Chỉ dùng chế độ chia sẻ LAN bằng khóa dưới đây trên mạng tin cậy.
+
 ```bash
 # Khóa truy cập tự sinh, in riêng trên một dòng
 python3 main.py dashboard --share

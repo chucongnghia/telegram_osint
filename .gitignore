@@ -24,6 +24,7 @@ __pycache__/
 .venv/
 
 # Kết quả thu thập mặc định (nay nằm trong json_folder/)
+/json_folder/*.json
 posts_web.json
 json_folder/posts_web.json
 json_folder/tg_api.json

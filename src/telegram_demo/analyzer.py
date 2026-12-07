@@ -32,7 +32,7 @@ from . import incitement
 from .text import clean_text
 from datetime import datetime, timedelta, timezone
 
-from .storage import persist_payload
+from .storage import classify_run, persist_payload
 from .private_io import write_private_json
 from .versions import ANALYZER_VERSION as ANALYZER_VERSION  # Public compatibility export.
 
@@ -557,10 +557,13 @@ def write_json(path: str, records: list[dict], backend: str, noun: str = NOUN_WE
 
     `groups` chính là mục [5] ĐIỂM RỦI RO THEO GROUP/KÊNH (xem group_summary).
     `extra` là các khóa ghi thêm (ví dụ `usernames` của chức năng tra theo từ khoá).
+    SQLite là nguồn chính: lưu trước, xuất JSON, rồi mới phân loại Jev tùy chọn.
     """
     payload = json_payload(records, backend, noun=noun, extra=extra)
+    run_id = persist_payload(payload, source=path, classify=False)
     write_private_json(path, payload, indent=2)
-    persist_payload(payload, source=path, classify=classify)
+    if classify:
+        classify_run(run_id)
     out = payload["posts"]
     print(f"[i] Đã lưu {len(out)} bài đăng vào {path}")
     return out

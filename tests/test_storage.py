@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import copy
+from dataclasses import FrozenInstanceError
 from contextlib import closing
 import json
 import os
@@ -688,7 +689,7 @@ class TestDatabase(unittest.TestCase):
 
     def test_configured_persistence_and_disable(self):
         import argparse
-        previous = storage._active_path, storage._active_tool
+        storage.reset_storage()
         try:
             storage.configure_storage(argparse.Namespace(db=str(self.path), no_db=False), "test")
             storage.persist_payload({"posts": [post()]})
@@ -699,7 +700,56 @@ class TestDatabase(unittest.TestCase):
             self.assertIsNone(storage.persist_payload({"posts": [post()]}))
             self.assertEqual(self.db.stats()["runs"], 1)
         finally:
-            storage._active_path, storage._active_tool = previous
+            storage.reset_storage()
+
+
+class TestStorageConfig(unittest.TestCase):
+    def setUp(self):
+        storage.reset_storage()
+        self.addCleanup(storage.reset_storage)
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.path = Path(self.tmp.name) / "configured.sqlite3"
+
+    def configure(self, *flags, tool="test"):
+        import argparse
+        parser = argparse.ArgumentParser()
+        storage.add_storage_arguments(parser)
+        return storage.configure_storage(parser.parse_args(["--db", str(self.path), *flags]), tool)
+
+    def test_unconfigured_and_reset_persistence_are_disabled(self):
+        self.assertIsNone(storage.persist_payload({"posts": [post()]}))
+        storage.classify_run(None)
+        self.configure()
+        storage.reset_storage()
+        storage.reset_storage()
+        self.assertIsNone(storage.persist_payload({"posts": [post()]}))
+        storage.classify_run(1)
+        self.assertFalse(self.path.exists())
+
+    def test_no_db_then_db_replaces_immutable_configuration(self):
+        disabled = self.configure("--no-db", tool="disabled")
+        self.assertEqual(disabled, storage.StorageConfig(None, "disabled", None))
+        self.assertIsNone(storage.persist_payload({"posts": [post()]}))
+        self.assertFalse(self.path.exists())
+        enabled = self.configure(tool="enabled")
+        self.assertEqual(enabled, storage.StorageConfig(str(self.path), "enabled", None))
+        with self.assertRaises(FrozenInstanceError):
+            enabled.path = None
+        self.assertEqual(storage.persist_payload({"posts": [post()]}), 1)
+        with Database(self.path) as db:
+            self.assertEqual(db.conn.execute("SELECT tool FROM runs").fetchone()[0], "enabled")
+        self.assertIsNone(disabled.path)
+
+    def test_second_database_configuration_replaces_first_path_and_tool(self):
+        first = self.configure(tool="first")
+        self.path = self.path.with_name("second.sqlite3")
+        second = self.configure(tool="second")
+        self.assertNotEqual(first, second)
+        storage.persist_payload({"posts": [post()]})
+        self.assertFalse(Path(first.path).exists())
+        with Database(second.path) as db:
+            self.assertEqual(db.conn.execute("SELECT tool FROM runs").fetchone()[0], "second")
 
 
 class TestSQLiteCLI(unittest.TestCase):
@@ -770,7 +820,7 @@ class TestSQLiteCLI(unittest.TestCase):
         profile = {"username": "a_user", "kind": "user", "exists": True, "source": "test"}
         args = argparse.Namespace(usernames=["a_user"], user=None, from_json=None, api=False,
                                   no_photo=True, photo_dir="", limit=0, common_limit=0, out=None)
-        previous = storage._active_path, storage._active_tool
+        storage.reset_storage()
         try:
             storage.configure_storage(argparse.Namespace(db=str(self.dbpath), no_db=False), "username_info")
             with patch.object(username_info, "lookup_web", return_value=(profile, [])), patch.object(username_info, "print_profile"):
@@ -779,7 +829,7 @@ class TestSQLiteCLI(unittest.TestCase):
                 self.assertEqual(db.stats()["profile_snapshots"], 1)
                 self.assertEqual(db.profiles("a_user")[0], profile)
         finally:
-            storage._active_path, storage._active_tool = previous
+            storage.reset_storage()
 
     def test_missing_and_bad_inputs_return_nonzero(self):
         self.assertNotEqual(self.cli("database.py", "stats").returncode, 0)
@@ -810,7 +860,7 @@ class TestSQLiteCLI(unittest.TestCase):
         client = argparse.Namespace(
             get_me=AsyncMock(return_value=argparse.Namespace(first_name="Offline", username="test")),
             disconnect=AsyncMock())
-        previous = storage._active_path, storage._active_tool
+        storage.reset_storage()
         try:
             storage.configure_storage(argparse.Namespace(db=str(self.dbpath), no_db=False),
                                       "demo_telegram_api")
@@ -832,7 +882,7 @@ class TestSQLiteCLI(unittest.TestCase):
                 self.assertEqual({row["peer_type"] for row in db.messages()}, {"chat", "channel"})
             client.disconnect.assert_awaited_once()
         finally:
-            storage._active_path, storage._active_tool = previous
+            storage.reset_storage()
 
 
 class DeleteTests(unittest.TestCase):

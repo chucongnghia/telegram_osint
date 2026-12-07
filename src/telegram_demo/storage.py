@@ -1,5 +1,6 @@
 """SQLite persistence for Telegram tools (stdlib only).
 
+SQLite is canonical; JSON files are per-run exports of collected evidence.
 Each successful collection retains its JSON payload, subject to explicit deletion.
 Normalized tables support deduplication and queries; snapshots preserve old scores.
 No Telegram credentials or session keys belong in this database.
@@ -13,20 +14,31 @@ import sqlite3
 import stat
 import unicodedata
 from contextlib import closing, contextmanager
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from . import paths, versions
 from .paths import DATA_DIR
 from .video_schema import VIDEO_SCHEMA
 from .image_schema import IMAGE_SCHEMA
 
+if TYPE_CHECKING:
+    from .collection_jev import CollectionJev
+
+
+@dataclass(frozen=True)
+class StorageConfig:
+    path: str | None
+    tool: str
+    jev: CollectionJev | None
+
+
 SCHEMA_VERSION = 7
 APPLICATION_ID = 0x54475343  # TGSC; never mistake a Telethon session for app data
 DEFAULT_DB = DATA_DIR / "telegram.sqlite3"
-_active_path: str | None = None
-_active_tool = ""
-_active_jev = None
+_config: StorageConfig | None = None
 
 CLASSIFICATION_SCHEMA = """
 CREATE TABLE IF NOT EXISTS message_classifications (
@@ -177,10 +189,17 @@ def add_storage_arguments(parser, *, collection: bool = False) -> None:
         add_collection_jev_arguments(parser)
 
 
-def configure_storage(args, tool: str) -> None:
-    global _active_path, _active_tool, _active_jev
+def reset_storage() -> None:
+    """Clear the installed invocation configuration (also used by tests)."""
+    global _config
+    _config = None
+
+
+def configure_storage(args, tool: str) -> StorageConfig:
+    global _config
     # Clear previous in-process CLI state before validating a new invocation.
-    _active_path, _active_jev = None, None
+    reset_storage()
+    jev = None
     if getattr(args, "jev", False) and any(
         getattr(args, name, False) for name in ("report", "login", "login_bot")
     ):
@@ -190,27 +209,36 @@ def configure_storage(args, tool: str) -> None:
     if hasattr(args, "jev"):
         from .collection_jev import CollectionJev
         try:
-            _active_jev = CollectionJev.from_args(args)
+            jev = CollectionJev.from_args(args)
         except ValueError as exc:
             raise RuntimeError(str(exc)) from None
-    _active_path = None if getattr(args, "no_db", False) else str(args.db)
-    _active_tool = tool
+    _config = StorageConfig(
+        path=None if getattr(args, "no_db", False) else str(args.db), tool=tool, jev=jev)
+    return _config
+
+
+def classify_run(run_id: int | None) -> None:
+    """Classify an already committed run, optionally after its JSON export."""
+    config = _config
+    if run_id is not None and config is not None and config.path is not None and config.jev is not None:
+        config.jev.process_run(config.path, run_id)
 
 
 def persist_payload(payload: dict | list, source: str = "", *, classify: bool = True) -> int | None:
-    if _active_path is None:
+    config = _config
+    if config is None or config.path is None:
         return None
     try:
-        with Database(_active_path) as db:
-            run_id = db.save_payload(payload, tool=_active_tool, source=source,
+        with Database(config.path) as db:
+            run_id = db.save_payload(payload, tool=config.tool, source=source,
                                      analyzer_version=versions.ANALYZER_VERSION)
     except (sqlite3.Error, OSError, ValueError, TypeError) as exc:
-        raise RuntimeError(f"Không lưu được SQLite '{_active_path}': {exc}") from exc
-    print(f"[i] SQLite: run #{run_id} → {_active_path}")
+        raise RuntimeError(f"Không lưu được SQLite '{config.path}': {exc}") from exc
+    print(f"[i] SQLite: run #{run_id} → {config.path}")
     # Commit collection first, then release its connection before any paid call.
     # A Jev failure must never roll back original collection/heuristic evidence.
-    if classify and _active_jev is not None:
-        _active_jev.process_run(_active_path, run_id)
+    if classify:
+        classify_run(run_id)
     return run_id
 
 
