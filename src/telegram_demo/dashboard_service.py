@@ -66,6 +66,13 @@ _PHOTO_ELEMENT = re.compile(r'<(?:a|div)\b[^>]*\bclass=["\'][^"\']*\btgme_widget
 def _preview_name(url: str, suffix: str) -> str:
     return hashlib.sha256(url.encode("utf-8")).hexdigest()[:32] + suffix
 TERMINAL = {"succeeded", "failed", "cancelled"}
+LONG_JOB_KINDS = {"watch"}
+LANE_WORKERS = {"short": 1, "long": 2}
+CANCEL_GRACE_SECONDS = 3
+WATCH_CANCEL_GRACE_SECONDS = 20
+TERMINATE_GRACE_SECONDS = 2
+KILL_GRACE_SECONDS = 2
+WORKER_POLL_SECONDS = 0.5
 CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self'; media-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
 
 
@@ -359,9 +366,9 @@ class DashboardApp:
         self._login_failures = {}
         self._login_lock = threading.RLock()
         self._jobs = {}
-        self._queue = queue.Queue(maxsize=8)
+        self._queues = {lane: queue.Queue(maxsize=8) for lane in LANE_WORKERS}
         self._lock = threading.RLock()
-        self._worker = None
+        self._workers = {lane: [] for lane in LANE_WORKERS}
         self._closed = False
         self._jev_key = None
         self._vision_key = None
@@ -1784,6 +1791,8 @@ class DashboardApp:
         if not isinstance(data, dict) or set(data) - {"kind", "db", "params"}:
             raise DashboardError("Tác vụ phải gồm kind, db và params.")
         kind = _text(data.get("kind", ""), "kind", 40, True)
+        lane = "long" if kind in LONG_JOB_KINDS else "short"
+        job_queue = self._queues[lane]
         job_id = uuid.uuid4().hex
         argv, params, db = self.build_job(kind, data.get("db"), data.get("params", {}), job_id)
         job = {"id": job_id, "kind": kind, "status": "queued", "created_at": _now(), "started_at": None,
@@ -1804,18 +1813,22 @@ class DashboardApp:
                     raise DashboardError("Đã đạt giới hạn 40 tác vụ.", "queue_full", 409)
                 del self._jobs[completed]
                 self._cancelled.discard(completed)
-            if self._queue.full():
-                raise DashboardError("Hàng đợi đầy, hãy chờ tác vụ hiện tại.", "queue_full", 409)
+            if job_queue.full():
+                raise DashboardError(f"Hàng đợi {'theo dõi' if lane == 'long' else 'tác vụ ngắn'} đầy, hãy chờ tác vụ hiện tại.", "queue_full", 409)
             self._jobs[job_id] = job
             if self._store is not None:
                 try:
                     self._store.record(self._job_view(job))
                 except sqlite3.Error as exc:
                     self._log(job, f"Không lưu được nhật ký vào SQLite: {exc}")
-            self._queue.put_nowait(job_id)
-            if self._worker is None or not self._worker.is_alive():
-                self._worker = threading.Thread(target=self._work, name="dashboard-jobs", daemon=True)
-                self._worker.start()
+            job_queue.put_nowait(job_id)
+            workers = [worker for worker in self._workers[lane] if worker.is_alive()]
+            self._workers[lane] = workers
+            while len(workers) < LANE_WORKERS[lane]:
+                worker = threading.Thread(target=self._work, args=(lane,),
+                                          name=f"dashboard-{lane}-{len(workers) + 1}", daemon=True)
+                workers.append(worker)
+                worker.start()
             return self._job_view(job)
 
     def _sanitize(self, line):
@@ -1865,10 +1878,11 @@ class DashboardApp:
         if job["id"] in self._cancelled:
             raise DashboardError("Đã huỷ sao lưu.", "cancelled", 409)
 
-    def _work(self):
+    def _work(self, lane):
+        job_queue = self._queues[lane]
         while True:
             try:
-                job_id = self._queue.get(timeout=0.5)
+                job_id = job_queue.get(timeout=WORKER_POLL_SECONDS)
             except queue.Empty:
                 if self._closed:
                     return
@@ -1876,7 +1890,8 @@ class DashboardApp:
             job = self._jobs[job_id]
             try:
                 with self._lock:
-                    if job_id in self._cancelled:
+                    if self._closed or job_id in self._cancelled:
+                        self._cancelled.add(job_id)
                         continue
                     job["status"], job["started_at"] = "running", _now()
                     self._persist(job)
@@ -1920,7 +1935,7 @@ class DashboardApp:
                     job["ended_at"] = _now()
                     job["_drained"] = True
                     self._persist(job)
-                self._queue.task_done()
+                job_queue.task_done()
 
     def _run_child(self, job, argv):
         """Run one CLI child and return its exit code; the worker owns the process group."""
@@ -1969,10 +1984,10 @@ class DashboardApp:
                 if process.poll() is None:
                     self._signal_process(process, signal.SIGTERM)
                     try:
-                        process.wait(timeout=2)
+                        process.wait(timeout=TERMINATE_GRACE_SECONDS)
                     except subprocess.TimeoutExpired:
                         self._signal_process(process, signal.SIGKILL)
-                        process.wait(timeout=2)
+                        process.wait(timeout=KILL_GRACE_SECONDS)
             except Exception:
                 pass
             finally:
@@ -2099,7 +2114,11 @@ class DashboardApp:
             pass
 
     def _finish_cancel(self, job_id, process):
-        for sig, timeout in ((None, 3), (signal.SIGTERM, 2), (signal.SIGKILL, 2)):
+        with self._lock:
+            grace = (WATCH_CANCEL_GRACE_SECONDS if self._jobs.get(job_id, {}).get("kind") == "watch"
+                     else CANCEL_GRACE_SECONDS)
+        for sig, timeout in ((None, grace), (signal.SIGTERM, TERMINATE_GRACE_SECONDS),
+                             (signal.SIGKILL, KILL_GRACE_SECONDS)):
             with self._lock:
                 if self._processes.get(job_id) is not process:
                     return
@@ -2135,8 +2154,11 @@ class DashboardApp:
             ids = [j["id"] for j in self._jobs.values() if j["status"] not in TERMINAL]
         for job_id in ids:
             self.cancel(job_id)
-        if self._worker is not None:
-            self._worker.join(timeout=8)
+        deadline = time.monotonic() + max(WATCH_CANCEL_GRACE_SECONDS, CANCEL_GRACE_SECONDS) + \
+            TERMINATE_GRACE_SECONDS + KILL_GRACE_SECONDS + WORKER_POLL_SECONDS + 1
+        for workers in self._workers.values():
+            for worker in workers:
+                worker.join(timeout=max(0, deadline - time.monotonic()))
         with self._lock:
             store, self._store = self._store, None
             watches, self._watches = self._watches, None

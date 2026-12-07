@@ -927,7 +927,7 @@ class DashboardTest(unittest.TestCase):
             self.assertEqual(status, 200, raw)
             job = json.loads(raw)["job"]
             self.assertEqual(job["params"]["db"], "selected.sqlite3")
-            self.app._queue.join()
+            self.app._queues["short"].join()
             self.assertIn(str(alternate), popen.call_args.args[0])
             self.assertEqual(popen.call_args.kwargs["env"]["TYPESAFE_API_KEY"], "ui-memory-key")
             self.assertNotIn("ui-memory-key", str(popen.call_args.args[0]))
@@ -1149,6 +1149,117 @@ class DashboardTest(unittest.TestCase):
         self.assertIn("--message-id", part_argv)
         self.assertEqual(part_argv[part_argv.index("--message-id") + 1], "41")
 
+    def test_watch_lane_capacity_does_not_block_short_jobs(self):
+        started = {name: threading.Event() for name in ("one", "two", "three", "short")}
+        release = threading.Event()
+        self.addCleanup(release.set)
+
+        def run(job, argv):
+            started[job["params"]["name"]].set()
+            if job["kind"] == "watch":
+                while job["id"] not in self.app._cancelled:
+                    if release.wait(0.01):
+                        break
+            return 0
+
+        def build(kind, database, params, job_id):
+            return ["fake-child"], params, self.dbpath
+
+        with patch.object(self.app, "build_job", side_effect=build), \
+                patch.object(self.app, "_run_child", side_effect=run):
+            first = self.app.submit({"kind": "watch", "params": {"name": "one"}})
+            second = self.app.submit({"kind": "watch", "params": {"name": "two"}})
+            self.assertTrue(started["one"].wait(3))
+            self.assertTrue(started["two"].wait(3))
+            third = self.app.submit({"kind": "watch", "params": {"name": "three"}})
+            short = self.app.submit({"kind": "collect", "params": {"name": "short"}})
+            self.assertTrue(started["short"].wait(3))
+            self.app._queues["short"].join()
+            self.assertEqual(self.app.job(short["id"])["status"], "succeeded")
+            self.assertEqual(len(self.app._workers["short"]), 1)
+            self.assertEqual(len(self.app._workers["long"]), 2)
+            self.assertEqual(self.app.job(third["id"])["status"], "queued")
+            self.assertFalse(started["three"].is_set())
+            self.app.cancel(first["id"])
+            self.assertTrue(started["three"].wait(3))
+            self.app.cancel(second["id"])
+            self.app.cancel(third["id"])
+            self.app._queues["long"].join()
+            for job in (first, second, third):
+                self.assertEqual(self.app.job(job["id"])["status"], "cancelled")
+
+    def test_close_cancels_running_and_queued_jobs_in_both_lanes(self):
+        started = {kind: threading.Event() for kind in ("watch", "collect")}
+        release = threading.Event()
+        self.addCleanup(release.set)
+
+        def run(job, argv):
+            started[job["kind"]].set()
+            while job["id"] not in self.app._cancelled:
+                if release.wait(0.01):
+                    break
+            return 0
+
+        with patch.object(self.app, "build_job", side_effect=lambda k, d, p, i: (["fake"], p, self.dbpath)), \
+                patch.object(self.app, "_run_child", side_effect=run):
+            store_path = self.app._store.path
+            jobs = []
+            for kind, count in (("watch", 4), ("collect", 2)):
+                jobs.append(self.app.submit({"kind": kind}))
+                self.assertTrue(started[kind].wait(3))
+                jobs.extend(self.app.submit({"kind": kind}) for _ in range(count - 1))
+            self.app.close()
+            for job in jobs:
+                self.assertEqual(self.app.job(job["id"])["status"], "cancelled")
+                self.assertTrue(self.app._jobs[job["id"]]["_drained"])
+            for lane in ("short", "long"):
+                self.assertEqual(self.app._queues[lane].unfinished_tasks, 0)
+                self.assertTrue(all(not worker.is_alive() for worker in self.app._workers[lane]))
+            with closing(sqlite3.connect(store_path)) as conn:
+                persisted = conn.execute("SELECT id,status,ended_at FROM dashboard_jobs").fetchall()
+            self.assertEqual({row[0] for row in persisted}, {job["id"] for job in jobs})
+            self.assertTrue(all(row[1] == "cancelled" and row[2] for row in persisted))
+            with self.assertRaises(ds.DashboardError) as closed:
+                self.app.submit({"kind": "collect"})
+            self.assertEqual(closed.exception.code, "closed")
+
+    def test_lane_queues_fill_independently_and_global_job_cap_remains(self):
+        with patch.object(self.app, "build_job", side_effect=lambda k, d, p, i: (["fake"], p, self.dbpath)), \
+                patch.object(threading.Thread, "start"):
+            for kind in ("watch", "collect"):
+                for _ in range(8):
+                    self.app.submit({"kind": kind})
+                with self.assertRaises(ds.DashboardError) as full:
+                    self.app.submit({"kind": kind})
+                self.assertEqual(full.exception.code, "queue_full")
+                self.assertIn("Hàng đợi", str(full.exception))
+            # Fill the retained-job cap without relying on worker scheduling.
+            for index in range(24):
+                self.app._jobs[f"retained-{index}"] = {"status": "running", "kind": "collect"}
+            with self.assertRaises(ds.DashboardError) as full:
+                self.app.submit({"kind": "watch"})
+            self.assertIn("40", str(full.exception))
+        # These queues deliberately have no running workers.
+        self.app._jobs.clear()
+        for workers in self.app._workers.values():
+            workers.clear()
+
+    def test_cancel_grace_depends_on_kind_and_escalates_owned_process(self):
+        for kind, grace in (("watch", 20), ("collect", 3)):
+            with self.subTest(kind=kind):
+                process = Mock()
+                process.wait.side_effect = [ds.subprocess.TimeoutExpired("fake", grace),
+                                            ds.subprocess.TimeoutExpired("fake", 2), 0]
+                self.app._jobs["grace-test"] = {"kind": kind}
+                self.app._processes["grace-test"] = process
+                with patch.object(self.app, "_signal_process") as signal_process:
+                    self.app._finish_cancel("grace-test", process)
+                self.assertEqual([call.kwargs["timeout"] for call in process.wait.call_args_list], [grace, 2, 2])
+                self.assertEqual([call.args[1] for call in signal_process.call_args_list],
+                                 [ds.signal.SIGTERM, ds.signal.SIGKILL])
+        del self.app._jobs["grace-test"]
+        del self.app._processes["grace-test"]
+
     def test_cancel_only_owned_group_and_drain_queued_cancel(self):
         reading, release = threading.Event(), threading.Event()
         class BlockingOutput:
@@ -1175,7 +1286,7 @@ class DashboardTest(unittest.TestCase):
             queued = self.app.submit({"kind": "collect", "params": {"demo": True}})
             self.assertEqual(self.app.cancel(queued["id"])["status"], "cancelled")
             self.assertEqual(self.app.cancel(active["id"])["status"], "cancelling")
-            self.app._queue.join()
+            self.app._queues["short"].join()
             self.assertEqual(self.app.job(active["id"])["status"], "cancelled")
             self.assertEqual(self.app.job(queued["id"])["status"], "cancelled")
             self.assertEqual(popen.call_count, 1)
@@ -2316,7 +2427,7 @@ class DashboardTest(unittest.TestCase):
             return {"kind": kind, "url": "/api/media?path=prepared.jpg", "cached": True}
         with patch.object(self.app, "message_media", side_effect=prepare), patch.object(ds.subprocess, "Popen") as popen:
             job = self.app.submit({"kind": "message_extract", "params": {"message_id": mid, "part_type": "image"}})
-            self.app._queue.join()
+            self.app._queues["short"].join()
             popen.assert_not_called()
         self.assertEqual(calls, [(mid, "image", 1)])
         self.assertEqual(self.app.job(job["id"])["status"], "cancelled")
@@ -2348,7 +2459,7 @@ class DashboardTest(unittest.TestCase):
                 patch.object(ds.subprocess, "Popen", side_effect=lambda *args, **kwargs: FakeProcess()) as popen:
             for kind in ("image", "video"):
                 job = self.app.submit({"kind": "message_extract", "params": {"message_id": mid, "part_type": kind}})
-                self.app._queue.join()
+                self.app._queues["short"].join()
                 self.assertEqual(self.app.job(job["id"])["status"], "succeeded")
                 launched = popen.call_args.args[0]
                 self.assertEqual(launched[launched.index("--message-id") + 1], str(mid))
@@ -2361,7 +2472,7 @@ class DashboardTest(unittest.TestCase):
                 "Không thấy ảnh/video công khai trong bài viết.", "media_unavailable", 404)), \
                 patch.object(ds.subprocess, "Popen") as popen:
             job = self.app.submit({"kind": "message_extract", "params": {"message_id": mid, "part_type": "image"}})
-            self.app._queue.join()
+            self.app._queues["short"].join()
             popen.assert_not_called()
         result = self.app.job(job["id"])
         self.assertEqual(result["status"], "failed")
@@ -2428,7 +2539,7 @@ class DashboardTest(unittest.TestCase):
             other = self.app.submit({"kind": "message_extract", "params": {"message_id": mid, "part_type": "video"}})
             self.assertNotEqual(first["id"], other["id"])
         # This test intentionally never started a queue worker.
-        self.app._worker = None
+        self.app._workers["short"].clear()
 
     def test_message_parts_project_linked_results_in_list_detail_and_overview(self):
         mid = self.multipart_fixture()
@@ -2687,7 +2798,7 @@ class DashboardTest(unittest.TestCase):
             with patch.object(ds.subprocess, "Popen", side_effect=[FakeProcess()]) as popen:
                 job = self.app.submit({"kind": "image_analyze",
                                        "params": {"path": "poster.png", "vision": True, "allow_remote": True}})
-                self.app._queue.join()
+                self.app._queues["short"].join()
             self.assertEqual(self.app.job(job["id"])["status"], "succeeded")
             kwargs = popen.call_args.kwargs
             self.assertEqual(kwargs["env"]["GEMINI_API_KEY"], "gemini-child-key")
@@ -2762,7 +2873,7 @@ class DashboardTest(unittest.TestCase):
         with patch.object(ds.subprocess, "Popen", side_effect=[OSError("memory-key"), FakeProcess()]) as popen:
             first = self.app.submit({"kind": "collect", "params": {"demo": True}})
             second = self.app.submit({"kind": "collect", "params": {"demo": True}})
-            self.app._queue.join()
+            self.app._queues["short"].join()
             self.assertEqual(self.app.job(first["id"])["status"], "failed")
             result = self.app.job(second["id"])
             self.assertEqual(result["status"], "succeeded")
@@ -2776,7 +2887,7 @@ class DashboardTest(unittest.TestCase):
             self.assertEqual(kwargs["cwd"], str(self.root))
         self.assertEqual(self.app._sanitize("key=memory-key API_HASH=abcdef"), "key=[đã ẩn] API_HASH=[đã ẩn]")
         result = self.app.submit({"kind": "db_backup", "params": {}})
-        self.app._queue.join()
+        self.app._queues["short"].join()
         self.assertEqual(self.app.job(result["id"])["status"], "succeeded")
         backups = list((self.root / "data").glob("dashboard-backup_*.sqlite3"))
         self.assertEqual(len(backups), 1)

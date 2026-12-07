@@ -43,6 +43,7 @@ import asyncio
 import json
 import os
 import re
+import signal
 import sys
 from collections import Counter
 from datetime import datetime, timezone
@@ -87,6 +88,8 @@ SESSION_DIR = str(SESSIONS_DIR)
 DEFAULT_SESSION = "tg_session"          # phiên tài khoản người dùng
 BOT_SESSION_PREFIX = "tg_bot"           # phiên bot
 API_CONFIG_PATH = json_path("tg_api.json")   # json_folder/tg_api.json
+WATCH_FLUSH_INTERVAL_SECONDS = 5
+WATCH_FLUSH_MESSAGES = 50
 
 
 def session_path(name: str = "", bot: bool = False) -> str:
@@ -890,7 +893,41 @@ async def run_bot_mode(args) -> int:
     return 0
 
 
+def _flush_watch(path, records, backend, pending):
+    """Atomically replace the session JSON; commit only the new SQLite batch.
+
+    This also covers records queued behind slow Jev inference. Collection is
+    committed without classification, so flushing never makes another paid call.
+    """
+    payload = json_payload(records, backend, noun=NOUN_API)
+    persist_payload(json_payload(pending, backend, noun=NOUN_API),
+                    source="watch-flush", classify=False)
+    write_private_json(path, payload)
+
+
 async def run_watch(args, api_id: int, api_hash: str, bot: bool = False) -> int:
+    """Treat SIGTERM and SIGINT as one graceful watch cancellation."""
+    loop = asyncio.get_running_loop()
+    previous = {}
+    stopped = asyncio.Event()
+
+    try:
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            handler = signal.getsignal(sig)
+            try:
+                loop.add_signal_handler(sig, stopped.set)
+            except (NotImplementedError, RuntimeError, ValueError):
+                # Embedded loops outside the main thread cannot own signals.
+                continue
+            previous[sig] = handler
+        return await _run_watch(args, api_id, api_hash, bot, stopped=stopped)
+    finally:
+        for sig, handler in previous.items():
+            loop.remove_signal_handler(sig)
+            signal.signal(sig, handler)
+
+
+async def _run_watch(args, api_id: int, api_hash: str, bot: bool = False, *, stopped) -> int:
     """--watch: theo dõi tin nhắn MỚI và chấm điểm ngay khi nhận được."""
     if getattr(args, "non_interactive", False):
         client, err = await open_client(api_id, api_hash, interactive=False,
@@ -919,6 +956,40 @@ async def run_watch(args, api_id: int, api_hash: str, bot: bool = False) -> int:
     handlers: set[asyncio.Task] = set()
     ocr_slots = asyncio.Semaphore(2)    # per invocation, shared by all event callbacks
     accepting = True
+    backend = "telethon-bot" if bot else "telethon-watch"
+    flushed = 0
+    flush_lock = asyncio.Lock()
+    flush_stop = asyncio.Event()
+
+    async def flush():
+        nonlocal flushed
+        async with flush_lock:
+            snapshot = list(collected)
+            if len(snapshot) == flushed:
+                return
+            writing = asyncio.create_task(asyncio.to_thread(
+                _flush_watch, args.out, snapshot, backend, snapshot[flushed:]))
+            try:
+                # Never leave an atomic rewrite racing the final snapshot.
+                try:
+                    await asyncio.shield(writing)
+                except asyncio.CancelledError:
+                    await writing
+                    raise
+                flushed = len(snapshot)
+            except Exception:
+                if not watch_errors:
+                    watch_errors.append("Không hoàn tất lưu định kỳ trong watch")
+                    print("[!] Lưu watch có lỗi; sẽ thử lại ở lần lưu tiếp theo.", file=sys.stderr)
+
+    async def flush_periodically():
+        while not flush_stop.is_set():
+            try:
+                await asyncio.wait_for(flush_stop.wait(), WATCH_FLUSH_INTERVAL_SECONDS)
+            except asyncio.TimeoutError:
+                await flush()
+
+    flusher = asyncio.create_task(flush_periodically())
 
     async def _consume():
         # One sequential writer/inference worker. HTTP runs off the event loop;
@@ -976,6 +1047,8 @@ async def run_watch(args, api_id: int, api_hash: str, bot: bool = False) -> int:
             await queue.put(rec)
         elif queue is not None and not watch_errors:
             watch_errors.append("Worker watch/Jev đã dừng bất thường")
+        if len(collected) - flushed >= WATCH_FLUSH_MESSAGES:
+            await flush()
         a = rec["analysis"]
         print(f"  [{a['scam_score']:>3}/100 | {a['level']:<10}] "
               f"@{rec['channel']}/{rec['message_id']}  {a['scam_category_vi'] or '—'}")
@@ -1006,21 +1079,43 @@ async def run_watch(args, api_id: int, api_hash: str, bot: bool = False) -> int:
     if bot:
         print("[!] Bot chỉ nhận tin MỚI trong nhóm bot đã được thêm; không đọc được lịch sử cũ.")
     interrupted = False
+
+    async def wait_disconnected():
+        try:
+            await client.run_until_disconnected()
+        except KeyboardInterrupt:
+            # Keep an interrupt inside the monitored task from escaping the loop
+            # before the watch can run its own flush and cleanup.
+            raise asyncio.CancelledError() from None
+
+    disconnected = asyncio.create_task(wait_disconnected())
+    stop_requested = asyncio.create_task(stopped.wait())
     try:
         if args.watch_once:
             print(f"[i] Chờ tối đa {args.interval}s rồi thoát (--watch-once).")
-            try:
-                await asyncio.wait_for(client.run_until_disconnected(), timeout=args.interval)
-            except asyncio.TimeoutError:
-                print("[i] Hết thời gian chờ.")
         else:
             print("[i] Theo dõi liên tục — nhấn Ctrl+C để dừng.")
-            await client.run_until_disconnected()
+        done, _ = await asyncio.wait((disconnected, stop_requested),
+                                    timeout=args.interval if args.watch_once else None,
+                                    return_when=asyncio.FIRST_COMPLETED)
+        if stop_requested in done:
+            raise asyncio.CancelledError()
+        if disconnected in done:
+            await disconnected
+        else:
+            print("[i] Hết thời gian chờ.")
     except (KeyboardInterrupt, asyncio.CancelledError):
         interrupted = True
         print("\n[i] Đã dừng theo dõi; đang lưu nốt các tin đã nhận.")
     finally:
         accepting = False
+        disconnected.cancel()
+        stop_requested.cancel()
+        await asyncio.gather(disconnected, stop_requested, return_exceptions=True)
+        if interrupted:
+            # Save accepted messages before waiting for media/inference cleanup;
+            # that work can outlast the dashboard's cancellation grace period.
+            await flush()
         try:
             await client.disconnect()
         except Exception:
@@ -1059,6 +1154,8 @@ async def run_watch(args, api_id: int, api_hash: str, bot: bool = False) -> int:
             pending = [task for task in handlers if not task.done()]
             if pending:
                 await asyncio.gather(*pending, return_exceptions=True)
+        flush_stop.set()
+        await flusher
 
     if not collected:
         print("[i] Không nhận được tin nhắn mới nào.")

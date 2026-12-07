@@ -14,6 +14,7 @@ import io
 import json
 import os
 from pathlib import Path
+import signal
 import sqlite3
 import sys
 import tempfile
@@ -452,9 +453,10 @@ class TestAsyncWatchIntegration(IntegrationCase):
                          {str(mid) for mid in range(1, count + 1)})
         self.assertEqual(self.count("messages"), count)
         runs = self.sql("SELECT id,source,payload_json FROM runs ORDER BY id")
-        self.assertEqual(len(runs), count + 1)
-        for run in runs[:-1]:
-            self.assertEqual(run["source"], "watch-event")
+        events = [run for run in runs[:-1] if run["source"] == "watch-event"]
+        self.assertEqual(len(events), count)
+        self.assertTrue(all(run["source"] in ("watch-event", "watch-flush") for run in runs[:-1]))
+        for run in events:
             payload = json.loads(run["payload_json"])
             self.assertTrue(payload["watch_incremental"])
             self.assertEqual(len(payload["posts"]), 1)
@@ -559,6 +561,35 @@ class TestAsyncWatchIntegration(IntegrationCase):
         self.assertIn("Jev", self.stderr.getvalue())
         self.assertTrue(all("analysis" in rec for rec in self.payload()["posts"]))
 
+    def test_watch_flushes_queued_records_while_jev_inference_waits(self):
+        started, release = threading.Event(), threading.Event()
+        self.addCleanup(release.set)
+
+        def blocking_ask(state, questions):
+            started.set()
+            if not release.wait(4):
+                raise AssertionError("Watch failed to save queued messages during inference")
+            return answer()
+
+        async def producer(client):
+            await client.emit(1)
+            await self.wait_until(started.is_set)
+            try:
+                await client.emit(2)
+                await self.wait_until(lambda: self.out.exists() and len(self.payload()["posts"]) == 2)
+                self.assertEqual(self.count("messages"), 2)
+                self.assertEqual(self.count("message_classifications"), 0)
+                self.assertTrue(any(run["source"] == "watch-flush"
+                                    for run in self.sql("SELECT source FROM runs")))
+            finally:
+                release.set()
+
+        self.ask.side_effect = blocking_ask
+        with patch.object(api, "WATCH_FLUSH_INTERVAL_SECONDS", 0.01):
+            self.assertEqual(self.run_watch(FakeClient(producer=producer)), 0)
+        self.assert_complete_watch(2)
+        self.assertEqual(self.ask.call_count, 2)
+
     def test_watch_dry_run_keeps_raw_events_but_no_api_or_classification_writes(self):
         self.assertEqual(self.run_watch(FakeClient(count=6), flags=(
             "--jev", "--jev-dry-run", "--jev-limit", "2")), 0)
@@ -568,20 +599,131 @@ class TestAsyncWatchIntegration(IntegrationCase):
         self.assertEqual(self.count("message_classifications"), 0)
         self.ask.assert_not_called()
 
-    def test_disabled_watch_has_only_final_sqlite_run_no_incremental_writes(self):
+    def test_non_jev_watch_flushes_two_cycles_before_shutdown(self):
         async def producer(client):
-            for mid in range(1, 4):
+            for mid in (1, 2):
                 await client.emit(mid)
-                self.assertFalse(self.db_path.exists())
+                await self.wait_until(lambda: self.out.exists() and len(self.payload()["posts"]) == mid)
+                self.assertEqual(self.count("messages"), mid)
+                self.assertEqual({rec["message_id"] for rec in self.payload()["posts"]},
+                                 {str(i) for i in range(1, mid + 1)})
+                self.assertEqual(self.count("runs"), mid)
+            raise asyncio.CancelledError()
+
+        args = self.watch_args()
+        args.jev = False
+        with patch.object(api, "WATCH_FLUSH_INTERVAL_SECONDS", 0.01):
+            self.assertEqual(self.run_watch(FakeClient(producer=producer), flags=(), args=args), 130)
+        self.assertEqual(len(self.payload()["posts"]), 2)
+        runs = self.sql("SELECT source,payload_json FROM runs ORDER BY id")
+        self.assertEqual([row["source"] for row in runs], ["watch-flush", "watch-flush", str(self.out)])
+        self.assertEqual([len(json.loads(row["payload_json"])["posts"]) for row in runs], [1, 1, 2])
+        self.assertEqual(self.count("analyses"), 4)
+        self.assertEqual(self.count("message_classifications"), 0)
+        self.ask.assert_not_called()
+
+    def test_non_jev_watch_interrupted_after_first_cycle_keeps_partial_next_cycle(self):
+        async def producer(client):
+            await client.emit(1)
+            await self.wait_until(lambda: self.out.exists())
+            self.assertEqual(self.count("messages"), 1)
+            # Both outputs are already durable before interruption, even if
+            # the shutdown never reaches its final snapshot.
+            self.assertEqual(self.payload()["posts"][0]["message_id"], "1")
+            self.assertEqual(self.count("runs"), 1)
+            await client.emit(2)
+            raise asyncio.CancelledError()
+
+        args = self.watch_args()
+        args.jev = False
+        with patch.object(api, "WATCH_FLUSH_INTERVAL_SECONDS", 0.01):
+            self.assertEqual(self.run_watch(FakeClient(producer=producer), flags=(), args=args), 130)
+        self.assertEqual(self.count("messages"), 2)
+        self.assertEqual(len(self.payload()["posts"]), 2)
+
+    def test_non_jev_watch_flushes_at_fifty_messages_without_waiting_for_timer(self):
+        async def producer(client):
+            for mid in range(1, 51):
+                await client.emit(mid)
+            self.assertEqual(self.count("messages"), 50)
+            self.assertEqual(self.count("runs"), 1)
+            self.assertEqual(len(self.payload()["posts"]), 50)
+            self.assertEqual(self.out.stat().st_mode & 0o777, 0o600)
+            await client.emit(51)
 
         args = self.watch_args()
         args.jev = False
         self.assertEqual(self.run_watch(FakeClient(producer=producer), flags=(), args=args), 0)
-        self.assertEqual(len(self.payload()["posts"]), 3)
-        self.assertEqual(self.count("runs"), 1)
-        self.assertEqual(self.count("analyses"), 3)
-        self.assertEqual(self.count("message_classifications"), 0)
-        self.ask.assert_not_called()
+        self.assertEqual(self.count("runs"), 2)
+        self.assertEqual(len(self.payload()["posts"]), 51)
+
+    def test_sigterm_flushes_watch_and_restores_signal_handlers(self):
+        installed = {}
+
+        async def producer(client):
+            await client.emit(1)
+            installed[signal.SIGTERM]()
+            await asyncio.Event().wait()
+
+        args = self.watch_args()
+        args.jev = False
+        previous = {sig: signal.getsignal(sig) for sig in (signal.SIGINT, signal.SIGTERM)}
+        with patch.object(asyncio.SelectorEventLoop, "add_signal_handler",
+                          side_effect=lambda sig, callback: installed.setdefault(sig, callback)):
+            self.assertEqual(self.run_watch(FakeClient(producer=producer), flags=(), args=args), 130)
+        self.assertEqual(self.count("messages"), 1)
+        self.assertEqual(len(self.payload()["posts"]), 1)
+        self.assertEqual({sig: signal.getsignal(sig) for sig in previous}, previous)
+
+    def test_sigterm_flushes_before_waiting_for_slow_jev_shutdown(self):
+        installed = {}
+        started, release = threading.Event(), threading.Event()
+        self.addCleanup(release.set)
+        checks = []
+
+        def blocking_ask(state, questions):
+            started.set()
+            if not release.wait(4):
+                raise AssertionError("Shutdown waited for inference before saving messages")
+            return answer()
+
+        async def verify_and_release():
+            try:
+                await self.wait_until(lambda: self.out.exists())
+                self.assertEqual(len(self.payload()["posts"]), 2)
+                self.assertEqual(self.count("messages"), 2)
+                self.assertEqual(self.count("message_classifications"), 0)
+            finally:
+                release.set()
+
+        async def producer(client):
+            await client.emit(1)
+            await self.wait_until(started.is_set)
+            await client.emit(2)
+            checks.append(asyncio.create_task(verify_and_release()))
+            installed[signal.SIGTERM]()
+            await asyncio.Event().wait()
+
+        self.ask.side_effect = blocking_ask
+        with patch.object(asyncio.SelectorEventLoop, "add_signal_handler",
+                          side_effect=lambda sig, callback: installed.setdefault(sig, callback)):
+            self.assertEqual(self.run_watch(FakeClient(producer=producer)), 130)
+        self.assertEqual(len(checks), 1)
+        self.assertTrue(checks[0].done())
+        checks[0].result()
+        self.assert_complete_watch(2)
+        self.assertEqual(self.ask.call_count, 2)
+
+    def test_keyboard_interrupt_flushes_accepted_messages(self):
+        async def producer(client):
+            await client.emit(1)
+            raise KeyboardInterrupt()
+
+        args = self.watch_args()
+        args.jev = False
+        self.assertEqual(self.run_watch(FakeClient(producer=producer), flags=(), args=args), 130)
+        self.assertEqual(self.count("messages"), 1)
+        self.assertEqual(len(self.payload()["posts"]), 1)
 
     def test_worker_payload_error_does_not_strand_queue_and_final_raw_snapshot_survives(self):
         # Only the worker calls api.json_payload; final write_json uses the
@@ -610,20 +752,30 @@ class TestAsyncWatchIntegration(IntegrationCase):
             await client.emit(81)
 
         client = FakeClient(producer=producer)
-        with patch.object(api, "json_payload", side_effect=asyncio.CancelledError()) as build:
+        original_payload = api.json_payload
+
+        def cancel_event(*args, **kwargs):
+            if kwargs.get("extra", {}).get("watch_incremental"):
+                raise asyncio.CancelledError()
+            return original_payload(*args, **kwargs)
+
+        with patch.object(api, "json_payload", side_effect=cancel_event) as build:
             # run_watch helper has a bounded asyncio.wait_for; this cancellation
             # belongs to the worker, unlike root cancellation tests below.
             self.assertEqual(self.run_watch(client), 1)
-        build.assert_called_once()
+        self.assertEqual(sum(bool(call.kwargs.get("extra", {}).get("watch_incremental"))
+                             for call in build.call_args_list), 1)
         self.assertTrue(all(task.done() for task in client.tasks))
         self.assertTrue(any(task.cancelled() for task in client.tasks))
-        self.assertEqual(self.count("runs"), 1)
+        runs = self.sql("SELECT source,payload_json FROM runs ORDER BY id")
+        self.assertTrue(all(run["source"] == "watch-flush" for run in runs[:-1]))
         self.assertEqual(self.count("messages"), 81)
-        self.assertEqual(self.count("analyses"), 81)
+        self.assertEqual(self.count("analyses"),
+                         sum(len(json.loads(run["payload_json"])["posts"]) for run in runs))
         self.assertEqual(self.count("message_classifications"), 0)
         self.assertEqual({rec["message_id"] for rec in self.payload()["posts"]},
                          {str(mid) for mid in range(1, 82)})
-        self.assertEqual(json.loads(self.sql("SELECT payload_json FROM runs")[0]["payload_json"]), self.payload())
+        self.assertEqual(json.loads(runs[-1]["payload_json"]), self.payload())
         self.assertIn("Worker", self.stderr.getvalue())
         self.ask.assert_not_called()
 

@@ -194,7 +194,7 @@ class Database:
                 os.close(fd)
                 os.chmod(target, 0o600)
                 self.path = str(target)
-            self.conn = sqlite3.connect(self.path, timeout=10)
+            self.conn = sqlite3.connect(self.path, timeout=30)
             self.conn.row_factory = sqlite3.Row
             self.conn.execute("PRAGMA foreign_keys=ON")
             version = self.conn.execute("PRAGMA user_version").fetchone()[0]

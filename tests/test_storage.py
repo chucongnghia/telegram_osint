@@ -9,6 +9,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -64,10 +65,45 @@ class TestDatabase(unittest.TestCase):
         self.assertEqual(self.db.conn.execute("PRAGMA user_version").fetchone()[0], storage.SCHEMA_VERSION)
         self.assertEqual(self.db.conn.execute("PRAGMA journal_mode").fetchone()[0], "wal")
         self.assertEqual(self.db.conn.execute("PRAGMA foreign_keys").fetchone()[0], 1)
-        self.assertEqual(self.db.conn.execute("PRAGMA busy_timeout").fetchone()[0], 10000)
+        self.assertEqual(self.db.conn.execute("PRAGMA busy_timeout").fetchone()[0], 30000)
         self.assertEqual(self.path.stat().st_mode & 0o777, 0o600)
         with Database(self.path) as again:
             self.assertEqual(again.stats()["runs"], 0)
+
+    def test_concurrent_writer_waits_for_transaction_and_preserves_both_runs(self):
+        ready, write, attempted, done = (threading.Event() for _ in range(4))
+        errors = []
+
+        def writer():
+            try:
+                with Database(self.path) as other:
+                    ready.set()
+                    if not write.wait(3):
+                        raise AssertionError("Writer was never released")
+                    attempted.set()
+                    other.save_payload({"posts": [post(mid="2")]})
+            except Exception as exc:
+                errors.append(exc)
+            finally:
+                done.set()
+
+        self.db.save_payload({"posts": [post(mid="1")]})
+        worker = threading.Thread(target=writer, daemon=True)
+        worker.start()
+        try:
+            self.assertTrue(ready.wait(3))
+            self.db.conn.execute("BEGIN IMMEDIATE")
+            write.set()
+            self.assertTrue(attempted.wait(3))
+            self.assertFalse(done.wait(0.05), "The second writer should wait for the held transaction")
+        finally:
+            self.db.conn.rollback()
+            write.set()
+            worker.join(3)
+        self.assertFalse(worker.is_alive())
+        self.assertEqual(errors, [])
+        self.assertEqual(self.db.stats()["runs"], 2)
+        self.assertEqual({row["message_id"] for row in self.db.messages()}, {"1", "2"})
 
     def test_roundtrip_unicode_and_unknown_fields(self):
         payload = {"posts": [post(extra={"x": "Tiếng Việt"})], "custom": [1, 2], "backend": "web"}
