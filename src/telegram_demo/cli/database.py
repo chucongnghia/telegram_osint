@@ -40,6 +40,11 @@ def main(argv=None) -> int:
     profiles = commands.add_parser("profiles", help="lịch sử hồ sơ username đã tra")
     profiles.add_argument("username")
     profiles.add_argument("--limit", type=positive, default=20)
+    aliases = commands.add_parser("aliases", help="lịch sử username ↔ Telegram ID")
+    aliases.add_argument("username")
+    aliases.add_argument("--namespace", default=None)
+    merges = commands.add_parser("merges", help="lịch sử gộp nguồn và các lần bỏ qua")
+    merges.add_argument("--limit", type=positive, default=50)
     results = commands.add_parser("results", help="kết quả username của một lượt tìm kiếm")
     results.add_argument("run_id", type=positive)
     export = commands.add_parser("export", help="xuất nguyên snapshot của một run ra JSON")
@@ -76,6 +81,10 @@ def main(argv=None) -> int:
                 print(json.dumps(db.messages(args.keyword, args.username, args.limit), ensure_ascii=False, indent=2))
             elif args.command == "profiles":
                 print(json.dumps(db.profiles(args.username, args.limit), ensure_ascii=False, indent=2))
+            elif args.command == "aliases":
+                print(json.dumps(db.alias_history(args.username, args.namespace), ensure_ascii=False, indent=2))
+            elif args.command == "merges":
+                print(json.dumps(db.merge_log(args.limit), ensure_ascii=False, indent=2))
             elif args.command == "results":
                 payload = db.payload(args.run_id)
                 payload = payload if isinstance(payload, dict) else {}

@@ -181,11 +181,41 @@ class TestDatabase(unittest.TestCase):
         self.assertEqual(self.db.stats()["entities"], 3)
 
     def test_promote_web_identity_on_api_lookup(self):
-        self.db.save_payload({"posts": [post("some_name")]})
-        self.db.save_payload({"profiles": [{"username": "some_name", "account_id": 123, "kind": "channel"}],
+        web_run = self.db.save_payload({"posts": [post("some_name", channel_title="Web title")]})
+        provisional = self.db.alias_history("some_name")[0]
+        first_seen = self.db.conn.execute("SELECT first_seen FROM entities").fetchone()[0]
+        api_run = self.db.save_payload({"profiles": [{"username": "some_name", "account_id": 123, "kind": "channel"}],
                               "posts": [post("some_name", chat_id=123, peer_type="channel")]})
         self.assertEqual(self.db.stats()["entities"], 1)
         self.assertEqual(self.db.stats()["messages"], 1)
+        entity = self.db.conn.execute("SELECT * FROM entities").fetchone()
+        self.assertEqual(entity["id"], provisional["entity_id"])
+        self.assertEqual(entity["telegram_id"], "123")
+        self.assertEqual((entity["title"], entity["first_seen"]), ("Web title", first_seen))
+        history = self.db.alias_history("@SOME_NAME", "telegram")
+        self.assertEqual(len(history), 1)
+        self.assertEqual(history[0]["entity_id"], provisional["entity_id"])
+        self.assertEqual(history[0]["telegram_id"], "123")
+        self.assertEqual(history[0]["first_seen"], provisional["first_seen"])
+        self.assertEqual(history[0]["run_id"], web_run)
+        merges = self.db.merge_log()
+        self.assertEqual(len(merges), 1)
+        self.assertEqual((merges[0]["messages_moved"], merges[0]["messages_merged"]), (0, 0))
+        self.assertEqual(merges[0]["run_id"], api_run)
+        self.assertEqual(merges[0]["old_entity_id"], provisional["entity_id"])
+        self.assertEqual(merges[0]["new_entity_id"], history[0]["entity_id"])
+        self.assertEqual(merges[0]["new_telegram_id"], "123")
+        self.assertEqual(json.loads(merges[0]["details_json"]), {"promoted": True})
+
+    def test_merge_audit_counts_moved_and_duplicate_messages(self):
+        self.db.save_payload({"posts": [post("old_name", chat_id=123)]})
+        self.db.save_payload({"posts": [post("new_name"), post("new_name", mid="2")]})
+        run = self.db.save_payload({"profiles": [{"username": "new_name", "account_id": 123}]})
+        merge, = self.db.merge_log()
+        self.assertEqual((merge["messages_moved"], merge["messages_merged"]), (1, 1))
+        self.assertEqual(merge["run_id"], run)
+        self.assertEqual(self.db.stats()["analyses"], 3)
+        self.assertEqual(self.db.conn.execute("PRAGMA foreign_key_check").fetchall(), [])
 
     def test_merge_existing_id_with_provisional_history(self):
         self.db.save_payload({"posts": [post("old_name", chat_id=123, peer_type="channel")]})
@@ -218,7 +248,144 @@ class TestDatabase(unittest.TestCase):
         self.db.save_payload({"profiles": [{"username": "reused", "account_id": 1, "kind": "user"}]})
         self.db.save_payload({"profiles": [{"username": "reused", "account_id": 2, "kind": "user"}]})
         self.assertEqual(self.db.stats()["entities"], 2)
+        # Username lookups still follow the current binding, not all owners.
         self.assertEqual(self.db.profiles("reused")[0]["account_id"], 2)
+        self.assertEqual([r["account_id"] for r in self.db.profiles("reused")], [2])
+        self.assertEqual([r["telegram_id"] for r in self.db.alias_history("@REUSED")], ["1", "2"])
+        self.assertEqual(self.db.merge_log(), [])
+
+    def test_alias_spans_track_unchanged_binding_returning_owner_and_namespace(self):
+        with patch.object(storage, "now", return_value="2026-01-01T00:00:00+00:00"):
+            first_run = self.db.save_payload({"posts": [post("reused", chat_id=1)]})
+        with patch.object(storage, "now", return_value="2026-02-01T00:00:00+00:00"):
+            self.db.save_payload({"posts": [post("REUSED", chat_id=1)]})
+        span, = self.db.alias_history("reused", "telegram")
+        self.assertEqual(span["first_seen"], "2026-01-01T00:00:00+00:00")
+        self.assertEqual(span["last_seen"], "2026-02-01T00:00:00+00:00")
+        self.assertEqual(span["run_id"], first_run)
+        self.db.save_payload({"posts": [post("reused", chat_id=2, text="new owner")]})
+        self.assertEqual([r["text"] for r in self.db.messages(username="@reused")], ["new owner"])
+        self.db.save_payload({"posts": [post("reused", chat_id=1)]})
+        self.db.save_payload({"posts": [post("reused", source="demo")]})
+        self.assertEqual([r["telegram_id"] for r in self.db.alias_history("reused", "telegram")], ["1", "2", "1"])
+        self.assertEqual(len(self.db.alias_history("reused")), 4)
+        self.assertEqual(self.db.alias_history("' OR 1=1 --"), [])
+        self.assertEqual(self.db.merge_log(), [])
+
+    def test_owner_changed_guard_retains_provisional_and_audits_all_resolution_paths(self):
+        for mode in ("new_id", "existing_id", "secondary_alias"):
+            with self.subTest(mode=mode), Database(":memory:") as db:
+                with patch.object(storage, "now", return_value="2026-02-01T00:00:00+00:00"):
+                    db.save_payload({"posts": [post("reused", chat_id=1)]})
+                # Model an unbound username with legacy web-only observations.
+                # Collection dates describe observations, not actual ownership.
+                with db.transaction():
+                    db.conn.execute("DELETE FROM entity_aliases WHERE username='reused'")
+                if mode != "new_id":
+                    db.save_payload({"posts": [post("new_owner", chat_id=2)]})
+                db.save_payload({"posts": [post("reused", posted_at="2026-01-01T00:00:00Z")]})
+                provisional = db.alias_history("reused")[-1]["entity_id"]
+                profile = {"username": "new_owner" if mode == "secondary_alias" else "reused",
+                           "account_id": 2, "usernames": ["reused"] if mode == "secondary_alias" else []}
+                run = db.save_payload({"profiles": [profile]})
+                merge, = db.merge_log()
+                self.assertEqual(json.loads(merge["details_json"]), {"skipped": "username_owner_changed"})
+                self.assertEqual((merge["messages_moved"], merge["messages_merged"]), (0, 0))
+                self.assertEqual((merge["run_id"], merge["old_entity_id"], merge["new_telegram_id"]),
+                                 (run, provisional, "2"))
+                self.assertEqual(db.conn.execute("SELECT telegram_id FROM entities WHERE id=?", (provisional,)).fetchone()[0], None)
+                self.assertEqual(db.conn.execute("SELECT COUNT(*) FROM messages WHERE entity_id=?", (provisional,)).fetchone()[0], 1)
+                self.assertEqual([r["telegram_id"] for r in db.alias_history("reused")], ["1", None, "2"])
+                self.assertEqual(db.conn.execute("PRAGMA foreign_key_check").fetchall(), [])
+                # old_entity_id has no FK; deleting a skipped source must still
+                # remove its merge attempts, leaving the resolved owner intact.
+                db.delete_source(provisional)
+                self.assertEqual(db.merge_log(), [])
+                self.assertEqual([r["telegram_id"] for r in db.alias_history("reused")], ["1", "2"])
+
+    def test_promotion_owner_guard_preserves_provisional_regardless_of_message_dates(self):
+        for posted in (None, "invalid", "2026-02-02T00:00:00Z"):
+            with self.subTest(posted=posted), Database(":memory:") as db:
+                with patch.object(storage, "now", return_value="2026-02-01T00:00:00+00:00"):
+                    db.save_payload({"posts": [post("reused", chat_id=1)]})
+                with db.transaction():
+                    db.conn.execute("DELETE FROM entity_aliases WHERE username='reused'")
+                db.save_payload({"posts": [post("reused", posted_at=posted)]})
+                provisional = dict(db.conn.execute("SELECT * FROM entities WHERE telegram_id IS NULL").fetchone())
+                message = dict(db.conn.execute("SELECT * FROM messages WHERE entity_id=?", (provisional["id"],)).fetchone())
+                run = db.save_payload({"profiles": [{"username": "REUSED", "account_id": 2}]})
+                resolved = db.resolve_entity(telegram_id=2)
+                self.assertNotEqual(resolved["id"], provisional["id"])
+                self.assertEqual(dict(db.conn.execute("SELECT * FROM entities WHERE id=?", (provisional["id"],)).fetchone()), provisional)
+                self.assertEqual(dict(db.conn.execute("SELECT * FROM messages WHERE id=?", (message["id"],)).fetchone()), message)
+                merge, = db.merge_log()
+                self.assertEqual((merge["old_entity_id"], merge["new_entity_id"], merge["new_telegram_id"], merge["run_id"]),
+                                 (provisional["id"], resolved["id"], "2", run))
+                self.assertEqual((merge["messages_moved"], merge["messages_merged"]), (0, 0))
+                self.assertEqual(json.loads(merge["details_json"]), {"skipped": "username_owner_changed"})
+                self.assertEqual([r["telegram_id"] for r in db.alias_history("reused")], ["1", None, "2"])
+                self.assertEqual(db.conn.execute("PRAGMA foreign_key_check").fetchall(), [])
+
+    def test_existing_id_owner_guard_merges_when_dates_are_missing_or_show_no_conflict(self):
+        for posted, expected in ((None, "insufficient_data"), ("invalid", "insufficient_data"),
+                                 ("2026-02-02T00:00:00Z", "no_conflict"),
+                                 ("2026-02-01T01:00:00+01:00", "no_conflict")):
+            with self.subTest(posted=posted), Database(":memory:") as db:
+                with patch.object(storage, "now", return_value="2026-02-01T00:00:00+00:00"):
+                    db.save_payload({"posts": [post("reused", chat_id=1)]})
+                with db.transaction():
+                    db.conn.execute("DELETE FROM entity_aliases WHERE username='reused'")
+                db.save_payload({"profiles": [{"username": "new_owner", "account_id": 2}]})
+                db.save_payload({"posts": [post("reused", posted_at=posted)]})
+                db.save_payload({"profiles": [{"username": "reused", "account_id": 2}]})
+                merge, = db.merge_log()
+                self.assertEqual(json.loads(merge["details_json"]), {"guard": expected})
+                self.assertEqual(merge["messages_moved"], 1)
+                self.assertEqual(db.stats()["entities"], 2)
+
+    def test_v4_migration_backfills_aliases_and_preserves_existing_data(self):
+        run = self.db.save_payload({"posts": [post("first_alias", chat_id=123)]})
+        self.db.save_payload({"posts": [post("second_alias", chat_id=123)]})
+        entity = dict(self.db.conn.execute("SELECT * FROM entities").fetchone())
+        self.db.conn.executescript("DROP TABLE entity_alias_history; DROP TABLE entity_merges; PRAGMA user_version=4;")
+        tables = [r[0] for r in self.db.conn.execute("SELECT name FROM sqlite_master WHERE type='table'")]
+        before = {t: [tuple(r) for r in self.db.conn.execute(f'SELECT * FROM "{t}"')] for t in tables}
+        self.db.close()
+        self.db = Database(self.path)
+        after = {t: [tuple(r) for r in self.db.conn.execute(f'SELECT * FROM "{t}"')] for t in tables}
+        self.assertEqual(before, after)
+        self.assertEqual(self.db.conn.execute("PRAGMA user_version").fetchone()[0], storage.SCHEMA_VERSION)
+        self.assertEqual(self.db.payload(run)["posts"][0]["channel"], "first_alias")
+        for alias in ("first_alias", "second_alias"):
+            span, = self.db.alias_history(alias)
+            self.assertEqual((span["entity_id"], span["telegram_id"], span["first_seen"], span["last_seen"], span["run_id"]),
+                             (entity["id"], "123", entity["first_seen"], entity["last_seen"], None))
+        self.assertEqual(self.db.merge_log(), [])
+        self.assertEqual(self.db.conn.execute("PRAGMA foreign_key_check").fetchall(), [])
+        with Database(self.path) as reopened:
+            self.assertEqual(len(reopened.alias_history("first_alias")), 1)
+
+    def test_dashboard_reads_v4_and_v5_without_migrating(self):
+        from telegram_demo import dashboard_service as ds
+
+        for version in (4, storage.SCHEMA_VERSION):
+            with self.subTest(version=version):
+                path = Path(self.tmp.name) / f"dashboard-v{version}.sqlite3"
+                with Database(path) as db:
+                    db.save_payload({"posts": [post()]})
+                    if version == 4:
+                        db.conn.executescript("DROP TABLE entity_alias_history; DROP TABLE entity_merges; PRAGMA user_version=4;")
+                before = path.read_bytes()
+                # read_db needs only the selected path. Avoid starting dashboard
+                # workers or loading credentials for this read-only contract.
+                app = ds.DashboardApp.__new__(ds.DashboardApp)
+                app.db_path = path
+                with patch.object(ds, "DATA_DIR", path.parent), app.read_db() as conn:
+                    self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], version)
+                    self.assertEqual(len(app.sources(conn)), 1)
+                    with self.assertRaises(sqlite3.OperationalError):
+                        conn.execute("DELETE FROM entities")
+                self.assertEqual(path.read_bytes(), before)
 
     def test_profiles_common_groups_searches_invites(self):
         payload = {"profiles": [{"username": "person", "account_id": 1, "kind": "user", "phone": "test-only",
@@ -271,6 +438,18 @@ class TestDatabase(unittest.TestCase):
         self.assertEqual(self.db.stats()["runs"], 0)
         self.assertEqual(self.db.stats()["messages"], 0)
         self.assertEqual(self.db.stats()["entities"], 0)
+        self.assertEqual(self.db.alias_history("test_channel"), [])
+
+    def test_failed_collection_rolls_back_identity_merge_and_audit(self):
+        self.db.save_payload({"posts": [post("some_name")]})
+        original = self.db.alias_history("some_name")
+        with self.assertRaises(ValueError):
+            self.db.save_payload({"posts": [post("some_name", chat_id=123), {"text": "missing identifiers"}]})
+        self.assertEqual(self.db.merge_log(), [])
+        self.assertEqual(self.db.alias_history("some_name"), original)
+        self.assertEqual(self.db.stats()["entities"], 1)
+        self.assertEqual(self.db.stats()["runs"], 1)
+        self.assertIsNone(self.db.conn.execute("SELECT telegram_id FROM entities").fetchone()[0])
 
     def test_import_idempotent_and_preserves_historical_scores(self):
         fixture = ROOT / "json_folder" / "posts_tg.json"
@@ -360,6 +539,20 @@ class TestSQLiteCLI(unittest.TestCase):
         self.assertEqual(json.loads(exported.read_text(encoding="utf-8"))["total"], 17)
         self.assertNotEqual(self.cli("database.py", "export", "1", "--out", exported).returncode, 0)
         self.assertEqual(self.cli("database.py", "backup", Path(self.tmp.name) / "backup.sqlite3").returncode, 0)
+
+    def test_aliases_and_merges_commands(self):
+        with Database(self.dbpath) as db:
+            db.save_payload({"posts": [post("some_name")]})
+            db.save_payload({"posts": [post("some_name", chat_id=123)]})
+        aliases = self.cli("database.py", "aliases", "@SOME_NAME", "--namespace", "telegram")
+        self.assertEqual(aliases.returncode, 0, aliases.stderr)
+        self.assertEqual([r["telegram_id"] for r in json.loads(aliases.stdout)], ["123"])
+        merges = self.cli("database.py", "merges", "--limit", "1")
+        self.assertEqual(merges.returncode, 0, merges.stderr)
+        merge, = json.loads(merges.stdout)
+        self.assertEqual((merge["messages_moved"], merge["messages_merged"]), (0, 0))
+        self.assertEqual(json.loads(merge["details_json"]), {"promoted": True})
+        self.assertNotEqual(self.cli("database.py", "merges", "--limit", "0").returncode, 0)
 
     def test_offline_tools_save_with_and_without_json(self):
         output = Path(self.tmp.name) / "posts.json"
@@ -461,6 +654,38 @@ class DeleteTests(unittest.TestCase):
         for path in (self.path, Path(str(self.path) + "-wal")):
             if path.exists():
                 self.assertNotIn(marker.encode(), path.read_bytes(), str(path))
+
+    def test_delete_source_removes_audit_and_prunes_historic_usernames(self):
+        with Database(self.path) as db:
+            old_run = db.save_payload({"posts": [post("historic_name")]})
+            db.save_payload({"profiles": [{"username": "historic_name", "account_id": 123}]})
+            db.save_payload({"profiles": [{"username": "current_name", "account_id": 123}]})
+            entity = db.resolve_entity(telegram_id=123)
+            other_run = db.save_payload({"posts": [post("historic_name", chat_id=456, text="keep other owner")]})
+            self.assertEqual(len(db.alias_history("historic_name")), 2)
+            self.assertEqual(len(db.merge_log()), 1)
+            # The current aliases and primary name no longer mention the old
+            # username. Only alias history can match this username-only payload.
+            self.assertEqual([r[0] for r in db.conn.execute("SELECT username FROM entity_aliases WHERE entity_id=?", (entity["id"],))], ["current_name"])
+            db.delete_source(entity["id"])
+            self.assertEqual(db.payload(old_run), {"posts": []})
+            self.assertEqual(db.payload(other_run)["posts"][0]["text"], "keep other owner")
+            self.assertEqual(db.alias_history("current_name"), [])
+            self.assertEqual([r["telegram_id"] for r in db.alias_history("historic_name")], ["456"])
+            self.assertEqual(db.merge_log(), [])
+            self.assertEqual(db.conn.execute("PRAGMA foreign_key_check").fetchall(), [])
+
+    def test_delete_source_keeps_other_entity_merge_log_when_old_id_is_reused(self):
+        with Database(self.path) as db:
+            db.save_payload({"posts": [post("resolved", chat_id=123)]})
+            db.save_payload({"posts": [post("provisional")]})
+            db.save_payload({"profiles": [{"username": "provisional", "account_id": 123}]})
+            merge, = db.merge_log()
+            db.save_payload({"posts": [post("unrelated", chat_id=456)]})
+            unrelated = db.resolve_entity(telegram_id=456)
+            self.assertEqual(unrelated["id"], merge["old_entity_id"])
+            db.delete_source(unrelated["id"])
+            self.assertEqual(db.merge_log(), [merge])
 
     def test_delete_message_prunes_snapshots_and_erases_database_bytes(self):
         marker = "unique_deleted_message_7ac9e2"

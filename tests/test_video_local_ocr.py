@@ -138,7 +138,7 @@ class LocalFrameOCRTests(unittest.TestCase):
         with storage.Database(target) as upgraded:
             after = {t: [tuple(r) for r in upgraded.conn.execute(f'SELECT * FROM "{t}" ORDER BY rowid')] for t in tables}
             self.assertEqual(before, after)
-            self.assertEqual(upgraded.conn.execute('PRAGMA user_version').fetchone()[0], 4)
+            self.assertEqual(upgraded.conn.execute('PRAGMA user_version').fetchone()[0], storage.SCHEMA_VERSION)
             self.assertEqual(upgraded.conn.execute('PRAGMA foreign_key_check').fetchall(), [])
             self.assertEqual(upgraded.stats()['image_analyses'], 0)
             self.assertEqual(upgraded.stats()['image_classifications'], 0)

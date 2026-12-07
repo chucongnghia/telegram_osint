@@ -21,7 +21,7 @@ from .paths import DATA_DIR
 from .video_schema import VIDEO_SCHEMA
 from .image_schema import IMAGE_SCHEMA
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 APPLICATION_ID = 0x54475343  # TGSC; never mistake a Telethon session for app data
 DEFAULT_DB = DATA_DIR / "telegram.sqlite3"
 _active_path: str | None = None
@@ -45,6 +45,29 @@ CREATE TABLE IF NOT EXISTS message_classifications (
 CREATE INDEX IF NOT EXISTS idx_classifications_cache
     ON message_classifications(message_row_id,input_sha256,rubric_version,backend_key,status);
 CREATE INDEX IF NOT EXISTS idx_classifications_label ON message_classifications(label);
+"""
+
+IDENTITY_AUDIT_SCHEMA = """
+CREATE TABLE IF NOT EXISTS entity_alias_history (
+    id INTEGER PRIMARY KEY,
+    namespace TEXT NOT NULL, username TEXT NOT NULL COLLATE NOCASE,
+    entity_id INTEGER NOT NULL REFERENCES entities(id) ON DELETE CASCADE,
+    telegram_id TEXT, first_seen TEXT NOT NULL, last_seen TEXT NOT NULL,
+    run_id INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_alias_history_binding
+    ON entity_alias_history(namespace, username, id);
+CREATE INDEX IF NOT EXISTS idx_alias_history_entity ON entity_alias_history(entity_id);
+CREATE TABLE IF NOT EXISTS entity_merges (
+    id INTEGER PRIMARY KEY, merged_at TEXT NOT NULL, run_id INTEGER,
+    namespace TEXT NOT NULL, username TEXT NOT NULL COLLATE NOCASE,
+    old_entity_id INTEGER NOT NULL,
+    new_entity_id INTEGER NOT NULL REFERENCES entities(id) ON DELETE CASCADE,
+    new_telegram_id TEXT, messages_moved INTEGER NOT NULL,
+    messages_merged INTEGER NOT NULL, details_json TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_merges_new_entity ON entity_merges(new_entity_id);
+CREATE INDEX IF NOT EXISTS idx_merges_old_entity ON entity_merges(old_entity_id);
 """
 
 SCHEMA = """
@@ -117,7 +140,7 @@ CREATE TABLE IF NOT EXISTS invite_links (
 CREATE INDEX IF NOT EXISTS idx_messages_time ON messages(posted_at);
 CREATE INDEX IF NOT EXISTS idx_analyses_score ON analyses(score);
 CREATE INDEX IF NOT EXISTS idx_entities_username ON entities(username COLLATE NOCASE);
-""" + CLASSIFICATION_SCHEMA + VIDEO_SCHEMA + IMAGE_SCHEMA
+""" + CLASSIFICATION_SCHEMA + VIDEO_SCHEMA + IMAGE_SCHEMA + IDENTITY_AUDIT_SCHEMA
 
 
 def now() -> str:
@@ -199,7 +222,7 @@ class Database:
             self.conn.execute("PRAGMA foreign_keys=ON")
             version = self.conn.execute("PRAGMA user_version").fetchone()[0]
             app_id = self.conn.execute("PRAGMA application_id").fetchone()[0]
-            if version not in (0, 1, 2, 3, SCHEMA_VERSION):
+            if version not in (0, 1, 2, 3, 4, SCHEMA_VERSION):
                 raise ValueError(f"Schema version {version} chưa được hỗ trợ (cần {SCHEMA_VERSION})")
             if version != 0 and app_id != APPLICATION_ID:
                 raise ValueError("Database không thuộc ứng dụng Telegram scanner")
@@ -211,11 +234,20 @@ class Database:
                     raise ValueError("Không khởi tạo trên database không thuộc ứng dụng (ví dụ session Telethon)")
                 self.conn.executescript("BEGIN;\n" + SCHEMA +
                                         f"\nPRAGMA user_version={SCHEMA_VERSION};\nPRAGMA application_id={APPLICATION_ID};\nCOMMIT;")
-            if version in (1, 2, 3):
+            if version in (1, 2, 3, 4):
                 # Additive migration: no historical runs/scores/evidence are rewritten.
                 additions = ((CLASSIFICATION_SCHEMA if version == 1 else "") +
-                             (VIDEO_SCHEMA if version < 3 else "") + IMAGE_SCHEMA)
-                self.conn.executescript("BEGIN IMMEDIATE;\n" + additions +
+                             (VIDEO_SCHEMA if version < 3 else "") +
+                             (IMAGE_SCHEMA if version < 4 else "") + IDENTITY_AUDIT_SCHEMA)
+                backfill = """
+                    INSERT INTO entity_alias_history
+                        (namespace,username,entity_id,telegram_id,first_seen,last_seen)
+                    SELECT a.namespace,a.username,e.id,e.telegram_id,e.first_seen,e.last_seen
+                    FROM entity_aliases a JOIN entities e ON e.id=a.entity_id
+                    WHERE NOT EXISTS (SELECT 1 FROM entity_alias_history h
+                        WHERE h.namespace=a.namespace AND h.username=a.username);
+                """
+                self.conn.executescript("BEGIN IMMEDIATE;\n" + additions + backfill +
                                         f"\nPRAGMA user_version={SCHEMA_VERSION};\nCOMMIT;")
             self.conn.execute("PRAGMA journal_mode=WAL")
             self.conn.execute("PRAGMA synchronous=NORMAL")
@@ -239,15 +271,64 @@ class Database:
         with self.conn:
             yield
 
-    def _merge_provisional(self, old: int, new: int) -> None:
-        """Attach earlier web-only observations to a subsequently resolved ID."""
+    def _log_entity_merge(self, old: int, new: int, *, namespace: str,
+                          username: str, telegram_id: str, run_id: int | None,
+                          moved: int = 0, merged: int = 0, details: dict) -> None:
+        self.conn.execute("""INSERT INTO entity_merges
+            (merged_at,run_id,namespace,username,old_entity_id,new_entity_id,
+             new_telegram_id,messages_moved,messages_merged,details_json)
+            VALUES (?,?,?,?,?,?,?,?,?,?)""",
+            (now(), run_id, namespace, username, old, new, telegram_id,
+             moved, merged, dumps(details)))
+
+    def _merge_provisional(self, old: int, new: int, *, namespace: str,
+                           username: str, run_id: int | None = None) -> None:
+        """Attach web observations unless dated evidence suggests an earlier owner.
+
+        This conservative guard compares post dates with observations of OTHER
+        resolved owners, not Telegram ownership dates (which we cannot know).
+        Missing/invalid dates or absent owner history cannot prove a conflict;
+        retain the legacy merge behavior and record that uncertainty in the log.
+        """
+        target = self.conn.execute("SELECT telegram_id FROM entities WHERE id=?", (new,)).fetchone()
+        owners = self.conn.execute("""
+            SELECT MAX(julianday(first_seen)) AS latest, COUNT(*) AS total,
+                   COUNT(julianday(first_seen)) AS dated FROM entity_alias_history
+            WHERE namespace=? AND username=? AND entity_id!=? AND telegram_id IS NOT NULL
+        """, (namespace, username, new)).fetchone()
+        dates = self.conn.execute(
+            "SELECT MIN(julianday(posted_at)) AS earliest, COUNT(*) AS total, "
+            "COUNT(julianday(posted_at)) AS dated FROM messages WHERE entity_id=?", (old,)).fetchone()
+        conflict = (dates["earliest"] is not None and owners["latest"] is not None and
+                    dates["earliest"] < owners["latest"])
+        details = {"guard": "insufficient_data" if not owners["dated"] or not dates["dated"] or
+                   dates["dated"] < dates["total"] or owners["dated"] < owners["total"]
+                   else "no_conflict"}
+
+        def log(moved, merged, details):
+            self._log_entity_merge(old, new, namespace=namespace, username=username,
+                                   telegram_id=target["telegram_id"], run_id=run_id,
+                                   moved=moved, merged=merged, details=details)
+
+        if conflict:
+            log(0, 0, {"skipped": "username_owner_changed"})
+            return
+        # Preserve provisional metadata when merging into an existing identity.
+        original = self.conn.execute("SELECT * FROM entities WHERE id=?", (old,)).fetchone()
+        self.conn.execute("""UPDATE entities SET first_seen=MIN(first_seen,?),
+            last_seen=MAX(last_seen,?), title=COALESCE(NULLIF(title,''),?),
+            kind=CASE WHEN kind='unknown' THEN ? ELSE kind END WHERE id=?""",
+            (original["first_seen"], original["last_seen"], original["title"], original["kind"], new))
+        moved = merged = 0
         for msg in self.conn.execute("SELECT * FROM messages WHERE entity_id=?", (old,)).fetchall():
             duplicate = self.conn.execute(
                 "SELECT id FROM messages WHERE entity_id=? AND message_id=?", (new, msg["message_id"])
             ).fetchone()
             if duplicate is None:
                 self.conn.execute("UPDATE messages SET entity_id=? WHERE id=?", (new, msg["id"]))
+                moved += 1
                 continue
+            merged += 1
             dest = duplicate["id"]
             old_run = self.conn.execute("SELECT MAX(run_id) FROM run_messages WHERE message_id=?", (msg["id"],)).fetchone()[0] or 0
             dest_run = self.conn.execute("SELECT MAX(run_id) FROM run_messages WHERE message_id=?", (dest,)).fetchone()[0] or 0
@@ -276,20 +357,40 @@ class Database:
         self.conn.execute("INSERT OR IGNORE INTO common_groups SELECT run_id, CASE WHEN owner_id=? THEN ? ELSE owner_id END, CASE WHEN group_id=? THEN ? ELSE group_id END, observer, group_json FROM common_groups WHERE owner_id=? OR group_id=?",
                           (old, new, old, new, old, old))
         self.conn.execute("UPDATE entity_aliases SET entity_id=? WHERE entity_id=?", (new, old))
+        # Identity resolution preserves the provisional observation span rather
+        # than inventing an ownership change. Actual resolved rebindings below
+        # retain distinct spans, including A -> B -> A.
+        self.conn.execute("UPDATE entity_alias_history SET entity_id=?,telegram_id=? WHERE entity_id=?",
+                          (new, target["telegram_id"], old))
+        self.conn.execute("UPDATE entity_merges SET new_entity_id=? WHERE new_entity_id=?", (new, old))
+        log(moved, merged, details)
         self.conn.execute("DELETE FROM entities WHERE id=?", (old,))
 
-    def _bind_alias(self, namespace: str, username: str, eid: int) -> None:
+    def _bind_alias(self, namespace: str, username: str, eid: int,
+                    run_id: int | None = None, *, skip_provisional_merge: bool = False) -> None:
         previous = self.conn.execute(
             "SELECT e.id,e.telegram_id FROM entity_aliases a JOIN entities e ON a.entity_id=e.id WHERE a.namespace=? AND a.username=?",
             (namespace, username)).fetchone()
-        if previous is not None and previous["id"] != eid and previous["telegram_id"] is None:
-            self._merge_provisional(previous["id"], eid)
+        if (not skip_provisional_merge and previous is not None and
+                previous["id"] != eid and previous["telegram_id"] is None):
+            self._merge_provisional(previous["id"], eid, namespace=namespace,
+                                    username=username, run_id=run_id)
         self.conn.execute(
             "INSERT INTO entity_aliases VALUES(?,?,?) ON CONFLICT(namespace,username) DO UPDATE SET entity_id=excluded.entity_id",
             (namespace, username, eid))
+        span = self.conn.execute("""SELECT id,entity_id FROM entity_alias_history
+            WHERE namespace=? AND username=? ORDER BY id DESC LIMIT 1""",
+            (namespace, username)).fetchone()
+        if span is not None and span["entity_id"] == eid:
+            self.conn.execute("UPDATE entity_alias_history SET last_seen=? WHERE id=?", (now(), span["id"]))
+        else:
+            self.conn.execute("""INSERT INTO entity_alias_history
+                (namespace,username,entity_id,telegram_id,first_seen,last_seen,run_id)
+                SELECT ?,?,id,telegram_id,?,?,? FROM entities WHERE id=?""",
+                (namespace, username, now(), now(), run_id, eid))
 
     def _entity(self, namespace: str, username="", telegram_id=None, kind="unknown",
-                title="", peer_type="") -> int:
+                title="", peer_type="", run_id: int | None = None) -> int:
         username = str(username or "").strip().lstrip("@")
         # Numeric labels from legacy collectors are not public usernames.
         if username.lstrip("-").isdigit():
@@ -304,10 +405,17 @@ class Database:
         entity = self.conn.execute(
             "SELECT * FROM entities WHERE namespace=? AND peer_type=? AND telegram_id=?",
             (namespace, peer_type, tid)).fetchone() if tid is not None else None
-        if entity is not None and alias is not None and entity["id"] != alias["id"] and alias["telegram_id"] is None:
-            self._merge_provisional(alias["id"], entity["id"])
+        promoted = owner_changed = False
         if entity is None and alias is not None and (tid is None or alias["telegram_id"] is None):
-            entity = alias
+            if tid is not None:
+                # A known earlier owner makes the provisional identity ambiguous,
+                # regardless of its message dates. Keep that row intact.
+                owner_changed = self.conn.execute("""SELECT 1 FROM entity_alias_history
+                    WHERE namespace=? AND username=? AND telegram_id!=? LIMIT 1""",
+                    (namespace, username, tid)).fetchone() is not None
+                promoted = not owner_changed
+            if not owner_changed:
+                entity = alias
         if entity is None:
             cur = self.conn.execute(
                 "INSERT INTO entities(namespace,peer_type,telegram_id,username,title,kind,first_seen,last_seen) VALUES(?,?,?,?,?,?,?,?)",
@@ -318,8 +426,18 @@ class Database:
             self.conn.execute(
                 "UPDATE entities SET peer_type=CASE WHEN ? IS NOT NULL THEN ? ELSE peer_type END, telegram_id=COALESCE(?,telegram_id), username=COALESCE(NULLIF(?,''),username), title=COALESCE(NULLIF(?,''),title), kind=CASE WHEN ?!='unknown' THEN ? ELSE kind END, last_seen=? WHERE id=?",
                 (tid, peer_type, tid, username, title or "", kind or "unknown", kind or "unknown", now(), eid))
+        if promoted:
+            self.conn.execute("UPDATE entity_alias_history SET telegram_id=? WHERE entity_id=?",
+                              (tid, eid))
+            self._log_entity_merge(eid, eid, namespace=namespace, username=username,
+                                   telegram_id=tid, run_id=run_id, details={"promoted": True})
+        elif owner_changed:
+            self._log_entity_merge(alias["id"], eid, namespace=namespace, username=username,
+                                   telegram_id=tid, run_id=run_id,
+                                   details={"skipped": "username_owner_changed"})
         if username:
-            self._bind_alias(namespace, username, eid)
+            self._bind_alias(namespace, username, eid, run_id=run_id,
+                             skip_provisional_merge=owner_changed)
         return eid
 
     def save_payload(self, payload: dict | list, tool: str = "import", source: str = "",
@@ -379,22 +497,22 @@ class Database:
             for profile in payload.get("profiles", []):
                 profile_namespace = record_namespace(profile)
                 eid = self._entity(profile_namespace, profile.get("username"), profile.get("account_id"),
-                                   profile.get("kind", "unknown"), profile.get("title"), profile.get("peer_type", ""))
+                                   profile.get("kind", "unknown"), profile.get("title"), profile.get("peer_type", ""), run_id=rid)
                 for alias in profile.get("usernames", []):
                     if isinstance(alias, str) and alias:
-                        self._bind_alias(profile_namespace, alias.lstrip("@"), eid)
+                        self._bind_alias(profile_namespace, alias.lstrip("@"), eid, run_id=rid)
                 self.conn.execute("INSERT OR REPLACE INTO profile_snapshots VALUES(?,?,?,?)",
                                   (rid, eid, profile.get("fetched_at"), dumps(profile)))
                 for group in profile.get("common_groups", []):
                     gid = self._entity(profile_namespace, group.get("username"), group.get("id"),
-                                       group.get("kind", "group"), group.get("title"), group.get("peer_type", ""))
+                                       group.get("kind", "group"), group.get("title"), group.get("peer_type", ""), run_id=rid)
                     self.conn.execute("INSERT OR REPLACE INTO common_groups VALUES(?,?,?,?,?)",
                                       (rid, eid, gid, str(payload.get("observer") or ""), dumps(group)))
             for post in posts:
                 if post.get("message_id") is None or not (post.get("channel") or post.get("chat_id")):
                     raise ValueError("Bài đăng cần channel/chat_id và message_id để chống trùng")
                 eid = self._entity(record_namespace(post), post.get("channel"), post.get("chat_id"),
-                                   post.get("entity_kind", "unknown"), post.get("channel_title"), post.get("peer_type", ""))
+                                   post.get("entity_kind", "unknown"), post.get("channel_title"), post.get("peer_type", ""), run_id=rid)
                 record = {k: v for k, v in post.items() if k != "_msg_ref"}
                 self.conn.execute(
                     "INSERT INTO messages(entity_id,message_id,text,search_text,posted_at,url,collected_at,record_json) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(entity_id,message_id) DO UPDATE SET text=excluded.text,search_text=excluded.search_text,posted_at=excluded.posted_at,url=excluded.url,collected_at=excluded.collected_at,record_json=excluded.record_json",
@@ -409,12 +527,12 @@ class Database:
             for group in payload.get("groups", []):
                 candidates = channel_namespaces.get(str(group.get("channel") or "").lower(), set())
                 group_namespace = next(iter(candidates)) if len(candidates) == 1 else namespace
-                eid = self._entity(group_namespace, group.get("channel"), title=group.get("channel_title"))
+                eid = self._entity(group_namespace, group.get("channel"), title=group.get("channel_title"), run_id=rid)
                 self.conn.execute("INSERT OR REPLACE INTO group_summaries VALUES(?,?,?,?,?)",
                                   (rid, eid, group.get("group_score"), group.get("group_level"), dumps(group)))
             for row in payload.get("usernames", []):
                 row = {"username": row} if isinstance(row, str) else row
-                eid = self._entity(namespace, row.get("username"), kind=row.get("kind", "unknown"), title=row.get("name") or row.get("title"))
+                eid = self._entity(namespace, row.get("username"), kind=row.get("kind", "unknown"), title=row.get("name") or row.get("title"), run_id=rid)
                 self.conn.execute("INSERT OR REPLACE INTO search_results VALUES(?,?,?,?)",
                                   (rid, eid, dumps(row.get("keywords", payload.get("keywords", []))), dumps(row)))
             for invite in payload.get("found", []) + payload.get("invite_links", []):
@@ -448,7 +566,25 @@ class Database:
             raise ValueError(f"Không có run #{run_id}")
         return json.loads(row[0])
 
+    def alias_history(self, username: str, namespace: str | None = None) -> list[dict]:
+        """Observed ownership spans, oldest first; dates are collection times."""
+        sql = "SELECT * FROM entity_alias_history WHERE username=?"
+        params = [username.strip().lstrip("@")]
+        if namespace is not None:
+            sql += " AND namespace=?"
+            params.append(namespace)
+        return [dict(r) for r in self.conn.execute(sql + " ORDER BY id", params)]
+
+    def merge_log(self, limit: int = 50) -> list[dict]:
+        """Recent identity merges and skipped attempts; details_json stays JSON."""
+        return [dict(r) for r in self.conn.execute(
+            "SELECT * FROM entity_merges ORDER BY id DESC LIMIT ?", (limit,))]
+
     def messages(self, keyword: str = "", username: str = "", limit: int = 20) -> list[dict]:
+        """Query the current alias owner, including all observations of that ID.
+
+        Historical ownership is available separately via alias_history().
+        """
         # INSTR treats %, _ and quotes literally; every user value is bound.
         sql = "SELECT m.record_json FROM messages m JOIN entities e ON e.id=m.entity_id WHERE instr(m.search_text,?)>0"
         params = [search_text(keyword)]
@@ -500,7 +636,9 @@ class Database:
         """Match the identities used by save_payload, including old discovery history."""
         aliases = {str(entity["username"] or "").lower()}
         aliases.update(r[0].lower() for r in self.conn.execute(
-            "SELECT username FROM entity_aliases WHERE entity_id=?", (entity["id"],)))
+            "SELECT username FROM entity_aliases WHERE entity_id=? UNION "
+            "SELECT username FROM entity_alias_history WHERE entity_id=?",
+            (entity["id"], entity["id"])))
         aliases.discard("")
 
         def prune(payload):
@@ -727,6 +865,11 @@ class Database:
             entity = self.resolve_entity(entity_id, username=username, telegram_id=telegram_id)
             count = self.conn.execute("SELECT COUNT(*) FROM messages WHERE entity_id=?", (entity["id"],)).fetchone()[0]
             result, files = self._delete_related(entity["id"], "entity_id", entity["id"], whole_source=True)
+            # Skipped merges still reference a live provisional source through
+            # old_entity_id, which intentionally has no foreign key. Successful
+            # merges deleted that row; SQLite may have reused its ID since.
+            self.conn.execute("DELETE FROM entity_merges WHERE old_entity_id=? AND details_json=?",
+                              (entity["id"], dumps({"skipped": "username_owner_changed"})))
             self.conn.execute("DELETE FROM entities WHERE id=?", (entity["id"],))
             result.update(entity=entity, messages=count)
         return self._finish_delete(result, files)
