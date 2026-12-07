@@ -46,8 +46,8 @@ class RubricShapeTests(unittest.TestCase):
         self.assertIn("HÀNH ĐỘNG", question["instructions"])
 
     def test_rubric_version_is_pinned(self):
-        self.assertTrue(incitement.RUBRIC_VERSION == "incitement-v3:2026-12-07")
-        self.assertEqual(incitement.RUBRIC_VERSION.split(":")[:2], ["incitement-v3", "2026-12-07"])
+        self.assertTrue(incitement.RUBRIC_VERSION == "incitement-v4:2026-12-07")
+        self.assertEqual(incitement.RUBRIC_VERSION.split(":")[:2], ["incitement-v4", "2026-12-07"])
 
 
 class AssessTests(unittest.TestCase):
@@ -158,6 +158,86 @@ class AssessTests(unittest.TestCase):
             self.assertEqual(result["context"], "reporting", text)
             self.assertEqual(result["level"], "Normal", text)
             self.assertFalse(result["requires_review"], text)
+
+    def test_protest_mentions_are_not_strong_calls(self):
+        for text in (
+            "Hãy theo dõi kênh để cập nhật tin biểu tình ở Pháp.",
+            "Công đoàn Pháp kêu gọi đình công toàn quốc vào thứ Năm.",
+            "Cùng nhau nhìn lại cuộc tuần hành năm ngoái.",
+            "Cùng nhau điểm lại cuộc tuần hành năm ngoái.",
+            "Cùng nhau hồi tưởng cuộc tuần hành năm ngoái.",
+            "Người lao động đòi quyền lợi chính đáng qua thương lượng.",
+            "Hãy giữ bình tĩnh, đừng tụ tập đông người.",
+        ):
+            with self.subTest(text=text):
+                result = incitement.assess(text)
+                self.assertEqual(result["level"], "Normal")
+                self.assertFalse(any(signal["label_vi"] == "Kêu gọi biểu tình/tụ tập"
+                                     and signal["points"] >= 30 * 0.85
+                                     for signal in result["signals"]))
+
+    def test_protest_retrospective_markers_do_not_soften_other_categories(self):
+        for marker in ("nhìn lại", "điểm lại", "hồi tưởng"):
+            for text in (VIOLENCE, THREAT):
+                with self.subTest(marker=marker, text=text):
+                    for separator in (", ", ". "):
+                        expected = incitement.assess(f"Hãy xem{separator}{text}")
+                        result = incitement.assess(f"Hãy {marker}{separator}{text}")
+                        for field in ("score", "level", "category", "signals", "context",
+                                      "requires_review"):
+                            self.assertEqual(result[field], expected[field], field)
+
+    def test_direct_protest_calls_receive_strong_points(self):
+        for text, expected_points in (
+            ("Anh em hãy xuống đường biểu tình vào sáng Chủ nhật này!", 30),
+            ("Kêu gọi bà con đồng loạt tuần hành trước UBND tỉnh lúc 8h sáng mai.", 25.5),
+            ("Mọi người cùng nhau đình công từ thứ Hai để đòi tăng lương.", 25.5),
+            ("Anh em xuống đường!", 25.5),
+            ("Kêu gọi tụ tập tại quảng trường!", 25.5),
+            ("Phát động tuần hành vào sáng mai!", 25.5),
+            ("Hiệu triệu đồng bào xuống đường!", 25.5),
+        ):
+            with self.subTest(text=text):
+                result = incitement.assess(text)
+                self.assertGreaterEqual(result["score"], 25)
+                protest = next(signal for signal in result["signals"]
+                               if signal["label_vi"] == "Kêu gọi biểu tình/tụ tập")
+                self.assertEqual(protest["points"], expected_points)
+
+    def test_protest_cues_require_local_unreported_actions(self):
+        for text in (
+            "Cuộc biểu tình kết thúc rồi, hãy về nhà.",
+            "Mọi người hãy xem chương trình trên kênh truyền hình về cuộc tuần hành.",
+            "Mọi người nghe đây. Kế hoạch tuần hành đã được công bố.",
+            "Hội đoàn phát động tuần hành vào thứ Hai.",
+            "Họ hiệu triệu biểu tình tại quảng trường.",
+            "Phóng viên cho biết mọi người kêu gọi tuần hành.",
+            'Anh em hãy đọc lời nhắn "xuống đường biểu tình".',
+            "Anh em hãy không xuống đường.",
+        ):
+            with self.subTest(text=text):
+                result = incitement.assess(text)
+                self.assertEqual(result["level"], "Normal")
+                self.assertFalse(any(signal["label_vi"] == "Kêu gọi biểu tình/tụ tập"
+                                     and signal["points"] >= 30 * 0.85
+                                     for signal in result["signals"]))
+
+    def test_protest_modifiers_require_a_real_protest_in_the_same_sentence(self):
+        for modifier in ("đòi công bằng", "đòi quyền", "đòi tự do"):
+            with self.subTest(modifier=modifier):
+                alone = incitement.assess(f"Chúng ta {modifier}.")
+                self.assertEqual(alone["score"], 0)
+                self.assertEqual(alone["signals"], [])
+                together = incitement.assess(f"Anh em hãy tuần hành để {modifier}.")
+                protest = next(signal for signal in together["signals"]
+                               if signal["label_vi"] == "Kêu gọi biểu tình/tụ tập")
+                self.assertEqual(protest["points"], 30)
+                self.assertEqual(protest["matched"], ["tuần hành", modifier])
+                apart = incitement.assess(f"Anh em hãy tuần hành. Chúng ta {modifier}.")
+                protest = next(signal for signal in apart["signals"]
+                               if signal["label_vi"] == "Kêu gọi biểu tình/tụ tập")
+                self.assertEqual(protest["points"], 25.5)
+                self.assertEqual(protest["matched"], ["tuần hành"])
 
     def test_legal_opinion_is_not_a_call(self):
         result = incitement.assess(OPINION)

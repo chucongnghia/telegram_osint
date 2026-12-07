@@ -33,8 +33,8 @@
       "channel": "keugoi.xungdot",
       "channel_title": "Tiếng nói xóm - Kêu gọi biểu tình",
       "total_messages": 3,
-      "avg_score": 66.7,
-      "max_score": 78,
+      "avg_score": 63.3,
+      "max_score": 68,
       "flagged": 3,
       "flagged_ratio": 1.0,
       "levels": {
@@ -46,14 +46,14 @@
         "Chống người thi hành công vụ": 2,
         "Kêu gọi bạo lực": 1
       },
-      "group_score": 83,
+      "group_score": 80,
       "group_level": "High-risk",
       "verdict": "Có lời kêu gọi/kích động hành vi phạm pháp — cần xử lý ngay",
       "reasons": [
         "3/3 bài (100%) cần rà soát",
         "loại hình nổi bật: Chống người thi hành công vụ (2 bài)",
-        "có bài đạt 78/100 (High-risk)",
-        "điểm trung bình 67/100"
+        "có bài đạt 68/100 (High-risk)",
+        "điểm trung bình 63/100"
       ]
     },
     {
@@ -244,7 +244,7 @@
         ],
         "context": "neutral",
         "requires_review": true,
-        "rubric_version": "incitement-v3:2026-12-07"
+        "rubric_version": "incitement-v4:2026-12-07"
       }
     },
     {
@@ -348,7 +348,7 @@
         ],
         "context": "neutral",
         "requires_review": true,
-        "rubric_version": "incitement-v3:2026-12-07"
+        "rubric_version": "incitement-v4:2026-12-07"
       }
     },
     {
@@ -452,7 +452,7 @@
         ],
         "context": "neutral",
         "requires_review": true,
-        "rubric_version": "incitement-v3:2026-12-07"
+        "rubric_version": "incitement-v4:2026-12-07"
       }
     },
     {
@@ -485,8 +485,8 @@
         "ocr_done": false
       },
       "analysis": {
-        "scam_score": 78,
-        "risk_score": 78,
+        "scam_score": 68,
+        "risk_score": 68,
         "level": "High-risk",
         "scam_category": "obstruct_officials",
         "scam_category_vi": "Chống người thi hành công vụ",
@@ -498,13 +498,6 @@
             "points": 25.5,
             "matched": [
               "chiếm trụ sở"
-            ]
-          },
-          {
-            "label_vi": "Kêu gọi biểu tình/tụ tập",
-            "points": 25.5,
-            "matched": [
-              "đòi quyền"
             ]
           },
           {
@@ -545,13 +538,13 @@
           "mentions": [],
           "invite_links": []
         },
-        "summary": "Nhóm chính: Chống người thi hành công vụ | Tín hiệu: Chống người thi hành công vụ; Kêu gọi biểu tình/tụ tập; Lời kêu gọi/hiệu triệu",
+        "summary": "Nhóm chính: Chống người thi hành công vụ | Tín hiệu: Chống người thi hành công vụ; Lời kêu gọi/hiệu triệu; Nhắm tới lực lượng/cơ quan cụ thể",
         "evidence": [
           "toàn thể bà con hãy kêu gọi chiếm trụ sở chính quyền huyện để đòi quyền lợi."
         ],
         "context": "neutral",
         "requires_review": true,
-        "rubric_version": "incitement-v3:2026-12-07"
+        "rubric_version": "incitement-v4:2026-12-07"
       }
     },
     {
@@ -643,7 +636,7 @@
         ],
         "context": "neutral",
         "requires_review": true,
-        "rubric_version": "incitement-v3:2026-12-07"
+        "rubric_version": "incitement-v4:2026-12-07"
       }
     },
     {
@@ -711,7 +704,7 @@
         ],
         "context": "neutral",
         "requires_review": true,
-        "rubric_version": "incitement-v3:2026-12-07"
+        "rubric_version": "incitement-v4:2026-12-07"
       }
     },
     {
@@ -773,7 +766,7 @@
         ],
         "context": "neutral",
         "requires_review": true,
-        "rubric_version": "incitement-v3:2026-12-07"
+        "rubric_version": "incitement-v4:2026-12-07"
       }
     },
     {
@@ -840,7 +833,7 @@
         ],
         "context": "neutral",
         "requires_review": true,
-        "rubric_version": "incitement-v3:2026-12-07"
+        "rubric_version": "incitement-v4:2026-12-07"
       }
     },
     {
@@ -901,7 +894,7 @@
         ],
         "context": "reporting",
         "requires_review": true,
-        "rubric_version": "incitement-v3:2026-12-07"
+        "rubric_version": "incitement-v4:2026-12-07"
       }
     },
     {
@@ -975,7 +968,7 @@
         ],
         "context": "reporting",
         "requires_review": false,
-        "rubric_version": "incitement-v3:2026-12-07"
+        "rubric_version": "incitement-v4:2026-12-07"
       }
     },
     {
@@ -1027,7 +1020,7 @@
         "evidence": [],
         "context": "reporting",
         "requires_review": false,
-        "rubric_version": "incitement-v3:2026-12-07"
+        "rubric_version": "incitement-v4:2026-12-07"
       }
     },
     {
@@ -1077,7 +1070,7 @@
         "evidence": [],
         "context": "reporting",
         "requires_review": false,
-        "rubric_version": "incitement-v3:2026-12-07"
+        "rubric_version": "incitement-v4:2026-12-07"
       }
     },
     {
@@ -1149,7 +1142,7 @@
         ],
         "context": "reporting",
         "requires_review": false,
-        "rubric_version": "incitement-v3:2026-12-07"
+        "rubric_version": "incitement-v4:2026-12-07"
       }
     },
     {
@@ -1207,7 +1200,7 @@
         "evidence": [],
         "context": "reporting",
         "requires_review": false,
-        "rubric_version": "incitement-v3:2026-12-07"
+        "rubric_version": "incitement-v4:2026-12-07"
       }
     },
     {
@@ -1260,7 +1253,7 @@
         "evidence": [],
         "context": "neutral",
         "requires_review": false,
-        "rubric_version": "incitement-v3:2026-12-07"
+        "rubric_version": "incitement-v4:2026-12-07"
       }
     },
     {
@@ -1312,7 +1305,7 @@
         "evidence": [],
         "context": "neutral",
         "requires_review": false,
-        "rubric_version": "incitement-v3:2026-12-07"
+        "rubric_version": "incitement-v4:2026-12-07"
       }
     },
     {
@@ -1364,7 +1357,7 @@
         "evidence": [],
         "context": "neutral",
         "requires_review": false,
-        "rubric_version": "incitement-v3:2026-12-07"
+        "rubric_version": "incitement-v4:2026-12-07"
       }
     }
   ]

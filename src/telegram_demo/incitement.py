@@ -18,7 +18,7 @@ from __future__ import annotations
 import re
 import unicodedata
 
-RUBRIC_VERSION = "incitement-v3:2026-12-07"
+RUBRIC_VERSION = "incitement-v4:2026-12-07"
 
 THRESHOLD_SUSPICIOUS, THRESHOLD_HIGH_RISK = 25, 60
 
@@ -88,7 +88,7 @@ ACTION_GROUPS = {
     ]),
     "call_to_protest": ("Kêu gọi biểu tình/tụ tập", 30, [
         "xuống đường", "biểu tình", "tuần hành", "đình công", "tụ tập đông người",
-        "kêu gọi tụ tập", "đòi công bằng", "đòi quyền", "đòi tự do",
+        "kêu gọi tụ tập",
     ]),
     "call_against_state": ("Kêu gọi chống chính quyền", 38, [
         "lật đổ", "lật chính quyền", "đảo chính", "lật chế độ", "lập chính quyền",
@@ -127,8 +127,13 @@ THREAT_MODIFIERS = [
     "nếu không", "hậu quả", "tự chịu trách nhiệm",
 ]
 
+#: Chỉ bổ sung bằng chứng khi cùng câu đã có hành động biểu tình/tụ tập.
+PROTEST_MODIFIERS = ["đòi công bằng", "đòi quyền", "đòi tự do"]
+PROTEST_RETROSPECTIVE_MARKERS = ["nhìn lại", "điểm lại", "hồi tưởng"]
+
 #: Lời kêu gọi / hiệu triệu (tăng mức độ "đang kêu gọi", không chỉ bình luận).
 PROTEST_CALL_VERBS = ["kêu gọi", "hãy", "cùng nhau", "đồng loạt", "phát động", "hiệu triệu"]
+PROTEST_CALL_WINDOW = 6
 
 CALL_PATTERNS = [
     "hãy", "cùng nhau", "đồng loạt", "kêu gọi", "phát động", "hiệu triệu",
@@ -366,6 +371,38 @@ def _sentence_strong(sentence: str, call_cue: bool) -> bool:
     return starts_with_action or imperative
 
 
+def _protest_sentence_strong(sentence: str, keywords) -> bool:
+    """Lời kêu gọi phải đứng gần và trước hành động, ngoài ngữ cảnh tường thuật."""
+    if hits(REPORTING_PATTERNS + NEWS_MARKERS + PROTEST_RETROSPECTIVE_MARKERS, sentence):
+        return False
+    quotes = _quoted_spans(sentence)
+    audience = hits(AUDIENCE_MARKERS, sentence)
+    cues = []
+    for cue in PROTEST_CALL_VERBS:
+        spans, _ = _occurrences(cue, sentence)
+        for start, end in spans:
+            if _inside_span(start, quotes):
+                continue
+            if cue in ("kêu gọi", "phát động", "hiệu triệu") and not (audience or start == 0):
+                continue
+            cues.append((start, end))
+    for keyword in keywords:
+        spans, haystack = _occurrences(keyword, sentence)
+        for start, end in spans:
+            if _inside_span(start, quotes) or _negated_sentence(sentence, [(start, end)]):
+                continue
+            preceding = list(cues)
+            if keyword == "xuống đường":
+                preceding.extend(_action_spans(sentence, audience))
+            for cue_start, cue_end in preceding:
+                # "kêu gọi tụ tập" chứa sẵn lời kêu gọi ở đầu từ khoá.
+                if cue_start == start and cue_end < end:
+                    return True
+                if cue_end <= start and len(re.findall(r"\w+", haystack[cue_end:start])) <= PROTEST_CALL_WINDOW:
+                    return True
+    return False
+
+
 def assess(text: str, ocr_text: str = "", *, channel: str = "", has_media: bool = False,
            forwarded: bool = False) -> dict:
     """Chấm 0-100 và trả về nhãn, tín hiệu, câu bằng chứng.
@@ -400,17 +437,23 @@ def assess(text: str, ocr_text: str = "", *, channel: str = "", has_media: bool 
                    else bool(hits(NEGATION_PATTERNS, sentence)))
         # Hành động nằm trong ngoặc kép thường là trích dẫn lại người khác.
         quoted = bool(spans) and _inside_span(spans[0][0], _quoted_spans(sentence))
+        general_strong = bool(matched) and not negated and not quoted \
+            and _sentence_strong(sentence, call_cue)
+        strong_labels = {label for label in matched
+                         if label != "call_to_protest" and general_strong}
+        if "call_to_protest" in matched:
+            protest_keywords = matched["call_to_protest"]
+            if _protest_sentence_strong(sentence, protest_keywords):
+                strong_labels.add("call_to_protest")
+            protest_keywords.extend(action_hits(PROTEST_MODIFIERS, sentence))
         annotated.append({
             "sentence": sentence,
             "matched": matched,
             "negated": negated,
             "quoted": quoted,
             "reporting": bool(hits(REPORTING_PATTERNS, sentence) or hits(NEWS_MARKERS, sentence)),
-            "strong": bool(matched) and not negated and not quoted
-                      and (_sentence_strong(sentence, call_cue)
-                           or ("call_to_protest" in matched
-                               and bool(hits(PROTEST_CALL_VERBS, sentence))
-                               and not hits(REPORTING_PATTERNS, sentence))),
+            "strong": bool(strong_labels),
+            "strong_labels": strong_labels,
         })
     scoped = [item for item in annotated if item["matched"]]
     kept = [item for item in scoped if not item["negated"]]
@@ -425,7 +468,7 @@ def assess(text: str, ocr_text: str = "", *, channel: str = "", has_media: bool 
             if not found:
                 continue
             points = weight * min(1.0, 0.85 + 0.15 * (len(found) - 1))
-            if not item["strong"]:
+            if label not in item["strong_labels"]:
                 points *= 0.2
             if best is None or points > best[0]:
                 best = (points, found)
