@@ -21,7 +21,7 @@
       },
       "group_score": 100,
       "group_level": "High-risk",
-      "verdict": "Có lời kêu gọi/kích động hành vi phạm pháp — cần xử lý ngay",
+      "verdict": "Có dấu hiệu kêu gọi/kích động hành vi phạm pháp — ưu tiên người duyệt xem",
       "reasons": [
         "3/3 bài (100%) cần rà soát",
         "loại hình nổi bật: Kêu gọi bạo lực (2 bài)",
@@ -48,7 +48,7 @@
       },
       "group_score": 80,
       "group_level": "High-risk",
-      "verdict": "Có lời kêu gọi/kích động hành vi phạm pháp — cần xử lý ngay",
+      "verdict": "Có dấu hiệu kêu gọi/kích động hành vi phạm pháp — ưu tiên người duyệt xem",
       "reasons": [
         "3/3 bài (100%) cần rà soát",
         "loại hình nổi bật: Chống người thi hành công vụ (2 bài)",
@@ -73,7 +73,7 @@
       },
       "group_score": 60,
       "group_level": "High-risk",
-      "verdict": "Có lời kêu gọi/kích động hành vi phạm pháp — cần xử lý ngay",
+      "verdict": "Có dấu hiệu kêu gọi/kích động hành vi phạm pháp — ưu tiên người duyệt xem",
       "reasons": [
         "3/3 bài (100%) cần rà soát",
         "loại hình nổi bật: Đe doạ (3 bài)",

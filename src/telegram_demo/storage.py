@@ -1,6 +1,6 @@
 """SQLite persistence for Telegram tools (stdlib only, independent of analyzer).
 
-Each successful collection is an immutable run with its original JSON payload.
+Each successful collection retains its JSON payload, subject to explicit deletion.
 Normalized tables support deduplication and queries; snapshots preserve old scores.
 No Telegram credentials or session keys belong in this database.
 """
@@ -10,12 +10,13 @@ import hashlib
 import json
 import os
 import sqlite3
+import stat
 import unicodedata
 from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import versions
+from . import paths, versions
 from .paths import DATA_DIR
 from .video_schema import VIDEO_SCHEMA
 from .image_schema import IMAGE_SCHEMA
@@ -495,34 +496,245 @@ class Database:
             raise LookupError("Không tìm thấy nguồn cần xóa")
         return dict(row)
 
+    def _payload_pruner(self, entity, message_ids, whole_source):
+        """Match the identities used by save_payload, including old discovery history."""
+        aliases = {str(entity["username"] or "").lower()}
+        aliases.update(r[0].lower() for r in self.conn.execute(
+            "SELECT username FROM entity_aliases WHERE entity_id=?", (entity["id"],)))
+        aliases.discard("")
+
+        def prune(payload):
+            data = {"posts": payload} if isinstance(payload, list) else payload
+            fallback = "demo" if "demo" in str(data.get("backend") or "").lower() else "telegram"
+
+            def namespace(row):
+                source = row.get("source")
+                return ("demo" if source == "demo" else "telegram") if source else fallback
+
+            def history_post(item, group):
+                record = dict(item)
+                record.setdefault("channel", group.get("channel") or str(group.get("chat_id") or group.get("invite") or ""))
+                record.setdefault("source", "telegram-api")
+                for key in ("chat_id", "peer_type"):
+                    if group.get(key) is not None:
+                        record.setdefault(key, group[key])
+                return record
+
+            posts = data.get("posts", []) or [history_post(item, group)
+                for group in data.get("found", []) for item in group.get("history") or []]
+            namespaces = {namespace(row) for row in posts + data.get("profiles", [])}
+            run_namespace = next(iter(namespaces)) if len(namespaces) == 1 else "mixed" if namespaces else fallback
+
+            def matches(row, kind="post"):
+                if isinstance(row, str):
+                    row = {"username": row}
+                name = str(row.get("channel" if kind in ("post", "group") else "username") or "").strip().lstrip("@")
+                tid = row.get("chat_id" if kind in ("post", "group") else "account_id")
+                if name.lstrip("-").isdigit():
+                    if tid is None:
+                        tid = name
+                    name = ""
+                ns = namespace(row)
+                if kind == "group":
+                    candidates = {namespace(p) for p in posts
+                                  if str(p.get("channel") or "").lower() == str(row.get("channel") or "").lower()}
+                    ns = next(iter(candidates)) if len(candidates) == 1 else run_namespace
+                elif kind == "username":
+                    ns = run_namespace
+                peer = row.get("peer_type") or ("user" if row.get("entity_kind", row.get("kind")) in ("user", "bot") else "channel")
+                if ns != entity["namespace"]:
+                    return False
+                if tid is not None and entity["telegram_id"] is not None:
+                    return peer == entity["peer_type"] and str(tid) == entity["telegram_id"]
+                # _entity resolves username-only records through the alias even
+                # when their inferred kind/peer_type differs from the known peer.
+                return name.lower() in aliases
+
+            def drop_post(row):
+                return matches(row) and (whole_source or str(row.get("message_id")) in message_ids)
+
+            result = dict(data)
+            if "posts" in data:
+                result["posts"] = [p for p in data["posts"] if not drop_post(p)]
+            if whole_source:
+                for key, kind in (("groups", "group"), ("usernames", "username"), ("profiles", "profile")):
+                    if key in data:
+                        result[key] = [row for row in data[key] if not matches(row, kind)]
+                if "profiles" in result:
+                    result["profiles"] = [dict(row, common_groups=[g for g in row["common_groups"]
+                        if not matches({**g, "account_id": g.get("id")}, "profile")])
+                        if "common_groups" in row else row for row in result["profiles"]]
+            for key in ("found", "invite_links"):
+                if key not in data:
+                    continue
+                result[key] = []
+                for group in data[key]:
+                    identity = history_post({}, group)
+                    if whole_source and matches(identity):
+                        continue
+                    group = dict(group)
+                    if "history" in group and isinstance(group["history"], list):
+                        group["history"] = [p for p in group["history"] if not drop_post(history_post(p, group))]
+                    result[key].append(group)
+            return result["posts"] if isinstance(payload, list) else result
+        return prune
+
+    @staticmethod
+    def _record_files(record):
+        """Collectors store the downloaded attachment as media_path."""
+        path = record.get("media_path")
+        return {(path, False)} if isinstance(path, str) and path else set()
+
+    @classmethod
+    def _payload_files(cls, payload):
+        data = {"posts": payload} if isinstance(payload, list) else payload
+        records = list(data.get("posts", []))
+        for group in data.get("found", []) + data.get("invite_links", []):
+            records.extend(group.get("history") or [])
+        return {item for record in records for item in cls._record_files(record)}
+
+    def _delete_related(self, entity_id, column, value, *, whole_source=False):
+        # column is an internal constant, never caller-supplied SQL.
+        selected = f"SELECT id FROM messages WHERE {column}=?"
+        rows = self.conn.execute(f"SELECT * FROM messages WHERE {column}=?", (value,)).fetchall()
+        entity = self.conn.execute("SELECT * FROM entities WHERE id=?", (entity_id,)).fetchone()
+        prune = self._payload_pruner(entity, {r["message_id"] for r in rows}, whole_source)
+        files = set()
+        for row in rows:
+            files.update(self._record_files(json.loads(row["record_json"])))
+        result = {"runs_rewritten": 0, "image_analyses": 0, "video_analyses": 0,
+                  "classifications": 0, "files_deleted": 0, "warnings": [], "vacuum_recommended": True}
+        # Read run_messages before the message cascade. Source-only runs (e.g.
+        # search results / summaries) may have no run_messages at all.
+        runs = self.conn.execute("SELECT id,payload_json FROM runs" if whole_source else
+            f"SELECT id,payload_json FROM runs WHERE id IN (SELECT run_id FROM run_messages WHERE message_id IN ({selected}))",
+            () if whole_source else (value,)).fetchall()
+        for run in runs:
+            payload = json.loads(run["payload_json"])
+            pruned = prune(payload)
+            if pruned != payload:
+                self.conn.execute("UPDATE runs SET payload_json=? WHERE id=?", (dumps(pruned), run["id"]))
+                result["runs_rewritten"] += 1
+                # Earlier runs can reference different downloads of the same post.
+                files.update(self._payload_files(payload) - self._payload_files(pruned))
+            # Discovery snapshots also exist verbatim in this normalized table.
+            for invite in self.conn.execute("SELECT invite,record_json FROM invite_links WHERE run_id=?", (run["id"],)).fetchall():
+                record = json.loads(invite["record_json"])
+                kept = prune({"backend": payload.get("backend", "") if isinstance(payload, dict) else "",
+                              "found": [record]})["found"]
+                if not kept:
+                    self.conn.execute("DELETE FROM invite_links WHERE run_id=? AND invite=?", (run["id"], invite["invite"]))
+                elif kept[0] != record:
+                    self.conn.execute("UPDATE invite_links SET record_json=? WHERE run_id=? AND invite=?",
+                                      (dumps(kept[0]), run["id"], invite["invite"]))
+        result["classifications"] = self.conn.execute(
+            f"DELETE FROM message_classifications WHERE message_row_id IN ({selected})", (value,)).rowcount
+        for kind in ("image", "video"):
+            table = f"{kind}_analyses"
+            for analysis in self.conn.execute(
+                    f"SELECT artifact_dir,source_path FROM {table} WHERE message_row_id IN ({selected})", (value,)):
+                if analysis["artifact_dir"]:
+                    files.add((analysis["artifact_dir"], True))
+                if analysis["source_path"]:
+                    files.add((analysis["source_path"], False))
+            self.conn.execute(f"DELETE FROM {kind}_classifications WHERE {kind}_analysis_id IN "
+                              f"(SELECT id FROM {table} WHERE message_row_id IN ({selected}))", (value,))
+            result[table] = self.conn.execute(
+                f"DELETE FROM {table} WHERE message_row_id IN ({selected})", (value,)).rowcount
+        return result, files
+
+    def _finish_delete(self, result, files):
+        """Best-effort cleanup after commit; all traversal stays below owned roots."""
+        try:
+            checkpoint = self.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+            if checkpoint[0]:
+                result["warnings"].append("WAL checkpoint is busy; retry after other readers close.")
+        except sqlite3.Error as exc:
+            result["warnings"].append(f"WAL checkpoint failed: {exc}")
+        # Image/video artifact directories live beneath MEDIA_DIR. DATA_DIR also
+        # supports project-owned downloads; JSON exports are intentionally excluded.
+        roots = (paths.DATA_DIR.absolute(), paths.MEDIA_DIR.absolute())
+        root_dirs = (*roots, paths.IMAGE_ARTIFACT_DIR.absolute(), paths.VIDEO_ARTIFACT_DIR.absolute())
+        protected = {Path(self.path).resolve(), Path(self.path + "-wal").resolve(), Path(self.path + "-shm").resolve()}
+
+        def remove_at(parent_fd, name, directory):
+            if directory:
+                fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent_fd)
+                try:
+                    for child in os.listdir(fd):
+                        mode = os.stat(child, dir_fd=fd, follow_symlinks=False).st_mode
+                        remove_at(fd, child, stat.S_ISDIR(mode))
+                finally:
+                    os.close(fd)
+                os.rmdir(name, dir_fd=parent_fd)
+            else:
+                os.unlink(name, dir_fd=parent_fd)
+                result["files_deleted"] += 1
+
+        for raw, directory in sorted(files):
+            fd = None
+            try:
+                target = Path(os.path.abspath(Path(raw).expanduser()))
+                resolved = target.resolve()
+                root = next((r for r in roots if target.is_relative_to(r) and resolved.is_relative_to(r)), None)
+                if root is None or target in root_dirs or resolved in root_dirs or any(
+                        p == resolved or (directory and p.is_relative_to(resolved)) for p in protected):
+                    raise ValueError("path is outside allowed cleanup roots or is protected")
+                # Open every component without following symlinks, including the
+                # root's ancestors. dir_fd traversal also closes rename/symlink races.
+                fd = os.open(target.anchor, os.O_RDONLY | os.O_DIRECTORY)
+                for part in target.parts[1:-1]:
+                    child_fd = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+                    os.close(fd)
+                    fd = child_fd
+                mode = os.stat(target.name, dir_fd=fd, follow_symlinks=False).st_mode
+                if stat.S_ISLNK(mode):
+                    raise ValueError("refusing a symlink cleanup target")
+                if directory != stat.S_ISDIR(mode):
+                    raise ValueError("cleanup target has unexpected file type")
+                remove_at(fd, target.name, directory)
+            except FileNotFoundError:
+                pass  # Duplicate references and previously removed downloads are normal.
+            except (OSError, ValueError, RuntimeError) as exc:
+                result["warnings"].append(f"Could not delete {raw}: {exc}")
+            finally:
+                if fd is not None:
+                    os.close(fd)
+        return result
+
     def delete_message(self, message_id: int) -> dict:
-        """Xóa một tin cùng phân loại Jev của nó; analyses/run_messages cascade."""
+        """Delete stored content atomically, then remove owned files after commit."""
         message_id = int(message_id)
-        row = self.conn.execute("SELECT id,entity_id FROM messages WHERE id=?", (message_id,)).fetchone()
-        if row is None:
-            raise LookupError("Không tìm thấy tin nhắn cần xóa")
+        self.conn.execute("PRAGMA secure_delete=ON")
         with self.conn:
-            classifications = 0
-            if self._has_table("message_classifications"):
-                classifications = self.conn.execute(
-                    "DELETE FROM message_classifications WHERE message_row_id=?", (message_id,)).rowcount
+            if not self.conn.in_transaction:
+                self.conn.execute("BEGIN IMMEDIATE")
+            row = self.conn.execute("SELECT entity_id FROM messages WHERE id=?", (message_id,)).fetchone()
+            if row is None:
+                raise LookupError("Không tìm thấy tin nhắn cần xóa")
+            result, files = self._delete_related(row["entity_id"], "id", message_id)
             self.conn.execute("DELETE FROM messages WHERE id=?", (message_id,))
-        return {"message_id": message_id, "entity_id": dict(row)["entity_id"],
-                "messages": 1, "classifications": max(0, classifications)}
+            result.update(message_id=message_id, entity_id=row["entity_id"], messages=1)
+        return self._finish_delete(result, files)
 
     def delete_source(self, entity_id: int | None = None, *, username: str = "",
                       telegram_id: int | None = None) -> dict:
-        """Xóa nguồn, toàn bộ tin của nguồn và phân loại Jev của các tin đó."""
-        entity = self.resolve_entity(entity_id, username=username, telegram_id=telegram_id)
-        ids = [r[0] for r in self.conn.execute("SELECT id FROM messages WHERE entity_id=?", (entity["id"],))]
+        """Delete a source and its content, retaining pruned run rows."""
+        self.conn.execute("PRAGMA secure_delete=ON")
         with self.conn:
-            classifications = 0
-            if ids and self._has_table("message_classifications"):
-                marks = ",".join("?" * len(ids))
-                classifications = self.conn.execute(
-                    f"DELETE FROM message_classifications WHERE message_row_id IN ({marks})", ids).rowcount
+            if not self.conn.in_transaction:
+                self.conn.execute("BEGIN IMMEDIATE")
+            entity = self.resolve_entity(entity_id, username=username, telegram_id=telegram_id)
+            count = self.conn.execute("SELECT COUNT(*) FROM messages WHERE entity_id=?", (entity["id"],)).fetchone()[0]
+            result, files = self._delete_related(entity["id"], "entity_id", entity["id"], whole_source=True)
             self.conn.execute("DELETE FROM entities WHERE id=?", (entity["id"],))
-        return {"entity": entity, "messages": len(ids), "classifications": max(0, classifications)}
+            result.update(entity=entity, messages=count)
+        return self._finish_delete(result, files)
+
+    def vacuum(self) -> None:
+        """Explicit, potentially slow compaction; never part of dashboard deletion."""
+        self.conn.execute("VACUUM")
+        self.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
 
     def backup(self, target: str | Path) -> None:
         dest = Path(target).expanduser().resolve()

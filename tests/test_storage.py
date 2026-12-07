@@ -421,6 +421,186 @@ class DeleteTests(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
+    def assert_marker_erased(self, marker):
+        for path in (self.path, Path(str(self.path) + "-wal")):
+            if path.exists():
+                self.assertNotIn(marker.encode(), path.read_bytes(), str(path))
+
+    def test_delete_message_prunes_snapshots_and_erases_database_bytes(self):
+        marker = "unique_deleted_message_7ac9e2"
+        with Database(self.path) as db:
+            target = post("alpha", text=marker * 1000)
+            other = post("beta", text="Keep this other source with the same message ID")
+            run = db.save_payload({"posts": [target, other]})
+            list_run = db.save_payload([target, other])
+            db.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            self.assertIn(marker.encode(), self.path.read_bytes())
+            mid = db.conn.execute("SELECT id FROM messages WHERE text=?", (target["text"],)).fetchone()[0]
+            result = db.delete_message(mid)
+            self.assertEqual(result["runs_rewritten"], 2)
+            self.assertEqual(db.payload(run)["posts"], [other])
+            self.assertEqual(db.payload(list_run), [other])
+            self.assertTrue(result["vacuum_recommended"])
+            self.assertEqual(result["warnings"], [])
+            self.assertEqual(db.conn.execute("PRAGMA secure_delete").fetchone()[0], 1)
+            self.assert_marker_erased(marker)
+
+    def test_delete_source_prunes_two_messages_and_source_only_runs(self):
+        markers = ["unique_deleted_source_a019", "unique_deleted_source_b327"]
+        with Database(self.path) as db:
+            other = post("beta", text="Keep beta")
+            run = db.save_payload({"posts": [post("alpha", str(i), text=m * 1000)
+                                             for i, m in enumerate(markers)] + [other],
+                                   "groups": [{"channel": "alpha"}, {"channel": "beta"}],
+                                   "usernames": ["alpha", "beta"]})
+            summary_run = db.save_payload({"posts": [], "groups": [{"channel": "ALPHA", "summary": markers[0]}],
+                                           "usernames": [{"username": "alpha", "name": markers[1]}],
+                                           "profiles": [{"username": "alpha", "kind": "user", "bio": markers[0]}]})
+            mids = [row[0] for row in db.conn.execute("SELECT id FROM messages WHERE text != 'Keep beta'")]
+            for kind, mid in zip(("image", "video"), mids):
+                self.add_media_analysis(db, kind, mid, "")
+            db.conn.commit()
+            db.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            for marker in markers:
+                self.assertIn(marker.encode(), self.path.read_bytes())
+            result = db.delete_source(username="alpha")
+            self.assertEqual(result["messages"], 2)
+            self.assertEqual(result["runs_rewritten"], 2)
+            self.assertEqual(result["image_analyses"], 1)
+            self.assertEqual(result["video_analyses"], 1)
+            self.assertEqual(db.stats()["image_classifications"], 0)
+            self.assertEqual(db.stats()["video_classifications"], 0)
+            self.assertEqual(db.payload(run), {"posts": [other], "groups": [{"channel": "beta"}],
+                                               "usernames": ["beta"]})
+            self.assertEqual(db.payload(summary_run), {"posts": [], "groups": [], "usernames": [], "profiles": []})
+            self.assertEqual(db.stats()["runs"], 2)
+            for marker in markers:
+                self.assert_marker_erased(marker)
+
+    def test_discovery_history_and_normalized_invites_are_pruned(self):
+        marker = "unique_discovery_history_170f"
+        for whole_source in (False, True):
+            with self.subTest(whole_source=whole_source), Database(self.path) as db:
+                found = {"invite": "https://t.me/+offline", "chat_id": 17,
+                         "history": [{"message_id": "1", "text": marker},
+                                     {"message_id": "2", "text": "keep history"}]}
+                run = db.save_payload({"found": [found]})
+                if whole_source:
+                    db.delete_source(telegram_id=17)
+                    self.assertEqual(db.payload(run), {"found": []})
+                    self.assertEqual(db.stats()["invite_links"], 0)
+                else:
+                    mid = db.conn.execute("SELECT id FROM messages WHERE text=?", (marker,)).fetchone()[0]
+                    db.delete_message(mid)
+                    kept = {**found, "history": [found["history"][1]]}
+                    self.assertEqual(db.payload(run), {"found": [kept]})
+                    self.assertEqual(json.loads(db.conn.execute("SELECT record_json FROM invite_links WHERE run_id=?", (run,)).fetchone()[0]), kept)
+                    db.delete_source(telegram_id=17)
+                self.assert_marker_erased(marker)
+
+    def test_identity_matching_preserves_other_namespaces_and_peer_types(self):
+        with Database(self.path) as db:
+            target = post("old_alias", chat_id=42, text="remove", source="telegram-api")
+            others = [post("42", chat_id=42, peer_type="chat", text="basic chat", source="telegram-api"),
+                      post("old_alias", chat_id=42, text="demo", source="demo")]
+            run = db.save_payload({"posts": [target] + others})
+            db.save_payload({"posts": [post("new_alias", chat_id=42, source="telegram-api")]})
+            entity = db.conn.execute("SELECT id FROM entities WHERE namespace='telegram' AND peer_type='channel'").fetchone()[0]
+            db.delete_source(entity)
+            self.assertEqual(db.payload(run)["posts"], others)
+
+    def add_media_analysis(self, db, kind, mid, artifact, source=""):
+        fields = {"created_at": "now", "pipeline_version": "test", "message_row_id": mid,
+                  "source_path": str(source), f"{kind}_sha256": "hash", "status": "ready",
+                  "artifact_dir": str(artifact), "options_json": "{}", "media_json": "{}",
+                  "ocr_json" if kind == "image" else "transcript_json": "{}",
+                  "vision_json": "{}", "evidence_json": "unique_deleted_media_913e"}
+        aid = db.conn.execute(f"INSERT INTO {kind}_analyses ({','.join(fields)}) VALUES ({','.join('?' for _ in fields)})",
+                              list(fields.values())).lastrowid
+        db.conn.execute(f"""INSERT INTO {kind}_classifications
+            ({kind}_analysis_id,created_at,batch_id,provider,model,backend_key,rubric_version,rubric_json,
+             evidence_sha256,evidence_json,source_json,status,label)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (aid, "now", "batch", "test", "test", "key", "v1", "{}", "hash",
+             "unique_deleted_media_913e", "{}", "success", "threat"))
+
+    def test_media_cleanup_is_bounded_and_removes_all_evidence(self):
+        project = Path(self.tmp.name) / "project"
+        media = project / "media"
+        data = project / "data"
+        artifact = media / "images" / "analysis"
+        artifact.mkdir(parents=True)
+        (artifact / "ocr.txt").write_text("OCR evidence")
+        downloaded = media / "attachment.jpg"
+        downloaded.write_bytes(b"download")
+        historical = media / "older.jpg"
+        historical.write_bytes(b"older download")
+        outside = Path(self.tmp.name) / "outside"
+        outside.mkdir()
+        (outside / "keep.txt").write_text("outside evidence")
+        # A symlink inside the artifact tree must never be traversed.
+        (artifact / "external").symlink_to(outside, target_is_directory=True)
+        with patch.multiple(storage.paths, DATA_DIR=data, MEDIA_DIR=media,
+                            IMAGE_ARTIFACT_DIR=media / "images", VIDEO_ARTIFACT_DIR=media / "video"), Database(self.path) as db:
+            db.save_payload({"posts": [post(media_path=str(historical))]})
+            db.save_payload({"posts": [post(media_path=str(downloaded))]})
+            mid = db.conn.execute("SELECT id FROM messages").fetchone()[0]
+            self.add_media_analysis(db, "image", mid, artifact, downloaded)
+            self.add_media_analysis(db, "video", mid, outside)
+            db.conn.commit()
+            result = db.delete_message(mid)
+            self.assertEqual(result["image_analyses"], 1)
+            self.assertEqual(result["video_analyses"], 1)
+            self.assertEqual(result["files_deleted"], 4)  # OCR, symlink, two downloads
+            self.assertEqual(len(result["warnings"]), 1)
+            self.assertIn(str(outside), result["warnings"][0])
+            self.assertTrue((outside / "keep.txt").exists())
+            self.assertFalse(artifact.exists())
+            self.assertFalse(downloaded.exists())
+            self.assertFalse(historical.exists())
+            for table in ("image_analyses", "video_analyses", "image_classifications", "video_classifications"):
+                self.assertEqual(db.stats()[table], 0)
+            self.assert_marker_erased("unique_deleted_media_913e")
+
+    def test_symlink_escape_is_refused_and_file_failure_does_not_rollback(self):
+        media = Path(self.tmp.name) / "media"
+        media.mkdir()
+        outside = Path(self.tmp.name) / "outside.jpg"
+        outside.write_bytes(b"outside")
+        (media / "escape.jpg").symlink_to(outside)
+        owned = media / "owned.jpg"
+        owned.write_bytes(b"owned")
+        with patch.object(storage.paths, "MEDIA_DIR", media), Database(self.path) as db:
+            for path in (media / "escape.jpg", owned):
+                db.save_payload({"posts": [post(media_path=str(path))]})
+                mid = db.conn.execute("SELECT id FROM messages").fetchone()[0]
+                with patch.object(storage.os, "unlink", side_effect=PermissionError("test refusal")):
+                    result = db.delete_message(mid)
+                self.assertEqual(result["files_deleted"], 0)
+                self.assertEqual(len(result["warnings"]), 1)
+                self.assertEqual(db.stats()["messages"], 0)
+        self.assertTrue(outside.exists())
+        self.assertTrue(owned.exists())
+        with Database(self.path) as db:
+            self.assertEqual(db.stats()["messages"], 0)
+
+    def test_database_failure_rolls_back_payload_and_evidence_before_file_cleanup(self):
+        artifact = Path(self.tmp.name) / "artifact"
+        artifact.mkdir()
+        with Database(self.path) as db:
+            original = {"posts": [post()]}
+            run = db.save_payload(original)
+            mid = db.conn.execute("SELECT id FROM messages").fetchone()[0]
+            self.add_media_analysis(db, "image", mid, artifact)
+            db.conn.execute("CREATE TRIGGER refuse_delete BEFORE DELETE ON messages BEGIN SELECT RAISE(ABORT, 'test refusal'); END")
+            db.conn.commit()
+            with self.assertRaises(sqlite3.IntegrityError):
+                db.delete_message(mid)
+            self.assertEqual(db.payload(run), original)
+            self.assertEqual(db.stats()["image_analyses"], 1)
+            self.assertEqual(db.stats()["image_classifications"], 1)
+            self.assertTrue(artifact.exists())
+
     def test_delete_message_and_source_remove_dependants(self):
         with Database(self.path) as db:
             db.save_payload({"posts": [

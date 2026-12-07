@@ -615,6 +615,8 @@ Xóa nguồn sẽ xóa luôn toàn bộ tin nhắn của nguồn và các bản 
 `analyses`, `run_messages`, hồ sơ và nhóm chung liên quan bị xóa theo khóa ngoại. Không có `--yes`
 thì lệnh chỉ in ra số lượng sẽ xóa và thoát với mã 1. Nên chạy `db backup` trước khi xóa hàng loạt.
 
+Thao tác xóa cũng loại nội dung tương ứng khỏi snapshot của run, xóa phân tích ảnh/video và dọn file media/artifact trong các thư mục dữ liệu do dự án quản lý; file ngoài phạm vi này hoặc không xóa được sẽ có cảnh báo. SQLite bật `secure_delete` và thu gọn WAL sau khi xóa; thêm `--vacuum` vào lệnh xóa CLI để thu gọn database (có thể chậm), dashboard chỉ trả khuyến nghị VACUUM. Các file backup có sẵn, JSON đã xuất trước đó như `json_folder/dashboard_*.json`, và nội dung trên Telegram vẫn còn, cần được xử lý riêng.
+
 ### Chức năng 2 — `profile`: username hoặc ID → thông tin tài khoản
 
 ```bash

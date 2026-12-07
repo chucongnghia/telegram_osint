@@ -23,6 +23,7 @@ if str(SRC) not in sys.path:
 from telegram_demo.cli import demo_telegram_api as api
 from telegram_demo.cli import demo_telegram as web
 from telegram_demo.cli import find_private_groups as groups
+from telegram_demo.cli import database
 from telegram_demo.collection_jev import CollectionJev
 from telegram_demo.longterm_watch import WatchManager
 from telegram_demo.storage import Database
@@ -175,6 +176,29 @@ class TestApiDefinitions(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertTrue(callable(getattr(api, name)))
                 self.assertEqual(definitions.count(name), 1)
+
+
+class TestDeleteVacuum(unittest.TestCase):
+    def test_vacuum_is_only_called_for_confirmed_deletion_with_flag(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "delete.sqlite3"
+            for command in ("delete-message", "delete-source"):
+                for flag, confirmed in ((False, True), (True, False), (True, True)):
+                    with self.subTest(command=command, flag=flag, confirmed=confirmed):
+                        with Database(path) as db:
+                            db.save_payload({"posts": [{"channel": "offline", "message_id": "1", "text": "delete"}]})
+                            mid = db.conn.execute("SELECT id FROM messages").fetchone()[0]
+                        argv = ["--db", str(path), command]
+                        argv += [str(mid)] if command == "delete-message" else ["--username", "offline"]
+                        if flag:
+                            argv.append("--vacuum")
+                        if confirmed:
+                            argv.append("--yes")
+                        original = Database.vacuum
+                        with patch.object(Database, "vacuum", autospec=True, side_effect=original) as vacuum, \
+                                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                            self.assertEqual(database.main(argv), 0 if confirmed else 1)
+                            self.assertEqual(vacuum.call_count, int(flag and confirmed))
 
 
 if __name__ == "__main__":

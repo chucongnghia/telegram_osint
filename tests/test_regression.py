@@ -200,7 +200,7 @@ class TestGroupScoring(unittest.TestCase):
         # 0.6*50 + 25*0.5 + 10*(1/2) + 15*1.0 = 30 + 12.5 + 5 + 15 = 62.5 -> 62
         self.assertEqual(g["group_score"], 62)
         self.assertEqual(g["flagged_ratio"], 0.5)
-        self.assertEqual(g["verdict"], "Có lời kêu gọi/kích động hành vi phạm pháp — cần xử lý ngay")
+        self.assertEqual(g["verdict"], "Có dấu hiệu kêu gọi/kích động hành vi phạm pháp — ưu tiên người duyệt xem")
 
     def test_repeat_text_compares_normalized_forms(self):
         records = [{"channel": "x", "text": text} for text in

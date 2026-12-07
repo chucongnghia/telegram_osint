@@ -56,6 +56,8 @@ def main(argv=None) -> int:
     message = commands.add_parser("delete-message", help="xóa một tin nhắn và phân loại Jev của nó")
     message.add_argument("message_id", type=positive, help="ID nội bộ của tin (cột id bảng messages)")
     message.add_argument("--yes", action="store_true", help="xác nhận xóa thật; không có cờ này chỉ xem trước")
+    for command in (source, message):
+        command.add_argument("--vacuum", action="store_true", help="thu gọn SQLite sau khi xóa (có thể chậm)")
     args = parser.parse_args(argv)
     if args.no_db:
         parser.error("database.py quản lý SQLite nên không nhận --no-db")
@@ -130,6 +132,17 @@ def main(argv=None) -> int:
                         print(f"[!] {path.name}: {exc}", file=sys.stderr)
                         errors += 1
                 return 1 if errors else 0
+            if args.command in ("delete-source", "delete-message"):
+                print(f"[i] Đã cập nhật {result['runs_rewritten']} run; xóa "
+                      f"{result['image_analyses']} phân tích ảnh, {result['video_analyses']} phân tích video, "
+                      f"{result['files_deleted']} file")
+                for warning in result["warnings"]:
+                    print(f"[!] {warning}", file=sys.stderr)
+                if args.vacuum:
+                    db.vacuum()
+                    print("[i] Đã VACUUM SQLite")
+                else:
+                    print("[i] Có thể thêm --vacuum vào lệnh xóa để thu gọn SQLite.")
     except (ValueError, OSError, sqlite3.Error, TypeError) as exc:
         print(f"[!] SQLite: {exc}", file=sys.stderr)
         return 2

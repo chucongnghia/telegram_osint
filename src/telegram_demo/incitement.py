@@ -665,7 +665,7 @@ def level_of(score: float) -> str:
 
 def verdict_of(level: str) -> str:
     return {
-        "High-risk": "Có lời kêu gọi/kích động hành vi phạm pháp — cần xử lý ngay",
+        "High-risk": "Có dấu hiệu kêu gọi/kích động hành vi phạm pháp — ưu tiên người duyệt xem",
         "Suspicious": "Cần xem xét: có dấu hiệu kêu gọi hành vi phạm pháp",
     }.get(level, "Chưa thấy dấu hiệu kêu gọi hành vi phạm pháp")
 

@@ -882,7 +882,7 @@ class DashboardApp:
         return {"watch": self._watch_view(self._watch_call(action, watch_id, name))}
 
     def delete_source(self, data):
-        """Xóa nguồn + toàn bộ tin của nguồn; dùng kết nối ghi riêng."""
+        """Xóa nguồn; trả nguyên số lượng, cảnh báo và khuyến nghị VACUUM."""
         if not isinstance(data, dict) or set(data) != {"db", "entity_id"}:
             raise DashboardError("Xóa nguồn cần đúng db và entity_id.")
         name = data.get("db")
@@ -898,7 +898,7 @@ class DashboardApp:
         return {"deleted": result, "stats": stats}
 
     def delete_message(self, data):
-        """Xóa một tin nhắn + phân loại Jev của nó."""
+        """Xóa tin; trả nguyên kết quả dọn dẹp, không tự chạy VACUUM."""
         if not isinstance(data, dict) or set(data) != {"db", "id"}:
             raise DashboardError("Xóa tin nhắn cần đúng db và id.")
         name = data.get("db")

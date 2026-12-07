@@ -841,6 +841,19 @@ class DashboardTest(unittest.TestCase):
         for invalid in ({"jev_key": ""}, {"jev_key": "x" * 513}, {"jev_key": "a\nb"}, {"clear_jev": False}):
             self.assertEqual(self.request(server, "POST", "/api/settings", invalid, auth)[0], 400)
 
+    def test_delete_results_pass_through_without_automatic_vacuum(self):
+        with patch.object(Database, "vacuum", side_effect=AssertionError("no automatic VACUUM")):
+            message = self.app.delete_message({"db": "test.sqlite3", "id": 1})
+            source = self.app.delete_source({"db": "test.sqlite3", "entity_id": message["deleted"]["entity_id"]})
+        for response in (message, source):
+            deleted = response["deleted"]
+            self.assertTrue(deleted["vacuum_recommended"])
+            self.assertEqual(deleted["runs_rewritten"], 1 if response is message else 2)
+            self.assertEqual(deleted["image_analyses"], 0)
+            self.assertEqual(deleted["video_analyses"], 0)
+            self.assertEqual(deleted["files_deleted"], 0)
+            self.assertEqual(deleted["warnings"], [])
+
     def test_delete_source_and_message_endpoints(self):
         name = "delete.sqlite3"
         with Database(self.root / "data" / name) as db:
@@ -860,12 +873,17 @@ class DashboardTest(unittest.TestCase):
         status, _, raw = self.request(server, "POST", "/api/delete-message", {"db": name, "id": target}, auth)
         self.assertEqual(status, 200, raw)
         self.assertEqual(json.loads(raw)["deleted"]["message_id"], target)
+        for key in ("runs_rewritten", "image_analyses", "video_analyses", "files_deleted", "warnings", "vacuum_recommended"):
+            self.assertIn(key, json.loads(raw)["deleted"])
+        self.assertTrue(json.loads(raw)["deleted"]["vacuum_recommended"])
         self.assertEqual(len(json.loads(self.request(server, "GET", f"/api/messages?db={name}&username=alpha")[2])["items"]), 1)
         alpha = next(item for item in sources if item["username"] == "alpha")
         status, _, raw = self.request(server, "POST", "/api/delete-source",
                                        {"db": name, "entity_id": alpha["id"]}, auth)
         self.assertEqual(status, 200, raw)
         self.assertEqual(json.loads(raw)["deleted"]["messages"], 1)
+        self.assertEqual(json.loads(raw)["deleted"]["runs_rewritten"], 1)
+        self.assertTrue(json.loads(raw)["deleted"]["vacuum_recommended"])
         remaining = json.loads(self.request(server, "GET", f"/api/sources?db={name}")[2])["items"]
         self.assertEqual([item["username"] for item in remaining], ["beta"])
         self.assertEqual(self.request(server, "POST", "/api/delete-source", {"db": name, "entity_id": 999999}, auth)[0], 404)
