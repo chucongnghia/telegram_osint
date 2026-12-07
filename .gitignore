@@ -53,3 +53,5 @@ json_folder/video-*.json
 /.motion*/
 /screenshots/
 /json_folder/dashboard_*.json
+json_folder/eval_*.jsonl
+json_folder/eval_*.json

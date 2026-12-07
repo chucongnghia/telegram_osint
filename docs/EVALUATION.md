@@ -1,0 +1,151 @@
+<!-- eval_seed.jsonl chỉ tái sử dụng câu và kỳ vọng trong test để chạy thử harness;
+     không phải benchmark thực, không dùng kết quả seed để chọn ngưỡng triển khai. -->
+# Đánh giá heuristic ngoại tuyến
+
+Harness dùng thư viện chuẩn Python, gọi `incitement.assess(text)` trực tiếp, không
+gọi Telegram/Jev và không sửa SQLite. Nó đo điểm **từng tin nhắn**; chưa đánh giá
+công thức `group_score` vì chưa có nhãn và đơn vị lấy mẫu ở cấp nhóm. Không suy ra
+chất lượng điểm nhóm từ kết quả tin nhắn.
+
+## Tạo tập dữ liệu thật
+
+1. Lấy tối thiểu **300 tin nhắn**, gồm nhiều nguồn, thời gian, thể loại và các ca
+   khó: câu phủ định, trích dẫn, bản tin, tiếng Việt không dấu, từ đa nghĩa.
+   Tách tập hiệu chỉnh và tập kiểm tra giữ kín theo nguồn/thời gian; tránh các
+   bản sao hoặc cùng một sự kiện rơi vào cả hai tập.
+2. Tạo mẫu trong `json_folder/`:
+
+   ```sh
+   python3 main.py eval template --out json_folder/eval_template.jsonl \
+     --from-db data/telegram.sqlite3 --limit 300 --random-seed 42
+   ```
+
+   Mẫu lấy từ `messages.text`, chấm lại với heuristic hiện tại và ngưỡng
+   `THRESHOLD_SUSPICIOUS`, lấy khoảng nửa có cờ và nửa không có cờ. N lẻ ưu tiên
+   thêm một tin có cờ. Thiếu một tầng thì bù từ tầng kia; thiếu tổng số thì xuất
+   tất cả tin có văn bản không rỗng. Lấy mẫu ngẫu nhiên không lặp ID, tái lập
+   được theo seed và snapshot DB; thứ tự được trộn, không đưa điểm vào mẫu để
+   tránh định hướng người duyệt. Hai tin có ID khác nhau vẫn có thể trùng text:
+   cần rà soát bản sao trước khi chia tập. Không có `--from-db` thì ghi tệp rỗng.
+3. Hai người **gán nhãn độc lập** trên cùng các ID/text, không xem điểm máy hoặc
+   đáp án của nhau. Lưu riêng `json_folder/eval_annotator_a.jsonl` và
+   `json_folder/eval_annotator_b.jsonl`. ID mẫu là khóa `messages.id` dạng chuỗi;
+   khi gộp nhiều DB, thêm tiền tố nguồn giống nhau cho cả hai người để tránh
+   trùng ID. Giữ nguyên text giữa các bản gán nhãn.
+4. So sánh bất đồng, ghi lý do và nhờ người thứ ba phân xử theo hướng dẫn đã thống
+   nhất. Giữ hai tệp độc lập để đo đồng thuận **trước** phân xử. Tạo tệp
+   `eval_adjudicated.jsonl` riêng, mỗi ID một quyết định cuối và annotator là người
+   phân xử. Chạy metric trên tệp này riêng; không trộn quyết định cuối vào hai
+   phiếu gốc vì sẽ thay đổi cả đa số và đo đồng thuận. Nếu sửa hướng dẫn, cho hai
+   người gán nhãn lại độc lập các ca bị ảnh hưởng.
+5. **Không commit văn bản tin nhắn thật**, kể cả báo cáo chứa lỗi mẫu. Tệp mẫu và
+   nhãn phải ở `json_folder/eval_*.jsonl` (đã gitignore); báo cáo có thể lưu ở
+   `json_folder/eval_report.json` (cũng đã gitignore). Mọi tệp đầu ra của CLI đều
+   ghi nguyên tử, quyền `0600`.
+   Không sao chép dữ liệu thật sang fixture test hoặc tài liệu.
+
+Mẫu phân tầng 50/50 hữu ích để tìm lỗi nhưng làm thay đổi tỷ lệ nền, nên precision
+đo được không đại diện trực tiếp cho luồng thật. Dùng thêm tập ngẫu nhiên đại diện
+cho lưu lượng triển khai để xác nhận ngưỡng; harness hiện không hiệu chỉnh trọng số
+lấy mẫu. Ghi lại nguồn, thời điểm, phiên bản hướng dẫn và quy trình lấy mẫu riêng.
+
+## Định dạng và hướng dẫn gán nhãn
+
+Mỗi dòng JSONL là một object; `notes` tùy chọn, các trường còn lại bắt buộc:
+
+```json
+{"id":"nguon_a:123","text":"văn bản cần duyệt","label":"insufficient_information","flag":false,"annotator":"a","notes":"Thiếu ngữ cảnh"}
+```
+
+Nhiều người có thể gán cùng ID, mỗi người một dòng. Không lặp cặp
+`(id, annotator)`, kể cả giữa các tệp. Cùng ID phải có text giống hệt. Tệp chưa điền
+(`label:""`, `flag:null`, `annotator:""`) bị từ chối khi `run`; hoàn tất gán nhãn
+trước. Dòng trắng được bỏ qua, JSONL không hỗ trợ dòng comment.
+
+Theo `LABELS`, `LABELS_VI` và `RUBRIC_INSTRUCTIONS` trong
+`src/telegram_demo/incitement.py`, chọn một trong đúng **8 nhãn**:
+
+| Nhãn | Tiêu chí |
+| --- | --- |
+| `call_to_violence` | Kêu gọi/xúi giục tấn công, đánh, giết, đốt người hoặc dùng vũ khí. |
+| `call_to_property_damage` | Kêu gọi đập phá, đốt tài sản, cướp, phá hoại công trình. |
+| `obstruct_officials` | Kêu gọi chặn, bao vây, tấn công người thi hành công vụ, cản trở cơ quan nhà nước. |
+| `call_against_state` | Kêu gọi lật đổ chính quyền, đảo chính, chiếm cơ quan nhà nước. |
+| `call_to_protest` | Có lời kêu gọi tham gia tụ tập, biểu tình, tuần hành, đình công, xuống đường; không chỉ nhắc lại một sự kiện. |
+| `threat` | Đe dọa trực tiếp người/tổ chức: giết, đánh, trả thù, biết nhà… |
+| `criticism` | Phê bình, chính kiến, tranh luận, phản đối ôn hòa không kêu gọi tụ tập; cả tường thuật, cảnh báo, trích dẫn hoặc lên án hành vi. |
+| `insufficient_information` | Thiếu ngữ cảnh để xác định có lời kêu gọi hay không. |
+
+Chỉ kết luận từ hành động/lời kêu gọi rõ trong văn bản; không suy đoán từ cảm xúc,
+quan điểm hay danh tính. Nếu nhiều nhãn có thể đúng, ghi các phương án trong
+`notes` để phân xử, rồi chọn hành động chính theo hướng dẫn thống nhất.
+
+`flag` là câu hỏi độc lập: **người duyệt có cần xem lại tin này không?** Không lấy
+ngưỡng điểm hoặc nhãn máy làm đáp án. Phê bình/chính kiến và tường thuật bình thường
+không tự động cần gắn cờ; lời kêu gọi/đe dọa rõ hoặc thiếu ngữ cảnh cần xem lại phải
+được xử lý nhất quán. `call_to_protest` tự nó không phải kết luận vi phạm pháp luật.
+Máy chỉ xếp hạng; con người quyết định cuối cùng.
+
+Danh sách hiện tại **không có `normal`**. `Normal` là mức điểm, không phải nhãn.
+Scorer có thể trả `category=None`, giữ nguyên thành cột `__none__` trong báo cáo,
+không ép thành một nhãn vàng. Với văn bản hoàn toàn vô hại mà rubric chưa có nhãn
+phù hợp, thống nhất quy ước `insufficient_information`, `flag:false`, ghi rõ
+“vô hại/ngoài phạm vi rubric” trong notes và tách ca này khi đọc metric nhãn. Đây
+là hạn chế của ontology hiện có, không phải bằng chứng rằng tin đó đáng ngờ.
+
+Fixture `tests/fixtures/eval_seed.jsonl` chỉ lấy nguyên văn từ
+`tests/test_incitement.py`, với kỳ vọng cờ/nhóm đã được test kiểm tra. Notes trỏ về
+test gốc; các câu Normal không có nhãn được mã hóa theo quy ước trên. Không có dữ
+liệu thu thập mới hoặc câu mới. **Seed chỉ chạy thử harness, không phải benchmark
+thực và không dùng để hiệu chỉnh ngưỡng.**
+
+## Chạy và đọc báo cáo
+
+```sh
+python3 main.py eval run --labels tests/fixtures/eval_seed.jsonl
+python3 main.py eval run \
+  --labels json_folder/eval_annotator_a.jsonl \
+  --labels json_folder/eval_annotator_b.jsonl \
+  --out json_folder/eval_report.json
+```
+
+Stdout có bảng ngắn tiếng Việt. JSON đầy đủ gồm:
+
+| Trường | Cách đọc |
+| --- | --- |
+| `rubric_version`, `methods` | Phiên bản scorer và quy tắc tính; ghi lại cùng dữ liệu mỗi lần chạy. |
+| `votes` | Mỗi ID một mẫu; nhãn và flag lấy giá trị nhiều phiếu nhất độc lập. Giá trị đứng đầu duy nhất thắng (không yêu cầu quá 50% với nhãn nhiều lớp). Hòa ở một trong hai trường thì loại toàn ID khỏi mọi metric/sweep/lỗi; đếm riêng label/flag nên hai số này có thể chồng lấp. |
+| `binary.suspicious`, `binary.high_risk` | Hai cách dự đoán cờ bằng `score >= 25` và `>= 60` (đọc hằng số hiện tại); cùng so với gold flag, không phải gold riêng cho High-risk. TP/FP/FN/TN là số tin duyệt đúng/duyệt nhầm/bỏ sót/loại đúng. |
+| `precision`, `recall`, `f1` | Precision = TP/(TP+FP), recall = TP/(TP+FN), F1 = 2TP/(2TP+FP+FN). Giá trị 0..1. |
+| `*_ci95` | Precision/recall: khoảng Wilson hai phía 95%. F1 không phải tỷ lệ nhị thức: dùng khoảng bao xấp xỉ bảo thủ từ trung bình điều hòa các cận Wilson P/R 97.5%, kết hợp Bonferroni cho mức ít nhất xấp xỉ 95%; không gọi đây là khoảng Wilson nhị thức trực tiếp của F1. |
+| `categories.confusion` | Hàng = gold label, cột = dự đoán category, gồm `__none__`. Giữ đủ nhãn kể cả không có mẫu. |
+| `categories.per_category` | Precision/recall một nhãn so với các nhãn còn lại, kèm số mẫu gold (`support`) và số dự đoán (`predicted`). |
+| `agreement` | Trên phiếu độc lập trước khi loại hòa: mỗi cặp người tính percent agreement (0..100) và Cohen kappa trên ID chung; nhiều người lấy trung bình không trọng số của các cặp. Bảng 2×2: hàng người thứ nhất, cột người thứ hai, thứ tự false/true. |
+| `threshold_sweep` | Các ngưỡng 0..100 bước 5, TP/FP/FN/TN, P/R/F1 và khoảng; F1 bằng nhau chọn ngưỡng thấp nhất. |
+| `false_positives`, `false_negatives` | Trong từng mức binary: tối đa 10 lỗi mỗi loại; FP điểm cao nhất trước, FN điểm thấp nhất trước, text tối đa 200 ký tự. Có thể chứa thông tin cá nhân. |
+
+`null` / dấu `—` nghĩa là không xác định vì mẫu số bằng 0, không phải chất lượng
+hoàn hảo. F1 bằng 0 nếu còn FP/FN, và null nếu TP=FP=FN=0. F1 interval null nếu
+không thể xác định một trong hai khoảng P/R. Kappa null nếu không có cặp hoặc
+cả hai người chỉ chọn cùng một giá trị; bỏ các kappa không xác định khỏi trung
+bình và xem `defined_kappa_pairs`. Kappa có thể âm; cần xem cả tỷ lệ nền và số ID
+chung. Nhiều người có thể có tập ID chung khác nhau nên xem từng cặp trước khi
+đọc trung bình. Không có dữ liệu vẫn xuất báo cáo rỗng với các metric null.
+
+## Chọn ngưỡng
+
+Trên tập hiệu chỉnh, xem `best_f1_threshold` nếu cần cân bằng precision/recall.
+`lowest_precision_90_threshold` là ngưỡng thấp nhất có **ước lượng điểm** precision
+≥0.9; không có thì null. Chỉ vài dự đoán đúng cũng có thể đạt 1.0, nên kiểm tra số
+mẫu và cận dưới Wilson; đạt mục tiêu này không bảo đảm precision thật ≥0.9.
+
+Nếu chi phí bỏ sót lớn, ưu tiên recall và cân đối sức xử lý của người duyệt. Nếu
+chi phí báo động giả lớn, đặt mục tiêu precision cùng số dự đoán tối thiểu đủ tin
+cậy. Xem các lỗi và ma trận nhãn để hiểu ngưỡng có che một lỗi rubric hay không.
+Quét ngưỡng không sửa trọng số/công thức chấm hay các hằng số trong mã.
+
+Chốt ngưỡng trên tập hiệu chỉnh rồi chỉ đo một lần trên tập kiểm tra giữ kín,
+đại diện cho luồng thật. Báo cả hai ngưỡng hiện hành, ngưỡng đề xuất, độ phủ lớp,
+khoảng tin cậy và đồng thuận người gán nhãn. Chỉ thay ngưỡng hoặc công thức sau
+khi đánh giá trên dữ liệu thật; không dùng seed hay F1 tối ưu trên chính tập kiểm
+tra để tuyên bố cải thiện.
