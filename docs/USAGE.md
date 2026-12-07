@@ -454,9 +454,12 @@ python3 main.py web --demo
 Bản **API** cần Telethon:
 
 ```bash
-python3 -m venv .venv-api && .venv-api/bin/pip install telethon
-# hoặc chỉ: pip install telethon
+python3 -m venv .venv-api && .venv-api/bin/pip install -e '.[api]'
+# thêm video/dev khi cần: .venv-api/bin/pip install -e '.[api,video,dev]'
 ```
+
+Nên dùng **một** venv duy nhất là `.venv-api` cho mọi lệnh: dashboard và các tác vụ API tự tìm
+Python ở đó, nên cài mọi extras vào cùng venv này thay vì tạo thêm venv riêng cho video/dev.
 
 > **Máy thiếu `python3-venv`?** Nếu `python3 -m venv` báo *"ensurepip is not available"*,
 > tạo venv rồi tự cài pip:
