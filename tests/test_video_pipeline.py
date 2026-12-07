@@ -274,13 +274,19 @@ class VideoPipelineTests(unittest.TestCase):
                     migrated.conn.execute('DROP TABLE message_classifications')
                 migrated.conn.execute(f'PRAGMA user_version={version}')
                 migrated.conn.commit()
-                tables = [r[0] for r in migrated.conn.execute("SELECT name FROM sqlite_master WHERE type='table'")]
+                # FTS virtual/shadow tables are rebuildable index internals; some have no rowid.
+                tables = [r[0] for r in migrated.conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
+                          if not r[0].startswith('messages_fts')]
                 before = {t: [tuple(r) for r in migrated.conn.execute(f'SELECT * FROM "{t}" ORDER BY rowid')] for t in tables}
             with Database(path) as upgraded:
                 after = {t: [tuple(r) for r in upgraded.conn.execute(f'SELECT * FROM "{t}" ORDER BY rowid')] for t in tables}
                 self.assertEqual(before, after)
                 self.assertEqual(upgraded.conn.execute('PRAGMA foreign_key_check').fetchall(), [])
                 self.assertEqual(upgraded.stats()['video_analyses'], 0)
+                if upgraded.conn.execute("SELECT 1 FROM sqlite_master WHERE name='messages_fts'").fetchone():
+                    self.assertEqual([tuple(r) for r in upgraded.conn.execute(
+                        "SELECT m.text FROM messages_fts JOIN messages m ON m.id=messages_fts.rowid "
+                        "WHERE messages_fts MATCH ?", ('immutable',))], [('immutable',)])
 
 
 if __name__ == '__main__':

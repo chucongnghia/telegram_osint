@@ -21,7 +21,7 @@ from .paths import DATA_DIR
 from .video_schema import VIDEO_SCHEMA
 from .image_schema import IMAGE_SCHEMA
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 APPLICATION_ID = 0x54475343  # TGSC; never mistake a Telethon session for app data
 DEFAULT_DB = DATA_DIR / "telegram.sqlite3"
 _active_path: str | None = None
@@ -232,7 +232,7 @@ class Database:
             self.conn.execute("PRAGMA foreign_keys=ON")
             version = self.conn.execute("PRAGMA user_version").fetchone()[0]
             app_id = self.conn.execute("PRAGMA application_id").fetchone()[0]
-            if version not in (0, 1, 2, 3, 4, 5, SCHEMA_VERSION):
+            if version not in (0, 1, 2, 3, 4, 5, 6, SCHEMA_VERSION):
                 raise ValueError(f"Schema version {version} chưa được hỗ trợ (cần {SCHEMA_VERSION})")
             if version != 0 and app_id != APPLICATION_ID:
                 raise ValueError("Database không thuộc ứng dụng Telegram scanner")
@@ -242,9 +242,8 @@ class Database:
                 ).fetchall()
                 if existing:
                     raise ValueError("Không khởi tạo trên database không thuộc ứng dụng (ví dụ session Telethon)")
-                self.conn.executescript("BEGIN;\n" + SCHEMA +
-                                        f"\nPRAGMA user_version={SCHEMA_VERSION};\nPRAGMA application_id={APPLICATION_ID};\nCOMMIT;")
-            if version in (1, 2, 3, 4, 5):
+                self.conn.executescript("BEGIN IMMEDIATE;\n" + SCHEMA)
+            if version in (1, 2, 3, 4, 5, 6):
                 # Additive migration: no historical runs/scores/evidence are rewritten.
                 additions = ((CLASSIFICATION_SCHEMA if version == 1 else "") +
                              (VIDEO_SCHEMA if version < 3 else "") +
@@ -257,8 +256,12 @@ class Database:
                     WHERE NOT EXISTS (SELECT 1 FROM entity_alias_history h
                         WHERE h.namespace=a.namespace AND h.username=a.username);
                 """
-                self.conn.executescript("BEGIN IMMEDIATE;\n" + additions + backfill +
-                                        f"\nPRAGMA user_version={SCHEMA_VERSION};\nCOMMIT;")
+                self.conn.executescript("BEGIN IMMEDIATE;\n" + additions + backfill)
+            if version < SCHEMA_VERSION:
+                self._create_message_indexes()
+                self.conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+                self.conn.execute(f"PRAGMA application_id={APPLICATION_ID}")
+                self.conn.commit()
             self.conn.execute("PRAGMA journal_mode=WAL")
             self.conn.execute("PRAGMA synchronous=NORMAL")
         except Exception:
@@ -280,6 +283,56 @@ class Database:
     def transaction(self):
         with self.conn:
             yield
+
+    def _create_message_indexes(self):
+        # The analyses PK starts with run_id; MAX(run_id) for one message needs
+        # the opposite order. Respect equivalent indexes in existing databases.
+        covered = False
+        for index in self.conn.execute("PRAGMA index_list(analyses)").fetchall():
+            name = index["name"].replace('"', '""')
+            columns = [r["name"] for r in self.conn.execute(f'PRAGMA index_info("{name}")')]
+            if not index["partial"] and columns[:2] == ["message_id", "run_id"]:
+                covered = True
+                break
+        if not covered:
+            self.conn.execute("CREATE INDEX IF NOT EXISTS idx_analyses_message_run ON analyses(message_id, run_id)")
+        if self.conn.execute("SELECT 1 FROM sqlite_master WHERE name='messages_fts'").fetchone():
+            return
+        # Probe the actual SQLite build, not compile_options: trigram may be
+        # missing even when FTS5 is available. Roll back only the optional index.
+        self.conn.execute("SAVEPOINT message_fts")
+        try:
+            self.conn.execute("""CREATE VIRTUAL TABLE messages_fts USING fts5(
+                search_text, content='messages', content_rowid='id', tokenize='trigram')""")
+            # FTS5 stops tokenizing at embedded NUL. Keep the rare affected
+            # rowids available for a literal fallback without scanning messages.
+            self.conn.execute("""CREATE INDEX IF NOT EXISTS idx_messages_search_nul ON messages(id)
+                WHERE instr(search_text,char(0))>0""")
+            self.conn.execute("""CREATE TRIGGER messages_fts_insert AFTER INSERT ON messages BEGIN
+                INSERT INTO messages_fts(rowid,search_text) VALUES(new.id,new.search_text);
+            END""")
+            self.conn.execute("""CREATE TRIGGER messages_fts_update AFTER UPDATE OF search_text ON messages BEGIN
+                INSERT INTO messages_fts(messages_fts,rowid,search_text) VALUES('delete',old.id,old.search_text);
+                INSERT INTO messages_fts(rowid,search_text) VALUES(new.id,new.search_text);
+            END""")
+            self.conn.execute("""CREATE TRIGGER messages_fts_delete AFTER DELETE ON messages BEGIN
+                INSERT INTO messages_fts(messages_fts,rowid,search_text) VALUES('delete',old.id,old.search_text);
+            END""")
+            self.conn.execute("INSERT INTO messages_fts(messages_fts) VALUES('rebuild')")
+        except sqlite3.OperationalError as exc:
+            self.conn.execute("ROLLBACK TO message_fts")
+            if not any(reason in str(exc).lower() for reason in
+                       ("no such module: fts5", "no such tokenizer: trigram")):
+                raise
+        finally:
+            self.conn.execute("RELEASE message_fts")
+
+    def _purge_deleted_fts(self):
+        # FTS deletes append tombstones; secure_delete alone cannot erase terms
+        # in live index segments. Merge them inside the deletion transaction,
+        # while secure_delete=ON, before the existing WAL checkpoint.
+        if self.conn.execute("SELECT 1 FROM sqlite_master WHERE name='messages_fts'").fetchone():
+            self.conn.execute("INSERT INTO messages_fts(messages_fts) VALUES('optimize')")
 
     def _log_entity_merge(self, old: int, new: int, *, namespace: str,
                           username: str, telegram_id: str, run_id: int | None,
@@ -882,6 +935,7 @@ class Database:
                 raise LookupError("Không tìm thấy tin nhắn cần xóa")
             result, files = self._delete_related(row["entity_id"], "id", message_id)
             self.conn.execute("DELETE FROM messages WHERE id=?", (message_id,))
+            self._purge_deleted_fts()
             result.update(message_id=message_id, entity_id=row["entity_id"], messages=1)
         return self._finish_delete(result, files)
 
@@ -901,6 +955,7 @@ class Database:
             self.conn.execute("DELETE FROM entity_merges WHERE old_entity_id=? AND details_json=?",
                               (entity["id"], dumps({"skipped": "username_owner_changed"})))
             self.conn.execute("DELETE FROM entities WHERE id=?", (entity["id"],))
+            self._purge_deleted_fts()
             result.update(entity=entity, messages=count)
         return self._finish_delete(result, files)
 

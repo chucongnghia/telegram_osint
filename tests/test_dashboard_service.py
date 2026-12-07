@@ -472,6 +472,76 @@ class DashboardTest(unittest.TestCase):
                 with self.assertRaises(ds.DashboardError):
                     self.app.messages(conn, ids=bad)
 
+    def test_message_search_fts_and_instr_return_identical_pages_and_ids(self):
+        with Database(self.dbpath) as db:
+            db.save_payload({"posts": [
+                {"channel": "sample", "message_id": 10, "text": 'ĐẦU tư prefixMIDword "quoted" AND OR NEAR *'},
+                {"channel": "sample", "message_id": 11, "text": 'a\x7fb literal\x80control'},
+                {"channel": "sample", "message_id": 12, "text": 'before\0after NUL text'},
+                {"channel": "sample", "message_id": 13, "text": 'abcς abcſ'},
+                {"channel": "sample", "message_id": 14, "text": 'abcσ abcs'},
+            ]})
+        queries = ("", "tiền", "CHUYỂN TIỀN", "ixMIDw", '"quoted"', "AND", "OR NEAR", "NEAR *",
+                   '" AND', '*', '"', '"""', "or", "ư", "a\x7fb", "literal\x80control", "after NUL",
+                   "abcσ", "abcs", "missing")
+        with self.app.read_db() as conn:
+            has_fts = self.app._messages_fts_available(conn)
+            for query in queries:
+                with self.subTest(query=query):
+                    statements = []
+                    conn.set_trace_callback(statements.append)
+                    actual = self.app.messages(conn, query=query)
+                    selected = self.app.message_ids(conn, query=query)
+                    conn.set_trace_callback(None)
+                    with patch.object(self.app, "_messages_fts_available", return_value=False):
+                        self.assertEqual(actual, self.app.messages(conn, query=query))
+                        self.assertEqual(selected, self.app.message_ids(conn, query=query))
+                    uses_fts = any("m.id IN (SELECT rowid FROM messages_fts" in s for s in statements)
+                    folded = ds.search_text(query)
+                    expected_fts = has_fts and len(folded) >= 3 and not any(
+                        ds.unicodedata.category(c) == "Cc" for c in folded)
+                    self.assertEqual(uses_fts, expected_fts)
+            self.assertEqual(self.app.messages(conn, query="a\x7fb")["total"], 1)
+            self.assertEqual(self.app.messages(conn, query="after NUL")["total"], 1)
+            # Existing input validation rejects NUL before it reaches SQLite.
+            for query in ("a\0b", "\0", "literal\x01control"):
+                with self.subTest(rejected=query), self.assertRaises(ds.DashboardError):
+                    self.app.messages(conn, query=query)
+
+    def test_v6_message_listing_without_fts_does_not_migrate(self):
+        with Database(self.dbpath) as db:
+            db.conn.executescript("""DROP TRIGGER IF EXISTS messages_fts_insert;
+                DROP TRIGGER IF EXISTS messages_fts_update; DROP TRIGGER IF EXISTS messages_fts_delete;
+                DROP TABLE IF EXISTS messages_fts; DROP INDEX IF EXISTS idx_messages_search_nul;
+                DROP INDEX idx_analyses_message_run;
+                PRAGMA user_version=6;""")
+        before = self.dbpath.read_bytes()
+        with self.app.read_db() as conn:
+            self.assertFalse(self.app._messages_fts_available(conn))
+            sql, _ = self.app._message_filters(conn, query="CHUYỂN TIỀN")
+            self.assertIn("instr(m.search_text,?)", sql)
+            self.assertEqual(self.app.messages(conn, query="CHUYỂN TIỀN")["total"], 1)
+            self.assertEqual(self.app.messages(conn)["total"], 3)
+            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 6)
+            self.assertNotIn("messages_fts", self.app._tables(conn))
+        self.assertEqual(self.dbpath.read_bytes(), before)
+
+    def test_latest_analysis_uses_covering_message_run_index(self):
+        with Database(self.dbpath) as db:
+            if not self.app._messages_fts_available(db.conn):
+                self.skipTest("SQLite FTS5/trigram unavailable")
+            db.save_payload({"posts": [{"channel": "publicone", "message_id": 1,
+                "text": "Cảnh báo chuyển tiền", "analysis": {"scam_score": 77, "level": "latest"}}]})
+        with self.app.read_db() as conn:
+            sql, args = self.app._message_filters(conn, query="chuyển")
+            plan = [row[3] for row in conn.execute("EXPLAIN QUERY PLAN " + sql, args)]
+            self.assertTrue(any("COVERING INDEX idx_analyses_message_run (message_id=?)" in step
+                                for step in plan), plan)
+            self.assertTrue(any("messages_fts VIRTUAL TABLE INDEX" in step for step in plan), plan)
+            self.assertTrue(any("idx_messages_search_nul" in step for step in plan), plan)
+            item, = self.app.messages(conn, query="chuyển")["items"]
+            self.assertEqual((item["score"], item["level"]), (77, "latest"))
+
     def test_message_ids_select_all_matches_filters_and_caps(self):
         with self.app.read_db() as conn:
             everything = self.app.message_ids(conn)

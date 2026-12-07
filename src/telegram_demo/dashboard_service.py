@@ -28,6 +28,7 @@ import subprocess
 import sys
 import threading
 import time
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -519,8 +520,22 @@ class DashboardApp:
         return {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
 
     @staticmethod
+    def _messages_fts_available(conn):
+        if "messages_fts" not in DashboardApp._tables(conn):
+            return False
+        try:
+            # Preparing the query also checks that this reader's SQLite can
+            # load FTS5/trigram. Never migrate or write through the dashboard.
+            conn.execute("SELECT rowid FROM messages_fts WHERE messages_fts MATCH ? LIMIT 0", ('"probe"',))
+        except sqlite3.OperationalError:
+            return False
+        return True
+
+    @staticmethod
     def _message_select(conn):
         tables = DashboardApp._tables(conn)
+        # Schema v7's (message_id, run_id) index makes the correlated MAX a
+        # covering index lookup; retain this query for older read-only schemas.
         classification = "NULL AS label,NULL AS classification_model,NULL AS classification_status,0 AS classification_stale"
         join = ""
         if "message_classifications" in tables:
@@ -552,7 +567,21 @@ class DashboardApp:
         label = _text(label, "nhãn", 80)
         level = _text(level, "mức độ", 80)
         base = base or self._message_select(conn)
-        where, args = ["instr(m.search_text,?)>0"], [search_text(query)]
+        folded = search_text(query)
+        where, args = [], []
+        # NUL terminates FTS5's query parser even inside a quoted phrase. Keep
+        # controls on the literal substring path, preserving legacy semantics.
+        if (len(folded) >= 3 and not any(unicodedata.category(c) == "Cc" for c in folded)
+                and self._messages_fts_available(conn)):
+            where.append("""m.id IN (SELECT rowid FROM messages_fts WHERE messages_fts MATCH ?
+                UNION SELECT id FROM messages WHERE instr(search_text,char(0))>0)""")
+            # FTS folds some Unicode characters beyond Python's lower() (e.g.
+            # final sigma). Check only the indexed candidates for exact parity.
+            where.append("instr(m.search_text,?)>0")
+            args.extend(['"' + folded.replace('"', '""') + '"', folded])
+        elif folded:
+            where.append("instr(m.search_text,?)>0")
+            args.append(folded)
         username = _text(username, "nguồn", 256).lstrip("@")
         if username:
             where.append("(e.username=? COLLATE NOCASE OR e.title=? COLLATE NOCASE)")
@@ -600,7 +629,7 @@ class DashboardApp:
                 raise DashboardError("ids cần từ 1 đến 100 ID.")
             where.append("m.id IN (" + ",".join("?" * len(wanted)) + ")")
             args.extend(wanted)
-        return base + " WHERE " + " AND ".join(where), args
+        return base + (" WHERE " + " AND ".join(where) if where else ""), args
 
     def messages(self, conn, query="", label="", level="", limit=20, offset=0, username="", ids="", source="", kind=""):
         _integer(limit, "limit", 1, 100)

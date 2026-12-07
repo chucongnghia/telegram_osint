@@ -132,8 +132,13 @@ class LocalFrameOCRTests(unittest.TestCase):
             conn.executescript(storage.SCHEMA.replace(storage.IMAGE_SCHEMA, '') +
                 f'PRAGMA user_version=3; PRAGMA application_id={storage.APPLICATION_ID};')
             conn.execute("INSERT INTO runs VALUES(1,'old','old','web','fixture','telegram',NULL,'{}')")
+            conn.execute("INSERT INTO entities(id,namespace,first_seen,last_seen) VALUES(1,'telegram','old','old')")
+            conn.execute("INSERT INTO messages(entity_id,message_id,text,search_text,record_json) "
+                         "VALUES(1,'1','immutable','immutable','{}')")
             conn.commit()
-            tables = [r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")]
+            # FTS virtual/shadow tables are rebuildable index internals; some have no rowid.
+            tables = [r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
+                      if not r[0].startswith('messages_fts')]
             before = {t: conn.execute(f'SELECT * FROM "{t}" ORDER BY rowid').fetchall() for t in tables}
         with storage.Database(target) as upgraded:
             after = {t: [tuple(r) for r in upgraded.conn.execute(f'SELECT * FROM "{t}" ORDER BY rowid')] for t in tables}
@@ -142,6 +147,10 @@ class LocalFrameOCRTests(unittest.TestCase):
             self.assertEqual(upgraded.conn.execute('PRAGMA foreign_key_check').fetchall(), [])
             self.assertEqual(upgraded.stats()['image_analyses'], 0)
             self.assertEqual(upgraded.stats()['image_classifications'], 0)
+            if upgraded.conn.execute("SELECT 1 FROM sqlite_master WHERE name='messages_fts'").fetchone():
+                self.assertEqual([tuple(r) for r in upgraded.conn.execute(
+                    "SELECT m.text FROM messages_fts JOIN messages m ON m.id=messages_fts.rowid "
+                    "WHERE messages_fts MATCH ?", ('immutable',))], [('immutable',)])
 
 
 if __name__ == '__main__':

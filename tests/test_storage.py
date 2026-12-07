@@ -119,6 +119,107 @@ class TestDatabase(unittest.TestCase):
                 self.assertEqual(self.db.messages(keyword=query), [record])
         self.assertEqual(self.db.conn.execute("SELECT text FROM messages").fetchone()[0], record["text"])
 
+    def require_fts(self):
+        if not self.db.conn.execute("SELECT 1 FROM sqlite_master WHERE name='messages_fts'").fetchone():
+            self.skipTest("SQLite FTS5/trigram unavailable")
+
+    def downgrade_search_indexes(self):
+        self.db.conn.executescript("""DROP TRIGGER IF EXISTS messages_fts_insert;
+            DROP TRIGGER IF EXISTS messages_fts_update; DROP TRIGGER IF EXISTS messages_fts_delete;
+            DROP TABLE IF EXISTS messages_fts; DROP INDEX IF EXISTS idx_messages_search_nul;
+            DROP INDEX idx_analyses_message_run;
+            PRAGMA user_version=6;""")
+
+    def test_v6_migration_rebuilds_fts_and_preserves_data(self):
+        self.require_fts()
+        self.db.save_payload({"posts": [post(text="Đầu tư migration"), post(mid="2", text="other")]})
+        self.db.save_payload({"posts": [post(text="Đầu tư migration", analysis={"scam_score": 99})]})
+        self.downgrade_search_indexes()
+        tables = [r[0] for r in self.db.conn.execute("SELECT name FROM sqlite_master WHERE type='table'")]
+        before = {t: [tuple(r) for r in self.db.conn.execute(f'SELECT * FROM "{t}"')] for t in tables}
+        self.db.close()
+        self.db = Database(self.path)
+        self.assertEqual(self.db.conn.execute("PRAGMA user_version").fetchone()[0], 7)
+        self.assertEqual(before, {t: [tuple(r) for r in self.db.conn.execute(f'SELECT * FROM "{t}"')]
+                                  for t in tables})
+        self.assertEqual([r[0] for r in self.db.conn.execute(
+            "SELECT rowid FROM messages_fts WHERE messages_fts MATCH ?", ('"dau tu"',))], [1])
+        self.assertEqual([r["name"] for r in self.db.conn.execute(
+            "PRAGMA index_info(idx_analyses_message_run)")], ["message_id", "run_id"])
+        with Database(self.path) as again:
+            # rank=1 also verifies agreement with the external content table.
+            again.conn.execute("INSERT INTO messages_fts(messages_fts,rank) VALUES('integrity-check',1)")
+
+    def test_v6_migration_respects_equivalent_analysis_index(self):
+        self.downgrade_search_indexes()
+        self.db.conn.execute("CREATE INDEX equivalent_lookup ON analyses(message_id,run_id,score)")
+        self.db.conn.commit()
+        self.db.close()
+        self.db = Database(self.path)
+        self.assertNotIn("idx_analyses_message_run",
+                         {r["name"] for r in self.db.conn.execute("PRAGMA index_list(analyses)")})
+
+    def test_fts_insert_update_delete_and_rollback(self):
+        self.require_fts()
+        self.db.save_payload({"posts": [post(text="originalneedle")]})
+        def matches(query):
+            return [r[0] for r in self.db.conn.execute(
+                "SELECT rowid FROM messages_fts WHERE messages_fts MATCH ?", ('"' + query + '"',))]
+        self.assertEqual(matches("iginal"), [1])
+        self.db.save_payload({"posts": [post(text="replacementneedle")]})
+        self.assertEqual(matches("iginal"), [])
+        self.assertEqual(matches("acement"), [1])
+        self.db.conn.execute("UPDATE messages SET search_text='rolledback' WHERE id=1")
+        self.assertEqual(matches("rolledback"), [1])
+        self.db.conn.rollback()
+        self.assertEqual(matches("rolledback"), [])
+        self.assertEqual(matches("acement"), [1])
+        self.db.conn.execute("DELETE FROM messages WHERE id=1")
+        self.assertEqual(matches("acement"), [])
+        self.db.conn.execute("INSERT INTO messages_fts(messages_fts,rank) VALUES('integrity-check',1)")
+
+    def test_fts_phrase_matches_literal_folded_substrings(self):
+        self.require_fts()
+        texts = ['Đầu TƯ an toàn', 'prefixMIDword suffix', 'literal "quote" AND OR NEAR * star',
+                 'AND separate OR', 'spaces\n and\t tabs', 'dấu tiếng Việt', 'a_b 100% [test] foo-bar',
+                 '☃☂☄ punctuation', 'unrelated']
+        self.db.save_payload({"posts": [post(mid=str(i), text=text) for i, text in enumerate(texts)]})
+        for query in ('ĐẦU TƯ', 'tu an', 'ixmidw', '"quote"', 'AND', 'OR NEAR', 'NEAR *',
+                      '" AND OR', '* star', '"""', 'spaces AND', 'and\t tabs', 'tiếng việt',
+                      'a_b', '100%', '[test]', 'foo-bar', '☃☂☄', 'missing'):
+            folded = storage.search_text(query)
+            with self.subTest(query=query):
+                expected = [r[0] for r in self.db.conn.execute(
+                    "SELECT id FROM messages WHERE instr(search_text,?)>0 ORDER BY id", (folded,))]
+                actual = [r[0] for r in self.db.conn.execute(
+                    "SELECT rowid FROM messages_fts WHERE messages_fts MATCH ? ORDER BY rowid",
+                    ('"' + folded.replace('"', '""') + '"',))]
+                self.assertEqual(actual, expected)
+
+    def test_missing_fts_or_trigram_keeps_new_and_migrated_databases_usable(self):
+        connect = sqlite3.connect
+        for reason in ("no such module: fts5", "no such tokenizer: trigram"):
+            class WithoutFts(sqlite3.Connection):
+                def execute(self, sql, parameters=()):
+                    if sql.startswith("CREATE VIRTUAL TABLE messages_fts"):
+                        raise sqlite3.OperationalError(reason)
+                    return super().execute(sql, parameters)
+            for legacy in (False, True):
+                with self.subTest(reason=reason, legacy=legacy):
+                    if legacy:
+                        self.downgrade_search_indexes()
+                        self.db.close()
+                    target = self.path if legacy else ":memory:"
+                    with patch.object(storage.sqlite3, "connect", side_effect=lambda *a, **kw:
+                                      connect(*a, **kw, factory=WithoutFts)), Database(target) as db:
+                        self.assertEqual(db.conn.execute("PRAGMA user_version").fetchone()[0], 7)
+                        self.assertIsNone(db.conn.execute(
+                            "SELECT 1 FROM sqlite_master WHERE name LIKE 'messages_fts%'").fetchone())
+                        db.save_payload({"posts": [post()]})
+                        self.assertEqual(len(db.messages(keyword="đầu")), 1)
+                    if legacy:
+                        self.db = Database(self.path)
+
     def test_message_dedup_and_historical_analysis(self):
         payload = {"posts": [post()]}
         first = self.db.save_payload(payload)
@@ -414,23 +515,30 @@ class TestDatabase(unittest.TestCase):
         self.db.conn.executescript("DROP TABLE message_versions; PRAGMA user_version=5;")
         self.db.close()
         self.db = Database(self.path)
-        self.assertEqual(self.db.conn.execute("PRAGMA user_version").fetchone()[0], 6)
+        self.assertEqual(self.db.conn.execute("PRAGMA user_version").fetchone()[0], storage.SCHEMA_VERSION)
         self.assertEqual(self.db.payload(run), {"posts": [post()]})
         self.assertEqual(self.db.conn.execute("SELECT COUNT(*) FROM message_versions").fetchone()[0], 0)
         mid = self.db.conn.execute("SELECT id FROM messages").fetchone()[0]
         self.db.save_payload({"posts": [post(text="edited after migration")]})
         self.assertEqual(self.db.message_versions(mid)[0]["text"], post()["text"])
 
-    def test_dashboard_reads_v4_v5_and_v6_without_migrating(self):
+    def test_dashboard_reads_old_and_current_schemas_without_migrating(self):
         from telegram_demo import dashboard_service as ds
 
-        for version in (4, 5, storage.SCHEMA_VERSION):
+        for version in (4, 5, 6, storage.SCHEMA_VERSION):
             with self.subTest(version=version):
                 path = Path(self.tmp.name) / f"dashboard-v{version}.sqlite3"
                 with Database(path) as db:
                     db.save_payload({"posts": [post()]})
                     mid = db.conn.execute("SELECT id FROM messages").fetchone()[0]
                     db.save_payload({"posts": [post(text="edited for dashboard")]})
+                    if version < 7:
+                        db.conn.executescript("""DROP TRIGGER IF EXISTS messages_fts_insert;
+                            DROP TRIGGER IF EXISTS messages_fts_update; DROP TRIGGER IF EXISTS messages_fts_delete;
+                            DROP TABLE IF EXISTS messages_fts; DROP INDEX IF EXISTS idx_messages_search_nul;
+                            DROP INDEX idx_analyses_message_run;""")
+                    db.conn.execute(f"PRAGMA user_version={version}")
+                    db.conn.commit()
                     if version < 6:
                         db.conn.executescript(f"DROP TABLE message_versions; PRAGMA user_version={version};")
                     if version == 4:
@@ -444,7 +552,8 @@ class TestDatabase(unittest.TestCase):
                     self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], version)
                     self.assertEqual(len(app.sources(conn)), 1)
                     self.assertEqual(app.message_detail(conn, mid)["message"]["versions_count"],
-                                     1 if version == 6 else 0)
+                                     1 if version >= 6 else 0)
+                    self.assertEqual(app.messages(conn, query="dashboard")["total"], 1)
                     with self.assertRaises(sqlite3.OperationalError):
                         conn.execute("DELETE FROM entities")
                 self.assertEqual(path.read_bytes(), before)
@@ -719,6 +828,30 @@ class DeleteTests(unittest.TestCase):
         for path in (self.path, Path(str(self.path) + "-wal")):
             if path.exists():
                 self.assertNotIn(marker.encode(), path.read_bytes(), str(path))
+
+    def test_thorough_deletes_erase_fts_trigrams_including_old_segments(self):
+        for whole_source in (False, True):
+            with self.subTest(whole_source=whole_source), Database(self.path) as db:
+                if not db.conn.execute("SELECT 1 FROM sqlite_master WHERE name='messages_fts'").fetchone():
+                    self.skipTest("SQLite FTS5/trigram unavailable")
+                # Three codepoints form one complete FTS term, so this checks
+                # the shadow index itself as well as the original stored text.
+                old_marker, marker = "☃☂☄", "☀☁☇"
+                db.save_payload({"posts": [post("alpha", text=old_marker),
+                                           post("beta", text="keep this message")]})
+                db.save_payload({"posts": [post("alpha", text=marker)]})
+                db.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+                self.assertIn(old_marker.encode(), self.path.read_bytes())
+                self.assertIn(marker.encode(), self.path.read_bytes())
+                if whole_source:
+                    db.delete_source(username="alpha")
+                else:
+                    mid = db.conn.execute("SELECT id FROM messages WHERE text=?", (marker,)).fetchone()[0]
+                    db.delete_message(mid)
+                self.assert_marker_erased(old_marker)
+                self.assert_marker_erased(marker)
+                db.conn.execute("INSERT INTO messages_fts(messages_fts,rank) VALUES('integrity-check',1)")
+                self.assertEqual(len(db.messages(keyword="keep this")), 1)
 
     def test_thorough_deletes_erase_previous_message_versions(self):
         for whole_source in (False, True):
