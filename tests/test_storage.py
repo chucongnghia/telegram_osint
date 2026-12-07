@@ -135,6 +135,44 @@ class TestDatabase(unittest.TestCase):
         self.db.save_payload({"posts": [post("channel_one"), post("channel_two")]})
         self.assertEqual(self.db.stats()["messages"], 2)
 
+    def test_edits_capture_old_exact_text_and_record_only_when_text_changes(self):
+        original = post(text="Original\n  text", collected_at="first")
+        self.db.save_payload({"posts": [original]})
+        mid = self.db.conn.execute("SELECT id FROM messages").fetchone()[0]
+        self.assertEqual(self.db.message_versions(mid), [])
+        edited = post(text="Edited text", collected_at="second")
+        run = self.db.save_payload({"posts": [edited]})
+        version, = self.db.message_versions(mid)
+        self.assertEqual(version["text"], original["text"])
+        self.assertEqual(json.loads(version["record_json"]), original)
+        self.assertEqual(version["run_id"], run)
+        self.assertTrue(version["captured_at"])
+        self.db.save_payload({"posts": [dict(edited, collected_at="third", author="new author")]})
+        self.assertEqual(self.db.message_versions(mid), [version])
+        # Formatting-only changes still update the row without a new version.
+        self.db.save_payload({"posts": [post(text="Edited  text")]})
+        self.assertEqual(self.db.message_versions(mid), [version])
+        self.assertEqual(self.db.messages()[0]["text"], "Edited  text")
+
+    def test_legacy_text_recollection_skips_formatting_version_but_captures_real_edit(self):
+        legacy = post(text="xin chào straße bạn", collected_at="legacy")
+        self.db.save_payload({"posts": [legacy]})
+        mid = self.db.conn.execute("SELECT id FROM messages").fetchone()[0]
+        verbatim = post(text="  Xin\tCHÀO\n\n  STRASSE\u00a0Bạn \r\n", collected_at="verbatim")
+        self.db.save_payload({"posts": [verbatim]})
+        self.assertEqual(self.db.message_versions(mid), [])
+        self.assertEqual(self.db.messages()[0], verbatim)
+        self.assertEqual(self.db.conn.execute("SELECT text FROM messages WHERE id=?", (mid,)).fetchone()[0],
+                         verbatim["text"])
+
+        edited = post(text="Xin CHÀO STRASSE Bạn!", collected_at="edited")
+        run = self.db.save_payload({"posts": [edited]})
+        version, = self.db.message_versions(mid)
+        self.assertEqual(version["text"], verbatim["text"])
+        self.assertEqual(json.loads(version["record_json"]), verbatim)
+        self.assertEqual(version["run_id"], run)
+        self.assertEqual(self.db.messages()[0], edited)
+
     def test_analyzer_version_precedence(self):
         for analysis_version, payload_version, expected in (
             ("analysis-v1", "payload-v1", "analysis-v1"),
@@ -238,10 +276,15 @@ class TestDatabase(unittest.TestCase):
     def test_merge_keeps_newest_observation_of_edited_message(self):
         self.db.save_payload({"posts": [post("old_name", chat_id=42, peer_type="channel", text="old text")]})
         self.db.save_payload({"posts": [post("new_name", text="new edited text")]})
-        self.db.save_payload({"profiles": [{"username": "new_name", "account_id": 42, "kind": "channel"}]})
-        self.assertEqual(self.db.messages()[0]["text"], "new edited text")
+        self.db.save_payload({"posts": [post("new_name", text="newest edited text")]})
+        run = self.db.save_payload({"profiles": [{"username": "new_name", "account_id": 42, "kind": "channel"}]})
+        self.assertEqual(self.db.messages()[0]["text"], "newest edited text")
         self.assertEqual(len(self.db.messages("edited")), 1)
-        self.assertEqual(self.db.stats()["analyses"], 2)
+        self.assertEqual(self.db.stats()["analyses"], 3)
+        mid = self.db.conn.execute("SELECT id FROM messages").fetchone()[0]
+        captured, transferred = self.db.message_versions(mid)
+        self.assertEqual((captured["text"], captured["run_id"]), ("old text", run))
+        self.assertEqual(transferred["text"], "new edited text")
         self.assertEqual(self.db.conn.execute("PRAGMA foreign_key_check").fetchall(), [])
 
     def test_reassigned_username_does_not_merge_known_accounts(self):
@@ -347,7 +390,7 @@ class TestDatabase(unittest.TestCase):
         run = self.db.save_payload({"posts": [post("first_alias", chat_id=123)]})
         self.db.save_payload({"posts": [post("second_alias", chat_id=123)]})
         entity = dict(self.db.conn.execute("SELECT * FROM entities").fetchone())
-        self.db.conn.executescript("DROP TABLE entity_alias_history; DROP TABLE entity_merges; PRAGMA user_version=4;")
+        self.db.conn.executescript("DROP TABLE entity_alias_history; DROP TABLE entity_merges; DROP TABLE message_versions; PRAGMA user_version=4;")
         tables = [r[0] for r in self.db.conn.execute("SELECT name FROM sqlite_master WHERE type='table'")]
         before = {t: [tuple(r) for r in self.db.conn.execute(f'SELECT * FROM "{t}"')] for t in tables}
         self.db.close()
@@ -361,18 +404,35 @@ class TestDatabase(unittest.TestCase):
             self.assertEqual((span["entity_id"], span["telegram_id"], span["first_seen"], span["last_seen"], span["run_id"]),
                              (entity["id"], "123", entity["first_seen"], entity["last_seen"], None))
         self.assertEqual(self.db.merge_log(), [])
+        self.assertEqual(self.db.conn.execute("SELECT COUNT(*) FROM message_versions").fetchone()[0], 0)
         self.assertEqual(self.db.conn.execute("PRAGMA foreign_key_check").fetchall(), [])
         with Database(self.path) as reopened:
             self.assertEqual(len(reopened.alias_history("first_alias")), 1)
 
-    def test_dashboard_reads_v4_and_v5_without_migrating(self):
+    def test_v5_migration_adds_versions_without_rewriting_data(self):
+        run = self.db.save_payload({"posts": [post()]})
+        self.db.conn.executescript("DROP TABLE message_versions; PRAGMA user_version=5;")
+        self.db.close()
+        self.db = Database(self.path)
+        self.assertEqual(self.db.conn.execute("PRAGMA user_version").fetchone()[0], 6)
+        self.assertEqual(self.db.payload(run), {"posts": [post()]})
+        self.assertEqual(self.db.conn.execute("SELECT COUNT(*) FROM message_versions").fetchone()[0], 0)
+        mid = self.db.conn.execute("SELECT id FROM messages").fetchone()[0]
+        self.db.save_payload({"posts": [post(text="edited after migration")]})
+        self.assertEqual(self.db.message_versions(mid)[0]["text"], post()["text"])
+
+    def test_dashboard_reads_v4_v5_and_v6_without_migrating(self):
         from telegram_demo import dashboard_service as ds
 
-        for version in (4, storage.SCHEMA_VERSION):
+        for version in (4, 5, storage.SCHEMA_VERSION):
             with self.subTest(version=version):
                 path = Path(self.tmp.name) / f"dashboard-v{version}.sqlite3"
                 with Database(path) as db:
                     db.save_payload({"posts": [post()]})
+                    mid = db.conn.execute("SELECT id FROM messages").fetchone()[0]
+                    db.save_payload({"posts": [post(text="edited for dashboard")]})
+                    if version < 6:
+                        db.conn.executescript(f"DROP TABLE message_versions; PRAGMA user_version={version};")
                     if version == 4:
                         db.conn.executescript("DROP TABLE entity_alias_history; DROP TABLE entity_merges; PRAGMA user_version=4;")
                 before = path.read_bytes()
@@ -383,6 +443,8 @@ class TestDatabase(unittest.TestCase):
                 with patch.object(ds, "DATA_DIR", path.parent), app.read_db() as conn:
                     self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], version)
                     self.assertEqual(len(app.sources(conn)), 1)
+                    self.assertEqual(app.message_detail(conn, mid)["message"]["versions_count"],
+                                     1 if version == 6 else 0)
                     with self.assertRaises(sqlite3.OperationalError):
                         conn.execute("DELETE FROM entities")
                 self.assertEqual(path.read_bytes(), before)
@@ -443,8 +505,11 @@ class TestDatabase(unittest.TestCase):
     def test_failed_collection_rolls_back_identity_merge_and_audit(self):
         self.db.save_payload({"posts": [post("some_name")]})
         original = self.db.alias_history("some_name")
+        mid = self.db.conn.execute("SELECT id FROM messages").fetchone()[0]
         with self.assertRaises(ValueError):
-            self.db.save_payload({"posts": [post("some_name", chat_id=123), {"text": "missing identifiers"}]})
+            self.db.save_payload({"posts": [post("some_name", chat_id=123, text="edit rolled back"), {"text": "missing identifiers"}]})
+        self.assertEqual(self.db.message_versions(mid), [])
+        self.assertEqual(self.db.messages()[0]["text"], post()["text"])
         self.assertEqual(self.db.merge_log(), [])
         self.assertEqual(self.db.alias_history("some_name"), original)
         self.assertEqual(self.db.stats()["entities"], 1)
@@ -654,6 +719,24 @@ class DeleteTests(unittest.TestCase):
         for path in (self.path, Path(str(self.path) + "-wal")):
             if path.exists():
                 self.assertNotIn(marker.encode(), path.read_bytes(), str(path))
+
+    def test_thorough_deletes_erase_previous_message_versions(self):
+        for whole_source in (False, True):
+            with self.subTest(whole_source=whole_source), Database(self.path) as db:
+                marker = f"unique_deleted_old_version_9ce7_{whole_source}"
+                db.save_payload({"posts": [post("alpha", text=marker * 1000)]})
+                db.save_payload({"posts": [post("alpha", text="current text")]})
+                mid = db.conn.execute("SELECT id FROM messages").fetchone()[0]
+                self.assertEqual(db.message_versions(mid)[0]["text"], marker * 1000)
+                db.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+                self.assertIn(marker.encode(), self.path.read_bytes())
+                if whole_source:
+                    db.delete_source(username="alpha")
+                else:
+                    db.delete_message(mid)
+                self.assertEqual(db.message_versions(mid), [])
+                self.assertEqual(db.conn.execute("PRAGMA foreign_key_check").fetchall(), [])
+                self.assert_marker_erased(marker)
 
     def test_delete_source_removes_audit_and_prunes_historic_usernames(self):
         with Database(self.path) as db:

@@ -21,7 +21,7 @@ from .paths import DATA_DIR
 from .video_schema import VIDEO_SCHEMA
 from .image_schema import IMAGE_SCHEMA
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 APPLICATION_ID = 0x54475343  # TGSC; never mistake a Telethon session for app data
 DEFAULT_DB = DATA_DIR / "telegram.sqlite3"
 _active_path: str | None = None
@@ -68,6 +68,16 @@ CREATE TABLE IF NOT EXISTS entity_merges (
 );
 CREATE INDEX IF NOT EXISTS idx_merges_new_entity ON entity_merges(new_entity_id);
 CREATE INDEX IF NOT EXISTS idx_merges_old_entity ON entity_merges(old_entity_id);
+"""
+
+MESSAGE_VERSIONS_SCHEMA = """
+CREATE TABLE IF NOT EXISTS message_versions (
+    id INTEGER PRIMARY KEY,
+    message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+    captured_at TEXT NOT NULL, run_id INTEGER NULL,
+    text TEXT NOT NULL, record_json TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_message_versions_message ON message_versions(message_id);
 """
 
 SCHEMA = """
@@ -140,7 +150,7 @@ CREATE TABLE IF NOT EXISTS invite_links (
 CREATE INDEX IF NOT EXISTS idx_messages_time ON messages(posted_at);
 CREATE INDEX IF NOT EXISTS idx_analyses_score ON analyses(score);
 CREATE INDEX IF NOT EXISTS idx_entities_username ON entities(username COLLATE NOCASE);
-""" + CLASSIFICATION_SCHEMA + VIDEO_SCHEMA + IMAGE_SCHEMA + IDENTITY_AUDIT_SCHEMA
+""" + CLASSIFICATION_SCHEMA + VIDEO_SCHEMA + IMAGE_SCHEMA + IDENTITY_AUDIT_SCHEMA + MESSAGE_VERSIONS_SCHEMA
 
 
 def now() -> str:
@@ -222,7 +232,7 @@ class Database:
             self.conn.execute("PRAGMA foreign_keys=ON")
             version = self.conn.execute("PRAGMA user_version").fetchone()[0]
             app_id = self.conn.execute("PRAGMA application_id").fetchone()[0]
-            if version not in (0, 1, 2, 3, 4, SCHEMA_VERSION):
+            if version not in (0, 1, 2, 3, 4, 5, SCHEMA_VERSION):
                 raise ValueError(f"Schema version {version} chưa được hỗ trợ (cần {SCHEMA_VERSION})")
             if version != 0 and app_id != APPLICATION_ID:
                 raise ValueError("Database không thuộc ứng dụng Telegram scanner")
@@ -234,11 +244,11 @@ class Database:
                     raise ValueError("Không khởi tạo trên database không thuộc ứng dụng (ví dụ session Telethon)")
                 self.conn.executescript("BEGIN;\n" + SCHEMA +
                                         f"\nPRAGMA user_version={SCHEMA_VERSION};\nPRAGMA application_id={APPLICATION_ID};\nCOMMIT;")
-            if version in (1, 2, 3, 4):
+            if version in (1, 2, 3, 4, 5):
                 # Additive migration: no historical runs/scores/evidence are rewritten.
                 additions = ((CLASSIFICATION_SCHEMA if version == 1 else "") +
                              (VIDEO_SCHEMA if version < 3 else "") +
-                             (IMAGE_SCHEMA if version < 4 else "") + IDENTITY_AUDIT_SCHEMA)
+                             (IMAGE_SCHEMA if version < 4 else "") + IDENTITY_AUDIT_SCHEMA + MESSAGE_VERSIONS_SCHEMA)
                 backfill = """
                     INSERT INTO entity_alias_history
                         (namespace,username,entity_id,telegram_id,first_seen,last_seen)
@@ -322,7 +332,7 @@ class Database:
         moved = merged = 0
         for msg in self.conn.execute("SELECT * FROM messages WHERE entity_id=?", (old,)).fetchall():
             duplicate = self.conn.execute(
-                "SELECT id FROM messages WHERE entity_id=? AND message_id=?", (new, msg["message_id"])
+                "SELECT * FROM messages WHERE entity_id=? AND message_id=?", (new, msg["message_id"])
             ).fetchone()
             if duplicate is None:
                 self.conn.execute("UPDATE messages SET entity_id=? WHERE id=?", (new, msg["id"]))
@@ -333,6 +343,7 @@ class Database:
             old_run = self.conn.execute("SELECT MAX(run_id) FROM run_messages WHERE message_id=?", (msg["id"],)).fetchone()[0] or 0
             dest_run = self.conn.execute("SELECT MAX(run_id) FROM run_messages WHERE message_id=?", (dest,)).fetchone()[0] or 0
             if old_run > dest_run:
+                self._capture_message_version(duplicate, msg["text"], run_id)
                 self.conn.execute("UPDATE messages SET text=?,search_text=?,posted_at=?,url=?,collected_at=?,record_json=? WHERE id=?",
                                   (msg["text"], msg["search_text"], msg["posted_at"], msg["url"], msg["collected_at"], msg["record_json"], dest))
             self.conn.execute("INSERT OR IGNORE INTO run_messages SELECT run_id, ? FROM run_messages WHERE message_id=?",
@@ -346,6 +357,8 @@ class Database:
             self.conn.execute("UPDATE video_analyses SET message_row_id=? WHERE message_row_id=?",
                               (dest, msg["id"]))
             self.conn.execute("UPDATE image_analyses SET message_row_id=? WHERE message_row_id=?",
+                              (dest, msg["id"]))
+            self.conn.execute("UPDATE message_versions SET message_id=? WHERE message_id=?",
                               (dest, msg["id"]))
             self.conn.execute("DELETE FROM messages WHERE id=?", (msg["id"],))
         for table, fields in (
@@ -514,6 +527,10 @@ class Database:
                 eid = self._entity(record_namespace(post), post.get("channel"), post.get("chat_id"),
                                    post.get("entity_kind", "unknown"), post.get("channel_title"), post.get("peer_type", ""), run_id=rid)
                 record = {k: v for k, v in post.items() if k != "_msg_ref"}
+                previous = self.conn.execute(
+                    "SELECT id,text,record_json FROM messages WHERE entity_id=? AND message_id=?",
+                    (eid, str(post["message_id"]))).fetchone()
+                self._capture_message_version(previous, post.get("text") or "", rid)
                 self.conn.execute(
                     "INSERT INTO messages(entity_id,message_id,text,search_text,posted_at,url,collected_at,record_json) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(entity_id,message_id) DO UPDATE SET text=excluded.text,search_text=excluded.search_text,posted_at=excluded.posted_at,url=excluded.url,collected_at=excluded.collected_at,record_json=excluded.record_json",
                     (eid, str(post["message_id"]), post.get("text") or "", search_text(post.get("text") or ""), post.get("posted_at"), post.get("url"), post.get("collected_at"), dumps(record)))
@@ -579,6 +596,19 @@ class Database:
         """Recent identity merges and skipped attempts; details_json stays JSON."""
         return [dict(r) for r in self.conn.execute(
             "SELECT * FROM entity_merges ORDER BY id DESC LIMIT ?", (limit,))]
+
+    def _capture_message_version(self, previous, text: str, run_id: int | None) -> None:
+        # Legacy collectors lowercased and collapsed whitespace; restoring the
+        # verbatim text (or any formatting-only change) is not an edit.
+        if previous is not None and " ".join(previous["text"].casefold().split()) != " ".join(text.casefold().split()):
+            self.conn.execute("""INSERT INTO message_versions
+                (message_id,captured_at,run_id,text,record_json) VALUES(?,?,?,?,?)""",
+                (previous["id"], now(), run_id, previous["text"], previous["record_json"]))
+
+    def message_versions(self, message_id: int) -> list[dict]:
+        """Previous exact texts, newest capture first; record_json stays JSON."""
+        return [dict(row) for row in self.conn.execute(
+            "SELECT * FROM message_versions WHERE message_id=? ORDER BY id DESC", (message_id,))]
 
     def messages(self, keyword: str = "", username: str = "", limit: int = 20) -> list[dict]:
         """Query the current alias owner, including all observations of that ID.

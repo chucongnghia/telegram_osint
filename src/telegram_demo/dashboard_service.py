@@ -741,6 +741,7 @@ class DashboardApp:
         if row is None:
             raise DashboardError("Không tìm thấy tin nhắn.", "not_found", 404)
         message = dict(row)
+        message["versions_count"] = conn.execute("SELECT COUNT(*) FROM message_versions WHERE message_id=?", (message_id,)).fetchone()[0] if "message_versions" in self._tables(conn) else 0
         message["url"] = _safe_url(message["url"])
         message["classification_stale"] = bool(message["classification_stale"])
         attach_message_parts(conn, [message])

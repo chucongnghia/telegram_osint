@@ -91,8 +91,9 @@ class TestCollectorText(unittest.TestCase):
                     # Exercise the synchronous save path without a worker/network.
                     with patch.object(manager, "_start"):
                         watch = manager.create(database, "collection", source, message.date.isoformat())
-                    manager._save(manager._row(watch["id"], "collection"), source, entity,
-                                  message, message.date, db, "")
+                    row = manager._row(watch["id"], "collection")
+                    watch_record = manager._record(row, source, entity, message, message.date, "")
+                    manager._save(row, source, [watch_record], db, row["cursor"])
                     texts.append(db.messages()[0]["text"])
                     self.assertEqual(manager.list("collection")[0]["last_text"], self.CLEAN)
                     self.assertEqual(store.candidates(backend_key=jev.client.backend_key), [])

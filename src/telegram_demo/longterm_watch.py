@@ -553,19 +553,32 @@ class WatchManager:
         self._preflight(row)  # Source/database may disappear while resolving.
         since = _date(row["since"])
         cursor = row["cursor"]
-        kwargs = {"reverse": True, "min_id": cursor, "limit": 100}
-        if not cursor:
-            # Telegram date offsets have second precision and are exclusive.
-            kwargs["offset_date"] = since - timedelta(seconds=1)
         seen = 0
-        # Reuse one local connection within this bounded turn, but commit each
-        # individual payload before publishing its receipt. No transaction is
-        # held over a network await, and cancellation closes the connection.
-        authors = {}
+        records, authors = [], {}
+        # Fetch/author awaits finish before taking the collection write lock.
+        # Pausing or cancelling discards fetched, uncommitted records; the
+        # durable cursor stays put so the next tick simply refetches them.
         with Database(row["database_path"]) as db:
+            # Anchor keys to the starting cursor as well as the message range.
+            # Recover a committed batch before fetching: its end may differ from
+            # a fresh fetch after new messages arrive or old ones are deleted.
+            prefix = f"longterm-watch:{watch_id}:{cursor}:"
+            pending = db.conn.execute(
+                "SELECT id FROM runs WHERE import_key>=? AND import_key<? ORDER BY id",
+                (prefix, prefix[:-1] + ";")).fetchall()
+            for run in pending:
+                self._receipt(watch_id, db, run["id"])
+            if pending:
+                with self._lock:
+                    cursor = self._row(watch_id, row["database_name"])["cursor"]
+            batch_cursor = cursor
+            kwargs = {"reverse": True, "min_id": cursor, "limit": 100}
+            if not cursor:
+                # Telegram date offsets have second precision and are exclusive.
+                kwargs["offset_date"] = since - timedelta(seconds=1)
             async for message in self._client.iter_messages(entity, **kwargs):
                 if not self._running(watch_id):
-                    break
+                    return False
                 seen += 1
                 if seen > 100:
                     break
@@ -573,12 +586,16 @@ class WatchManager:
                 if mid <= cursor:
                     continue
                 posted = _date(message.date)
-                if posted < since:
-                    self._update(watch_id, cursor=mid)
-                else:
+                if posted >= since:
                     author = await self._author_for(message, entity, authors)
-                    self._save(row, source, entity, message, posted, db, author)
+                    records.append(self._record(row, source, entity, message, posted, author))
                 cursor = mid
+            if not self._running(watch_id):
+                return False
+            if records:
+                self._save(row, source, records, db, batch_cursor)
+            # Pre-since messages only move the cursor, after any batch commit.
+            self._update(watch_id, cursor=cursor)
         with self._lock:
             if not self._running(watch_id):
                 return False
@@ -612,9 +629,7 @@ class WatchManager:
                                           getattr(person, "last_name", None)) if part).strip()
         return name or str(getattr(person, "title", None) or getattr(person, "username", None) or "").strip()
 
-    def _save(self, row, source, entity, message, posted, db, author):
-        # Synchronous by design: cancellation may interrupt a fetch but cannot
-        # report 'paused' halfway through this data commit + checkpoint receipt.
+    def _record(self, row, source, entity, message, posted, author):
         watch_id, mid = row["id"], int(message.id)
         text = clean_text(getattr(message, "message", None) or "")
         username = str(getattr(entity, "username", None) or "")
@@ -636,6 +651,12 @@ class WatchManager:
         # Tin theo dõi cũng phải có điểm heuristic như tin thu thập qua CLI,
         # nếu không bảng Tin nhắn hiện "Chưa chấm" dù quy tắc chạy cục bộ.
         record["analysis"] = analyze(record)
+        return record
+
+    def _save(self, row, source, records, db, cursor):
+        # Synchronous: cancellation cannot report 'paused' halfway through
+        # this batch commit and its receipt in the separate watch database.
+        watch_id = row["id"]
         # Hold the collection write lock while checking source ownership. A
         # concurrent delete must not slip between this check and _entity's upsert.
         if not Path(row["database_path"]).is_file():
@@ -649,22 +670,28 @@ class WatchManager:
                 existing[2] is not None and int(existing[2]) != int(source["telegram_id"]) or
                 existing[2] is None and str(existing[3] or "").casefold() != str(source.get("username") or "").casefold()):
             raise _SourceMismatch()
-        run_id = db.save_payload({"backend": "telethon-longterm-watch", "posts": [record]},
+        run_id = db.save_payload({"backend": "telethon-longterm-watch", "posts": records},
                                  tool="longterm-watch", source="longterm-watch",
-                                 import_key=f"longterm-watch:{watch_id}:{mid}",
+                                 import_key=f"longterm-watch:{watch_id}:{cursor}:{records[0]['message_id']}-{records[-1]['message_id']}",
                                  analyzer_version=ANALYZER_VERSION)
-        # A crash replay may see an edited Telegram message. The import_key
-        # intentionally retained the original run; display that saved text,
-        # not a newer, uncommitted fetch presented as collection progress.
-        committed = db.payload(run_id)["posts"][0]
+        self._receipt(watch_id, db, run_id)
+
+    def _receipt(self, watch_id, db, run_id):
+        # Read the immutable committed batch, including on crash replay. Never
+        # present newer fetched text as saved progress or count a message twice.
+        committed = db.payload(run_id)["posts"]
+        latest = max(committed, key=lambda record: int(record["message_id"]))
+        mid = int(latest["message_id"])
         with self._lock, self._store:
-            inserted = self._store.execute(
-                "INSERT OR IGNORE INTO longterm_watch_receipts(watch_id,message_id,run_id) VALUES(?,?,?)",
-                (watch_id, mid, run_id)).rowcount
+            inserted = 0
+            for record in committed:
+                inserted += self._store.execute(
+                    "INSERT OR IGNORE INTO longterm_watch_receipts(watch_id,message_id,run_id) VALUES(?,?,?)",
+                    (watch_id, int(record["message_id"]), run_id)).rowcount
             self._store.execute(
                 "UPDATE longterm_watches SET cursor=MAX(cursor,?),collected_count=collected_count+?,"
                 "last_message_at=?,last_message_id=?,last_text=?,updated_at=? WHERE id=?",
-                (mid, inserted, committed["posted_at"], mid, committed["text"][:500], _now(), watch_id))
+                (mid, inserted, latest["posted_at"], mid, latest["text"][:500], _now(), watch_id))
 
 
 def _author_of(message, entity) -> str:

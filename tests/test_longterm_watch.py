@@ -190,9 +190,9 @@ class WatchTests(unittest.TestCase):
         created = self.create(manager)
         self.watching(manager, created["id"], 3)
         with Database(self.database) as db:
-            authors = {int(db.payload(row[0])["posts"][0]["message_id"]):
-                       db.payload(row[0])["posts"][0]["author"]
-                       for row in db.conn.execute("SELECT id FROM runs WHERE tool='longterm-watch' ORDER BY id")}
+            authors = {int(record["message_id"]): record["author"]
+                       for row in db.conn.execute("SELECT id FROM runs WHERE tool='longterm-watch' ORDER BY id")
+                       for record in db.payload(row[0])["posts"]}
         self.assertEqual(authors, {600: "Minh Tú", 601: "Minh Tú", 602: ""})
         self.assertEqual(first.get_sender.await_count + second.get_sender.await_count, 1)
         self.pause(manager, created["id"])
@@ -211,9 +211,9 @@ class WatchTests(unittest.TestCase):
         created = self.create(manager)
         self.watching(manager, created["id"], 4)
         with Database(self.database) as db:
-            authors = {int(db.payload(row[0])["posts"][0]["message_id"]):
-                       db.payload(row[0])["posts"][0]["author"]
-                       for row in db.conn.execute("SELECT id FROM runs WHERE tool='longterm-watch' ORDER BY id")}
+            authors = {int(record["message_id"]): record["author"]
+                       for row in db.conn.execute("SELECT id FROM runs WHERE tool='longterm-watch' ORDER BY id")
+                       for record in db.payload(row[0])["posts"]}
         self.assertEqual(authors, {500: "Thầy Bảy", 501: "Hoàng An", 502: "", 503: ""})
         self.pause(manager, created["id"])
 
@@ -246,8 +246,10 @@ class WatchTests(unittest.TestCase):
         self.assertEqual(self.client.calls[1][1]["min_id"], 100)
         self.assertNotIn("offset_date", self.client.calls[1][1])
         with Database(self.database) as db:
-            ids = [int(db.payload(row[0])["posts"][0]["message_id"]) for row in db.conn.execute(
+            batches = [db.payload(row[0])["posts"] for row in db.conn.execute(
                 "SELECT id FROM runs WHERE tool='longterm-watch' ORDER BY id")]
+            self.assertEqual([len(batch) for batch in batches], [100, 100, 6])
+            ids = [int(record["message_id"]) for batch in batches for record in batch]
             self.assertEqual(ids, list(range(1, 206)) + [400])
             self.assertEqual(db.conn.execute("SELECT COUNT(*) FROM run_messages").fetchone()[0], 206)
         self.client.messages[10].append(message(401, seconds=3, text="actually persisted live"))
@@ -299,31 +301,39 @@ class WatchTests(unittest.TestCase):
         self.pause(restarted, created["id"])
         with Database(self.database) as db:
             self.assertEqual(db.stats()["messages"], 4)
-            self.assertEqual(db.conn.execute("SELECT COUNT(*) FROM runs WHERE tool='longterm-watch'").fetchone()[0], 4)
+            self.assertEqual(db.conn.execute("SELECT COUNT(*) FROM runs WHERE tool='longterm-watch'").fetchone()[0], 3)
+
+    def test_tick_saves_three_messages_in_one_run(self):
+        self.client.messages[10] = [message(1), message(2), message(3)]
+        manager = self.manager()
+        created = self.create(manager)
+        row = self.watching(manager, created["id"], 3)
+        self.pause(manager, created["id"])
+        self.assertEqual(row["cursor"], 3)
+        with Database(self.database) as db:
+            runs = db.conn.execute("SELECT id FROM runs WHERE tool='longterm-watch'").fetchall()
+            self.assertEqual(len(runs), 1)
+            self.assertEqual([p["message_id"] for p in db.payload(runs[0][0])["posts"]], ["1", "2", "3"])
 
     def test_crash_between_data_commit_and_checkpoint_replays_same_run(self):
-        self.client.messages[10] = [message(1, text="original saved text")]
+        self.client.messages[10] = [message(1), message(2), message(3, text="original saved text")]
         manager = self.manager()
-        original_save = manager._save
-        def crash_after_commit(*args):
-            original_save(*args)
-            with manager._lock, manager._store:
-                manager._store.execute("DELETE FROM longterm_watch_receipts")
-                manager._store.execute("UPDATE longterm_watches SET cursor=0,collected_count=0,last_text='' ")
-            raise RuntimeError("simulate process loss after data DB commit")
-        with patch.object(manager, "_save", side_effect=crash_after_commit):
+        # Fail at the real boundary: save_payload committed, no receipt written.
+        with patch.object(manager, "_receipt", side_effect=RuntimeError("simulate process loss")):
             created = self.create(manager)
             self.wait(lambda: self.snapshot(manager, created["id"])["status"] == "error")
-        self.client.messages[10] = [message(1, text="edited but not saved")]
+        self.assertEqual(self.snapshot(manager, created["id"])["cursor"], 0)
+        # Recovery must use saved posts even if Telegram's replay would differ.
+        self.client.messages[10] = [message(3, text="edited but not saved")]
         manager.resume(created["id"], "collection")
-        row = self.watching(manager, created["id"], 1)
-        self.assertEqual(row["last_text"], "original saved text")
+        row = self.watching(manager, created["id"], 3)
+        self.assertEqual((row["cursor"], row["last_text"]), (3, "original saved text"))
         self.pause(manager, created["id"])
         with Database(self.database) as db:
-            self.assertEqual(db.stats()["messages"], 1)
+            self.assertEqual(db.stats()["messages"], 3)
             self.assertEqual(db.conn.execute("SELECT COUNT(*) FROM runs WHERE tool='longterm-watch'").fetchone()[0], 1)
-        with closing(sqlite3.connect(self.store)) as conn, conn:
-            self.assertEqual(conn.execute("SELECT COUNT(*) FROM longterm_watch_receipts").fetchone()[0], 1)
+        with closing(sqlite3.connect(self.store)) as conn:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM longterm_watch_receipts").fetchone()[0], 3)
 
     def test_pause_cancels_fetch_and_resume_rapidly_never_duplicate_worker(self):
         self.client.block_fetch = True
@@ -366,9 +376,36 @@ class WatchTests(unittest.TestCase):
                 release.set()
             row = self.wait(lambda: (r if r["status"] == "paused" else None)
                             if (r := self.snapshot(manager, created["id"])) else None)
-        self.assertEqual((row["collected_count"], row["cursor"]), (1, 1))
+        self.assertEqual((row["collected_count"], row["cursor"]), (2, 2))
         with Database(self.database) as db:
-            self.assertEqual([item["message_id"] for item in db.messages()], ["1"])
+            self.assertEqual({item["message_id"] for item in db.messages()}, {"1", "2"})
+        manager.resume(created["id"], "collection")
+        self.watching(manager, created["id"], 2)
+        self.pause(manager, created["id"])
+
+    def test_pause_discards_uncommitted_batch_and_refetches_on_resume(self):
+        entered = threading.Event()
+        original = self.client.iter_messages
+
+        async def blocked_after_one(peer, **kwargs):
+            yield message(1)
+            # No write lock may span this network await.
+            with Database(self.database) as db:
+                db.conn.execute("BEGIN IMMEDIATE")
+                db.conn.rollback()
+            entered.set()
+            await asyncio.Event().wait()
+
+        self.client.messages[10] = [message(1), message(2)]
+        self.client.iter_messages = blocked_after_one
+        manager = self.manager()
+        created = self.create(manager)
+        self.assertTrue(entered.wait(2))
+        row = self.pause(manager, created["id"])
+        self.assertEqual((row["cursor"], row["collected_count"]), (0, 0))
+        with Database(self.database) as db:
+            self.assertEqual(db.stats()["messages"], 0)
+        self.client.iter_messages = original
         manager.resume(created["id"], "collection")
         self.watching(manager, created["id"], 2)
         self.pause(manager, created["id"])
@@ -972,7 +1009,7 @@ class WatchTests(unittest.TestCase):
                 self.assertTrue(deleter.is_alive())
                 self.assertEqual(self.snapshot(manager, first["id"])["collected_count"], 0)
                 with closing(sqlite3.connect(self.database)) as conn:
-                    self.assertEqual(conn.execute("SELECT COUNT(*) FROM messages").fetchone()[0], 1)
+                    self.assertEqual(conn.execute("SELECT COUNT(*) FROM messages").fetchone()[0], 2)
                 with closing(sqlite3.connect(self.store)) as conn:
                     self.assertEqual(conn.execute("SELECT COUNT(*) FROM longterm_watch_receipts").fetchone()[0], 0)
                 with self.assertRaises(RuntimeError):
@@ -989,7 +1026,8 @@ class WatchTests(unittest.TestCase):
         self.watching(manager, second["id"], 1)
         self.pause(manager, second["id"])
         with Database(self.database) as db:
-            self.assertEqual(sorted((item["chat_id"], item["message_id"]) for item in db.messages()), [(10, "1"), (20, "1")])
+            self.assertEqual(sorted((item["chat_id"], item["message_id"]) for item in db.messages()),
+                             [(10, "1"), (10, "2"), (20, "1")])
         with closing(sqlite3.connect(self.store)) as conn:
             self.assertEqual(conn.execute("SELECT watch_id FROM longterm_watch_receipts").fetchall(), [(second["id"],)])
             self.assertEqual(conn.execute("PRAGMA foreign_key_check").fetchall(), [])
