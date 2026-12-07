@@ -472,6 +472,22 @@ class DashboardTest(unittest.TestCase):
                 with self.assertRaises(ds.DashboardError):
                     self.app.messages(conn, ids=bad)
 
+    def test_legacy_analysis_stored_and_displayed_in_listing_and_detail(self):
+        # setUp saves legacy-only analyses, just like JSON from older runs.
+        with self.app.read_db() as conn:
+            listing = self.app.messages(conn, ids="1")
+            detail = self.app.message_detail(conn, 1)
+            saved = json.loads(conn.execute(
+                "SELECT analysis_json FROM analyses WHERE message_id=1").fetchone()[0])
+        self.assertNotIn("incitement_score", saved)
+        self.assertNotIn("incitement_category_vi", saved)
+        item = listing["items"][0]
+        self.assertEqual((item["score"], item["level"], item["heuristic_category"]),
+                         (95, "cao", "Từ khoá"))
+        analysis = detail["analyses"][0]
+        self.assertEqual((analysis["score"], analysis["level"], analysis["category_vi"]),
+                         (95, "cao", "Từ khoá"))
+
     def test_message_search_fts_and_instr_return_identical_pages_and_ids(self):
         with Database(self.dbpath) as db:
             db.save_payload({"posts": [

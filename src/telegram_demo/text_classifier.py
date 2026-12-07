@@ -11,7 +11,7 @@ import json
 import uuid
 
 from .incitement import LABELS_VI, QUESTIONS as INCITEMENT_QUESTIONS
-from .analyzer import analyze
+from .analyzer import analysis_category_vi, analysis_score, analyze
 from .storage import Database, dumps, now, search_text
 
 LABELS = dict(LABELS_VI)
@@ -160,8 +160,8 @@ class ClassifierStore:
         with self.db.transaction():
             self.db.conn.execute(
                 "INSERT OR REPLACE INTO analyses VALUES(?,?,?,?,?,?,?)",
-                (run_id, message_row_id, detail["scam_score"], detail["level"],
-                 detail["scam_category_vi"], analyzer_version, dumps(detail)))
+                (run_id, message_row_id, analysis_score(detail), detail["level"],
+                 analysis_category_vi(detail), analyzer_version, dumps(detail)))
         return True
 
     def results(self, limit=20, label="", status="", message_id=None) -> list[dict]:

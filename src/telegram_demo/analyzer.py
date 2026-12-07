@@ -183,13 +183,12 @@ def analyze(post: dict, ocr_text: str = "") -> dict:
             ent[key] = list(dict.fromkeys(ent[key] + ocr_ent[key]))
 
     return {
-        # scam_score/scam_category/scam_category_vi là tên cũ của điểm/loại hành vi
-        # kêu gọi/kích động, giữ để SQLite/dashboard/báo cáo cũ đọc được.
-        "scam_score": verdict["score"],
+        "incitement_score": verdict["score"],
+        "scam_score": verdict["score"],  # legacy alias, remove after <date 2027-06-01>
         "risk_score": verdict["score"],
         "level": verdict["level"],
-        "scam_category": verdict["category"],
-        "scam_category_vi": verdict["category_vi"],
+        "scam_category": verdict["category"],  # legacy alias, remove after <date 2027-06-01>
+        "scam_category_vi": verdict["category_vi"],  # legacy alias, remove after <date 2027-06-01>
         "incitement_category": verdict["category"],
         "incitement_category_vi": verdict["category_vi"],
         "signals": verdict["signals"],
@@ -200,6 +199,30 @@ def analyze(post: dict, ocr_text: str = "") -> dict:
         "requires_review": verdict["requires_review"],
         "rubric_version": verdict["rubric_version"],
     }
+
+
+def analysis_score(a: dict) -> int:
+    """Canonical score, falling back to legacy data when absent or null."""
+    score = a.get("incitement_score")
+    if score is None:
+        score = a.get("scam_score")
+    return int(score or 0)
+
+
+def analysis_category(a: dict) -> str:
+    """Canonical category, falling back to legacy data when absent or null."""
+    category = a.get("incitement_category")
+    if category is None:
+        category = a.get("scam_category")
+    return str(category or "")
+
+
+def analysis_category_vi(a: dict) -> str:
+    """Canonical Vietnamese category, with the same legacy fallback."""
+    category = a.get("incitement_category_vi")
+    if category is None:
+        category = a.get("scam_category_vi")
+    return str(category or "")
 
 
 # ---------------------------------------------------------------------------
@@ -262,13 +285,13 @@ def _analysis_level(record: dict):
 
 def _analysis_is_flagged(record: dict) -> bool:
     analysis = record.get("analysis") or {}
-    category = analysis.get("incitement_category") or analysis.get("scam_category")
+    category = analysis_category(analysis)
     if not category:
         # Một số bản ghi cũ chỉ có tên tiếng Việt, giống cột analyses.category.
-        category_vi = analysis.get("incitement_category_vi") or analysis.get("scam_category_vi")
+        category_vi = analysis_category_vi(analysis)
         category = next((label for label, name in incitement.LABELS_VI.items()
                          if name == category_vi), None)
-    return incitement.is_flagged(int(analysis.get("scam_score", 0)), category)
+    return incitement.is_flagged(analysis_score(analysis), category)
 
 
 def group_summary(records: list[dict], noun: str = NOUN_WEB) -> list[dict]:
@@ -286,7 +309,7 @@ def group_summary(records: list[dict], noun: str = NOUN_WEB) -> list[dict]:
     out: list[dict] = []
     for items in buckets.values():
         channel = str(items[0].get("channel") or items[0].get("channel_title") or "?")
-        scores = [int((r.get("analysis") or {}).get("scam_score", 0)) for r in items]
+        scores = [analysis_score(r.get("analysis") or {}) for r in items]
         total = len(items)
         flagged_posts = [r for r in items if _analysis_is_flagged(r)]
         flagged = len(flagged_posts)
@@ -295,9 +318,9 @@ def group_summary(records: list[dict], noun: str = NOUN_WEB) -> list[dict]:
         peak = max(scores) if scores else 0
 
         levels = Counter(_analysis_level(r) or UNANALYZED for r in items)
-        categories = Counter((r.get("analysis") or {}).get("scam_category_vi")
+        categories = Counter(analysis_category_vi(r.get("analysis") or {})
                              for r in flagged_posts
-                             if (r.get("analysis") or {}).get("scam_category_vi"))
+                             if analysis_category_vi(r.get("analysis") or {}))
         top_cat = categories.most_common(1)[0] if categories else None
 
         group_score = int(round(min(100.0,
@@ -446,8 +469,8 @@ def print_report(records: list[dict], sources: list[str] | None = None,
     """In báo cáo [1]–[5]: tổng quan, nhóm hành vi, top kênh, top bài, điểm theo group."""
     total = len(records)
     levels = Counter((r.get("analysis") or {}).get("level", "Normal") for r in records)
-    cats = Counter((r.get("analysis") or {}).get("scam_category_vi") for r in records
-                   if (r.get("analysis") or {}).get("scam_category_vi"))
+    cats = Counter(analysis_category_vi(r.get("analysis") or {}) for r in records
+                   if analysis_category_vi(r.get("analysis") or {}))
     channels = Counter(r["channel"] for r in records)
     groups = group_summary(records, noun=noun)
     line = "=" * width
@@ -473,11 +496,11 @@ def print_report(records: list[dict], sources: list[str] | None = None,
         print(f"    {('@' + ch):<30} {n:>3}  {'█' * n}")
 
     print("\n[4] TOP BÀI ĐĂNG NGHI NGỜ CAO NHẤT:")
-    for r in sorted(records, key=lambda x: -((x.get("analysis") or {}).get("scam_score", 0)))[:5]:
+    for r in sorted(records, key=lambda x: -analysis_score(x.get("analysis") or {}))[:5]:
         a = r.get("analysis") or {}
         extra = " | OCR" if r.get("ocr_text") else ""
-        print(f"    [{a.get('scam_score', 0):>3}/100 | {a.get('level', '?'):<10}] @{r.get('channel', '?')} "
-              f"({a.get('scam_category_vi') or 'không rõ nhóm'}){extra}")
+        print(f"    [{analysis_score(a):>3}/100 | {a.get('level', '?'):<10}] @{r.get('channel', '?')} "
+              f"({analysis_category_vi(a) or 'không rõ nhóm'}){extra}")
         if r.get("url"):
             print(f"        {r['url']}")
         print(f"        {(a.get('summary') or '')[:160]}")
@@ -735,7 +758,7 @@ def related_usernames(records: list[dict], keywords=None, include_channels: bool
         if record is not None:
             key = f"{record.get('channel')}/{record.get('message_id')}"
             row["_seen"].add(key)
-            score = int((record.get("analysis") or {}).get("scam_score", 0))
+            score = analysis_score(record.get("analysis") or {})
             if score >= row["max_score"]:
                 row["max_score"] = score
                 row["level"] = (record.get("analysis") or {}).get("level", "Normal")

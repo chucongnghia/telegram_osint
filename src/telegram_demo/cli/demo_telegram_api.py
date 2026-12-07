@@ -48,7 +48,7 @@ import sys
 from datetime import datetime, timezone
 
 # Bộ từ điển + chấm điểm dùng chung cho cả hai backend (chi tiết: analyzer.py)
-from ..analyzer import (NOUN_API, NOUN_WEB, RE_HASHTAG, USERNAME_RE, analyze,
+from ..analyzer import (NOUN_API, NOUN_WEB, RE_HASHTAG, USERNAME_RE, analysis_category_vi, analysis_score, analyze,
                       clean_text, group_summary as group_summary, json_path, json_payload, make_profile,
                       print_group_section as print_group_section, print_history, print_profile, print_report,
                       print_username_payload, print_username_section, resolve_json,
@@ -1052,8 +1052,8 @@ async def _run_watch(args, api_id: int, api_hash: str, bot: bool = False, *, sto
         if len(collected) - flushed >= WATCH_FLUSH_MESSAGES:
             await flush()
         a = rec["analysis"]
-        print(f"  [{a['scam_score']:>3}/100 | {a['level']:<10}] "
-              f"@{rec['channel']}/{rec['message_id']}  {a['scam_category_vi'] or '—'}")
+        print(f"  [{analysis_score(a):>3}/100 | {a['level']:<10}] "
+              f"@{rec['channel']}/{rec['message_id']}  {analysis_category_vi(a) or '—'}")
         snippet = " ".join((rec.get("text") or "").split())[:120]
         if snippet:
             print(f"        {snippet}")
@@ -1345,7 +1345,7 @@ async def run_async(args) -> int:
 
     # Sắp xếp SAU khi đã chấm điểm: bản cũ sắp xếp trong search_global() lúc
     # record còn chưa có khóa "analysis" nên thực chất không sắp xếp gì cả.
-    records.sort(key=lambda r: -((r.get("analysis") or {}).get("scam_score", 0)))
+    records.sort(key=lambda r: -analysis_score(r.get("analysis") or {}))
     out = write_json(args.out, records, "telethon-bot" if is_bot else "telethon",
                      noun=NOUN_API, extra=extra or None)
     if args.no_report:

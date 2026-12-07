@@ -680,7 +680,7 @@ chứng; kết luận pháp lý do con người quyết.
   (`1.500.000`) không bị nhận nhầm.
 - Điểm 0–100 → ba mức: `Normal` (“Thông thường”, <25), `Suspicious` (“Cần xem xét”, 25–59),
   `High-risk` (“Rủi ro cao”, ≥60); nhóm chính là nhóm hành động điểm cao nhất. Kết quả kèm
-  `evidence`, `requires_review`, `context` và phiên bản rubric. Khoá cũ `scam_score` /
+  `evidence`, `requires_review`, `context` và phiên bản rubric. `incitement_score` là khoá chuẩn; các khoá `scam_*` là bí danh đã deprecated. Khoá cũ `scam_score` /
   `scam_category_vi` vẫn được ghi để SQLite/dashboard cũ đọc được, nhưng ý nghĩa là **mức
   kêu gọi**, không phải mức lừa đảo. Điểm chỉ là **tín hiệu hỗ trợ rà soát**.
 

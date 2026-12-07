@@ -210,6 +210,30 @@ class TestGroupScoring(unittest.TestCase):
         self.assertEqual(g["flagged_ratio"], 0.5)
         self.assertEqual(g["verdict"], "Có dấu hiệu kêu gọi/kích động hành vi phạm pháp — ưu tiên người duyệt xem")
 
+    def test_nhom1_legacy_summary_and_report_match_canonical_keys(self):
+        records = NHOM1["posts"]
+        self.assertTrue(all(not any(key.startswith("incitement_") for key in post["analysis"])
+                            for post in records))
+        canonical = []
+        for post in records:
+            analysis = {key.replace("scam_", "incitement_", 1): value
+                        for key, value in post["analysis"].items()}
+            canonical.append({**post, "analysis": analysis})
+        self.assertEqual(group_summary(records), group_summary(canonical))
+        self.assertEqual(group_summary(records)[0]["group_score"], 8)
+        reports = []
+        for posts in (records, canonical):
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                analyzer.print_report(posts)
+            reports.append(output.getvalue())
+        self.assertEqual(reports[0], reports[1])
+        self.assertIn("[1] TỔNG QUAN: 1000 bài đăng", reports[0])
+        self.assertIn("Cần rà soát : 0.0%", reports[0])
+        top = max(records, key=lambda post: post["analysis"]["scam_score"])
+        self.assertIn(f"[{top['analysis']['scam_score']:>3}/100", reports[0])
+        self.assertIn(top["analysis"]["scam_category_vi"], reports[0])
+
     def test_repeat_text_compares_normalized_forms(self):
         records = [{"channel": "x", "text": text} for text in
                    ("Xin chào  Việt Nam", "XIN CHÀO\nViệt Nam", "xin chào việt nam")]

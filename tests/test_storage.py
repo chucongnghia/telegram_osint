@@ -70,6 +70,25 @@ class TestDatabase(unittest.TestCase):
         with Database(self.path) as again:
             self.assertEqual(again.stats()["runs"], 0)
 
+    def test_analysis_columns_accept_legacy_and_prefer_canonical_keys(self):
+        legacy = {"scam_score": 42, "scam_category": "threat",
+                  "scam_category_vi": "Đe doạ", "level": "Suspicious"}
+        canonical = {"incitement_score": 60, "incitement_category": "call_to_violence",
+                     "incitement_category_vi": "Kêu gọi bạo lực"}
+        for detail, expected in (
+            (legacy, (42, "Đe doạ")),
+            (canonical, (60, "Kêu gọi bạo lực")),
+            ({**legacy, **canonical}, (60, "Kêu gọi bạo lực")),
+            ({**legacy, "incitement_score": 0, "incitement_category_vi": ""}, (0, "")),
+        ):
+            with self.subTest(detail=detail):
+                run_id = self.db.save_payload({"posts": [post(analysis=detail)]})
+                row = self.db.conn.execute(
+                    "SELECT score,category,analysis_json FROM analyses WHERE run_id=?", (run_id,)).fetchone()
+                self.assertEqual((row["score"], row["category"]), expected)
+                self.assertEqual(json.loads(row["analysis_json"]), detail)
+                self.assertEqual(self.db.payload(run_id)["posts"][0]["analysis"], detail)
+
     def test_concurrent_writer_waits_for_transaction_and_preserves_both_runs(self):
         ready, write, attempted, done = (threading.Event() for _ in range(4))
         errors = []

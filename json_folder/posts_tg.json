@@ -167,6 +167,7 @@
         "ocr_done": false
       },
       "analysis": {
+        "incitement_score": 100,
         "scam_score": 100,
         "risk_score": 100,
         "level": "High-risk",
@@ -277,6 +278,7 @@
         "ocr_done": false
       },
       "analysis": {
+        "incitement_score": 88,
         "scam_score": 88,
         "risk_score": 88,
         "level": "High-risk",
@@ -383,6 +385,7 @@
         "ocr_done": false
       },
       "analysis": {
+        "incitement_score": 100,
         "scam_score": 100,
         "risk_score": 100,
         "level": "High-risk",
@@ -485,6 +488,7 @@
         "ocr_done": false
       },
       "analysis": {
+        "incitement_score": 68,
         "scam_score": 68,
         "risk_score": 68,
         "level": "High-risk",
@@ -577,6 +581,7 @@
         "ocr_done": false
       },
       "analysis": {
+        "incitement_score": 68,
         "scam_score": 68,
         "risk_score": 68,
         "level": "High-risk",
@@ -667,6 +672,7 @@
         "ocr_done": false
       },
       "analysis": {
+        "incitement_score": 54,
         "scam_score": 54,
         "risk_score": 54,
         "level": "Suspicious",
@@ -735,6 +741,7 @@
         "ocr_done": false
       },
       "analysis": {
+        "incitement_score": 32,
         "scam_score": 32,
         "risk_score": 32,
         "level": "Suspicious",
@@ -797,6 +804,7 @@
         "ocr_done": false
       },
       "analysis": {
+        "incitement_score": 35,
         "scam_score": 35,
         "risk_score": 35,
         "level": "Suspicious",
@@ -864,6 +872,7 @@
         "ocr_done": false
       },
       "analysis": {
+        "incitement_score": 32,
         "scam_score": 32,
         "risk_score": 32,
         "level": "Suspicious",
@@ -929,6 +938,7 @@
         "ocr_done": false
       },
       "analysis": {
+        "incitement_score": 0,
         "scam_score": 0,
         "risk_score": 0,
         "level": "Normal",
@@ -1001,6 +1011,7 @@
         "ocr_done": false
       },
       "analysis": {
+        "incitement_score": 0,
         "scam_score": 0,
         "risk_score": 0,
         "level": "Normal",
@@ -1051,6 +1062,7 @@
         "ocr_done": false
       },
       "analysis": {
+        "incitement_score": 0,
         "scam_score": 0,
         "risk_score": 0,
         "level": "Normal",
@@ -1103,6 +1115,7 @@
         "ocr_done": false
       },
       "analysis": {
+        "incitement_score": 0,
         "scam_score": 0,
         "risk_score": 0,
         "level": "Normal",
@@ -1173,6 +1186,7 @@
         "ocr_done": false
       },
       "analysis": {
+        "incitement_score": 0,
         "scam_score": 0,
         "risk_score": 0,
         "level": "Normal",
@@ -1234,6 +1248,7 @@
         "ocr_done": false
       },
       "analysis": {
+        "incitement_score": 0,
         "scam_score": 0,
         "risk_score": 0,
         "level": "Normal",
@@ -1286,6 +1301,7 @@
         "ocr_done": false
       },
       "analysis": {
+        "incitement_score": 0,
         "scam_score": 0,
         "risk_score": 0,
         "level": "Normal",
@@ -1338,6 +1354,7 @@
         "ocr_done": false
       },
       "analysis": {
+        "incitement_score": 0,
         "scam_score": 0,
         "risk_score": 0,
         "level": "Normal",

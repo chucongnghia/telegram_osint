@@ -37,6 +37,7 @@ from urllib.parse import parse_qs, quote, unquote, urlsplit
 import uuid
 import webbrowser
 
+from .analyzer import analysis_category_vi
 from .message_parts import attach_message_parts, message_kinds
 from .incitement import FLAGGED_LABELS, LABELS_VI, THRESHOLD_SUSPICIOUS
 from .time_range import parse_boundary
@@ -791,9 +792,7 @@ class DashboardApp:
             item["context"] = str(detail.get("context") or "")[:40]
             item["requires_review"] = bool(detail.get("requires_review"))
             item["rubric_version"] = str(detail.get("rubric_version") or "")[:80]
-            item["category_vi"] = str(
-                detail.get("incitement_category_vi") or detail.get("scam_category_vi") or ""
-            )[:80]
+            item["category_vi"] = analysis_category_vi(detail)[:80]
             signals = []
             for signal in detail.get("signals") or []:
                 if not isinstance(signal, dict):
@@ -817,7 +816,7 @@ class DashboardApp:
         return {"message": message, "analyses": analyses, "classifications": classifications, "entity": entity}
 
     def sources(self, conn):
-        # storage saves scam_category_vi in analyses.category (legacy key name).
+        # storage saves the Vietnamese analysis category in analyses.category.
         categories = tuple(LABELS_VI[label] for label in sorted(FLAGGED_LABELS))
         placeholders = ",".join("?" for _ in categories)
         return [dict(r) for r in conn.execute(f"""SELECT e.id,e.username,e.title,e.kind,e.namespace,COUNT(m.id) AS message_count,

@@ -1,4 +1,4 @@
-"""SQLite persistence for Telegram tools (stdlib only, independent of analyzer).
+"""SQLite persistence for Telegram tools (stdlib only).
 
 Each successful collection retains its JSON payload, subject to explicit deletion.
 Normalized tables support deduplication and queries; snapshots preserve old scores.
@@ -509,6 +509,9 @@ class Database:
     def save_payload(self, payload: dict | list, tool: str = "import", source: str = "",
                      import_key: str | None = None, analyzer_version: str = "unversioned") -> int:
         """Atomic run + normalized data. Never recompute historical analysis."""
+        # analyzer also uses storage to persist reports; import lazily to avoid a cycle.
+        from .analyzer import analysis_category_vi, analysis_score
+
         original_payload = payload
         if isinstance(payload, list):
             payload = {"posts": payload}
@@ -592,7 +595,7 @@ class Database:
                 analysis = post.get("analysis")
                 if isinstance(analysis, dict):
                     self.conn.execute("INSERT OR REPLACE INTO analyses VALUES(?,?,?,?,?,?,?)",
-                                      (rid, mid, analysis.get("scam_score"), analysis.get("level"), analysis.get("scam_category_vi"),
+                                      (rid, mid, analysis_score(analysis), analysis.get("level"), analysis_category_vi(analysis),
                                        analysis.get("analyzer_version") or payload.get("analyzer_version") or analyzer_version, dumps(analysis)))
             for group in payload.get("groups", []):
                 candidates = channel_namespaces.get(str(group.get("channel") or "").lower(), set())

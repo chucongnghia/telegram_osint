@@ -35,7 +35,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from ..analyzer import (NOUN_WEB, RE_HASHTAG, analyze, demo_posts, json_path, make_profile,
+from ..analyzer import (NOUN_WEB, RE_HASHTAG, analysis_score, analyze, demo_posts, json_path, make_profile,
                       clean_text, print_history, print_profile, print_report,
                       print_username_payload, print_username_section, resolve_json,
                       username_payload, write_json)
@@ -563,7 +563,7 @@ def _main() -> int:
     records = trim_range(records, getattr(args, "since_dt", None), getattr(args, "until_dt", None))
     for rec in records:
         rec["analysis"] = analyze(rec)
-    records.sort(key=lambda r: -((r.get("analysis") or {}).get("scam_score", 0)))
+    records.sort(key=lambda r: -analysis_score(r.get("analysis") or {}))
 
     for profile in profiles:
         print_profile(profile, records, noun=NOUN_WEB)

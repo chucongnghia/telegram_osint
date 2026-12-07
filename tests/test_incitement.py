@@ -485,12 +485,30 @@ class AnalyzerWiringTests(unittest.TestCase):
 
     def test_analyze_exposes_new_and_legacy_keys(self):
         analysis = analyze({"text": VIOLENCE, "channel": "k", "views": 1, "forwards": 0})
-        for key in ("scam_score", "risk_score", "level", "incitement_category",
+        for key in ("incitement_score", "scam_score", "risk_score", "level", "incitement_category",
                     "incitement_category_vi", "evidence", "context", "requires_review",
                     "rubric_version"):
             self.assertIn(key, analysis)
         self.assertEqual(analysis["scam_score"], analysis["risk_score"])
+        for suffix in ("score", "category", "category_vi"):
+            self.assertEqual(analysis[f"incitement_{suffix}"], analysis[f"scam_{suffix}"])
         self.assertIn("Kêu gọi", analysis["incitement_category_vi"])
+
+    def test_analysis_accessors_prefer_canonical_and_fall_back_to_legacy(self):
+        for accessor, suffix, canonical, legacy, default in (
+            (analyzer_module.analysis_score, "score", 25, 99, 0),
+            (analyzer_module.analysis_category, "category", "threat", "other", ""),
+            (analyzer_module.analysis_category_vi, "category_vi", "Đe doạ", "Khác", ""),
+        ):
+            with self.subTest(suffix=suffix):
+                new, old = f"incitement_{suffix}", f"scam_{suffix}"
+                self.assertEqual(accessor({}), default)
+                self.assertEqual(accessor({old: None}), default)
+                self.assertEqual(accessor({old: legacy}), legacy)
+                self.assertEqual(accessor({new: canonical}), canonical)
+                self.assertEqual(accessor({new: canonical, old: legacy}), canonical)
+                self.assertEqual(accessor({new: None, old: legacy}), legacy)
+                self.assertEqual(accessor({new: default, old: legacy}), default)
 
     def test_missing_analysis_is_not_counted_as_risk(self):
         """Thiếu kết quả chấm là chưa xét, không phải bằng chứng rủi ro."""
