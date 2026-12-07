@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 from contextlib import closing
 import inspect
+import hashlib
 import json
 import math
 import os
@@ -26,7 +27,10 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from uuid import uuid4
 
+from .analyzer import ANALYZER_VERSION, analyze
 from .storage import Database
+
+_ANALYZER_VERSION = ANALYZER_VERSION
 
 _ACTIVE = ("queued", "backfill", "watching", "pausing")
 _DELETE_TIMEOUT_SECONDS = 5
@@ -484,6 +488,7 @@ class WatchManager:
         # Reuse one local connection within this bounded turn, but commit each
         # individual payload before publishing its receipt. No transaction is
         # held over a network await, and cancellation closes the connection.
+        authors = {}
         with Database(row["database_path"]) as db:
             async for message in self._client.iter_messages(entity, **kwargs):
                 if not self._running(watch_id):
@@ -498,7 +503,8 @@ class WatchManager:
                 if posted < since:
                     self._update(watch_id, cursor=mid)
                 else:
-                    self._save(row, source, entity, message, posted, db)
+                    author = await self._author_for(message, entity, authors)
+                    self._save(row, source, entity, message, posted, db, author)
                 cursor = mid
         if not self._running(watch_id):
             return False
@@ -506,7 +512,29 @@ class WatchManager:
             self._update(watch_id, status="watching", phase="watching")
         return seen >= 100
 
-    def _save(self, row, source, entity, message, posted, db):
+    async def _author_for(self, message, entity, cache):
+        author = _author_of(message, entity)
+        if author or getattr(entity, "broadcast", False):
+            return author
+        if getattr(message, "sender", None) is not None:
+            return ""
+        key = getattr(message, "sender_id", None)
+        get_sender = getattr(message, "get_sender", None)
+        if key is None or not callable(get_sender):
+            return ""
+        if key not in cache:
+            try:  # Tên người gửi là phụ; lỗi mạng không được chặn việc lưu tin.
+                cache[key] = await get_sender()
+            except Exception:
+                cache[key] = None
+        person = cache[key]
+        if person is None or getattr(person, "id", None) == getattr(entity, "id", None):
+            return ""
+        name = " ".join(part for part in (getattr(person, "first_name", None),
+                                          getattr(person, "last_name", None)) if part).strip()
+        return name or str(getattr(person, "title", None) or getattr(person, "username", None) or "").strip()
+
+    def _save(self, row, source, entity, message, posted, db, author):
         # Synchronous by design: cancellation may interrupt a fetch but cannot
         # report 'paused' halfway through this data commit + checkpoint receipt.
         watch_id, mid = row["id"], int(message.id)
@@ -519,6 +547,7 @@ class WatchManager:
                   "peer_type": source["peer_type"], "entity_kind": source.get("kind") or "unknown",
                   "channel": username or str(entity.id),
                   "channel_title": str(getattr(entity, "title", None) or source.get("title") or ""),
+                  "author": author,
                   "text": text, "posted_at": posted.isoformat(), "collected_at": _now(),
                   "url": f"https://t.me/{username}/{mid}" if username else "",
                   "source": "telegram-api", "watch_id": watch_id,
@@ -526,6 +555,9 @@ class WatchManager:
                   "has_photo": has_photo, "has_video": has_video,
                   "media_types": media_types, "media_count": len(media_types),
                   "pipeline_status": {"collected": True, "downloaded": False}}
+        # Tin theo dõi cũng phải có điểm heuristic như tin thu thập qua CLI,
+        # nếu không bảng Tin nhắn hiện "Chưa chấm" dù quy tắc chạy cục bộ.
+        record["analysis"] = analyze(record)
         # Hold the collection write lock while checking source ownership. A
         # concurrent delete must not slip between this check and _entity's upsert.
         if not Path(row["database_path"]).is_file():
@@ -541,7 +573,8 @@ class WatchManager:
             raise _SourceMismatch()
         run_id = db.save_payload({"backend": "telethon-longterm-watch", "posts": [record]},
                                  tool="longterm-watch", source="longterm-watch",
-                                 import_key=f"longterm-watch:{watch_id}:{mid}")
+                                 import_key=f"longterm-watch:{watch_id}:{mid}",
+                                 analyzer_version=_ANALYZER_VERSION)
         # A crash replay may see an edited Telegram message. The import_key
         # intentionally retained the original run; display that saved text,
         # not a newer, uncommitted fetch presented as collection progress.
@@ -554,6 +587,21 @@ class WatchManager:
                 "UPDATE longterm_watches SET cursor=MAX(cursor,?),collected_count=collected_count+?,"
                 "last_message_at=?,last_message_id=?,last_text=?,updated_at=? WHERE id=?",
                 (mid, inserted, committed["posted_at"], mid, committed["text"][:500], _now(), watch_id))
+
+
+def _author_of(message, entity) -> str:
+    """Best-effort sender label from data Telegram already returned."""
+    author = str(getattr(message, "post_author", None) or "").strip()
+    if author:
+        return author
+    sender = getattr(message, "sender", None)
+    if sender is None:
+        return ""
+    if getattr(sender, "id", None) == getattr(entity, "id", None):
+        return str(getattr(entity, "title", None) or "") if getattr(entity, "broadcast", False) else ""
+    name = " ".join(part for part in (getattr(sender, "first_name", None),
+                                      getattr(sender, "last_name", None)) if part).strip()
+    return name or str(getattr(sender, "title", None) or getattr(sender, "username", None) or "").strip()
 
 
 class _SourceMismatch(ValueError):

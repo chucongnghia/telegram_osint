@@ -459,6 +459,31 @@ class DashboardTest(unittest.TestCase):
                 with self.assertRaises(ds.DashboardError):
                     self.app.messages(conn, ids=bad)
 
+    def test_message_ids_select_all_matches_filters_and_caps(self):
+        with self.app.read_db() as conn:
+            everything = self.app.message_ids(conn)
+            self.assertEqual(everything["total"], self.app.messages(conn)["total"])
+            self.assertEqual(len(everything["ids"]), everything["total"])
+            self.assertEqual(len(set(everything["ids"])), everything["total"])
+            self.assertFalse(everything["truncated"])
+            counted = self.app.messages(conn)["total"]
+            capped = self.app.message_ids(conn, limit=1)
+            self.assertEqual(len(capped["ids"]), 1)
+            self.assertEqual(capped["total"], counted)
+            self.assertTrue(capped["truncated"])
+            self.assertEqual(self.app.message_ids(conn, ids="1")["ids"], [1])
+            self.assertEqual(self.app.message_ids(conn, ids="1")["total"], 1)
+            for bad in ("0", "abc", "1,,x"):
+                with self.assertRaises(ds.DashboardError):
+                    self.app.message_ids(conn, ids=bad)
+        server = self.start_server()
+        auth = {"X-Dashboard-Token": json.loads(self.request(server, "GET", "/api/bootstrap")[2])["token"]}
+        status, _, raw = self.request(server, "GET", "/api/messages?db=test.sqlite3&ids_only=1&limit=nonsense", headers=auth)
+        self.assertEqual(status, 200, raw)
+        body = json.loads(raw)
+        self.assertEqual(set(body), {"ids", "total", "truncated"})
+        self.assertEqual(len(body["ids"]), body["total"])
+
     def start_server(self):
         server = self.app.create_server(0)
         thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -605,6 +630,36 @@ class DashboardTest(unittest.TestCase):
             self.assertFalse(detail["classifications"][1]["stale"])
             self.assertNotIn("DO_NOT_EXPOSE", json.dumps(detail))
 
+    def test_message_detail_projects_heuristic_signals_without_raw_json(self):
+        payload = {
+            "summary": "Nhóm chính: Đe doạ | Tín hiệu: Đe doạ",
+            "context": "reporting",
+            "requires_review": True,
+            "risk_score": 35,
+            "rubric_version": "incitement-v1:2026-11-21",
+            "incitement_category_vi": "Đe doạ",
+            "signals": [
+                {"label_vi": "Đe doạ", "points": 32.0, "matched": ["thanh toán"]},
+                {"label_vi": "<script>", "points": -5.4, "matched": ["nguồn tin"]},
+            ],
+            "evidence": ["câu dẫn chứng " * 100],
+        }
+        with Database(self.dbpath) as db:
+            db.conn.execute("UPDATE analyses SET analysis_json=? WHERE message_id=1",
+                            (json.dumps(payload, ensure_ascii=False),))
+            db.conn.commit()
+        with self.app.read_db() as conn:
+            detail = self.app.message_detail(conn, 1)
+        analysis = detail["analyses"][0]
+        self.assertEqual(analysis["summary"], payload["summary"])
+        self.assertEqual(analysis["category_vi"], "Đe doạ")
+        self.assertEqual(analysis["context"], "reporting")
+        self.assertTrue(analysis["requires_review"])
+        self.assertEqual([(s["label"], s["points"], s["matched"]) for s in analysis["signals"]],
+                         [("Đe doạ", 32.0, ["thanh toán"]), ("<script>", -5.4, ["nguồn tin"])])
+        self.assertNotIn("analysis_json", analysis)
+        self.assertNotIn("evidence", analysis)
+
     def test_stale_labels_error_filters_sources_and_text_bounds(self):
         with Database(self.dbpath) as db:
             db.conn.execute("UPDATE messages SET text=? WHERE id=1", ("edited text" * 2000,))
@@ -625,6 +680,53 @@ class DashboardTest(unittest.TestCase):
             self.classification(ClassifierStore(db), 2, "Tin thường", status="error")
         with self.app.read_db() as conn:
             self.assertEqual(self.app.messages(conn, label="error")["total"], 1)
+
+    def test_messages_expose_sender_and_tolerate_bad_record_json(self):
+        with Database(self.dbpath) as db:
+            row = db.conn.execute("SELECT id, record_json FROM messages ORDER BY id LIMIT 1").fetchone()
+            record = json.loads(row["record_json"] or "{}")
+            record["author"] = "Người gửi thử"
+            db.conn.execute("UPDATE messages SET record_json=? WHERE id=?", (json.dumps(record), row["id"]))
+            broken = db.conn.execute("SELECT id FROM messages ORDER BY id DESC LIMIT 1").fetchone()["id"]
+            if broken != row["id"]:
+                db.conn.execute("UPDATE messages SET record_json=? WHERE id=?", ("{not json", broken))
+            db.conn.commit()
+        with self.app.read_db() as conn:
+            item = self.app.messages(conn, ids=str(row["id"]))["items"][0]
+            self.assertEqual(item["sender"], "Người gửi thử")
+            self.assertNotIn("message_author", item)
+            self.assertNotIn("entity_kind", item)
+            if broken != row["id"]:
+                safe = self.app.messages(conn, ids=str(broken))["items"][0]
+                self.assertEqual(safe["sender"], "")
+
+    def test_message_kind_filter_matches_part_flags(self):
+        with self.app.read_db() as conn:
+            rows = self.app.messages(conn)["items"]
+            expected = {
+                "text": [row["id"] for row in rows if (row.get("text") or "").strip()],
+                "image": [row["id"] for row in rows if row.get("has_photo")],
+                "video": [row["id"] for row in rows if row.get("has_video")],
+            }
+            for kind, ids in expected.items():
+                with self.subTest(kind=kind):
+                    data = self.app.messages(conn, kind=kind)
+                    self.assertEqual(sorted(row["id"] for row in data["items"]), sorted(ids))
+                    self.assertEqual(data["total"], len(ids))
+                    self.assertEqual(sorted(self.app.message_ids(conn, kind=kind)["ids"]), sorted(ids))
+            for bad in ("audio", "Text", "1 OR 1=1"):
+                with self.assertRaises(ds.DashboardError):
+                    self.app.messages(conn, kind=bad)
+        server = self.start_server()
+        auth = {"X-Dashboard-Token": json.loads(self.request(server, "GET", "/api/bootstrap")[2])["token"]}
+        status, _, raw = self.request(server, "GET", "/api/messages?db=test.sqlite3&kind=image", headers=auth)
+        self.assertEqual(status, 200, raw)
+        self.assertEqual(json.loads(raw)["total"], len(expected["image"]))
+        status, _, raw = self.request(server, "GET", "/api/messages?db=test.sqlite3&ids_only=1&kind=video", headers=auth)
+        self.assertEqual(status, 200, raw)
+        self.assertEqual(sorted(json.loads(raw)["ids"]), sorted(expected["video"]))
+        status, _, _ = self.request(server, "GET", "/api/messages?db=test.sqlite3&kind=audio", headers=auth)
+        self.assertEqual(status, 400)
 
     def test_messages_source_filter_uses_entity_id_and_lists_sources(self):
         with self.app.read_db() as conn:
@@ -835,6 +937,17 @@ class DashboardTest(unittest.TestCase):
             self.assertIn(self.request(server, "GET", "/api/media?path=" + path)[0], (400, 403, 404))
         for path in ("/../main.py", "/%2e%2e/main.py", "/config/tg_api.json", "/.env"):
             self.assertEqual(self.request(server, "GET", path)[0], 404)
+
+    def test_classify_accepts_more_than_100_explicit_ids(self):
+        self.app.settings({"jev_key": "memory-key"})
+        ids = list(range(1, 151))
+        argv, params, _ = self.app.build_job("classify", None, {"message_ids": ids}, "id")
+        self.assertEqual(params["limit"], 150)
+        self.assertEqual(argv.count("--message-id"), 150)
+        with self.assertRaises(ds.DashboardError):
+            self.app.build_job("classify", None, {"message_ids": list(range(1, 5002))}, "id")
+        with self.assertRaises(ds.DashboardError):
+            self.app.build_job("classify", None, {"message_ids": [0]}, "id")
 
     def test_job_validation_fixed_argv_without_key(self):
         self.telegram_session()

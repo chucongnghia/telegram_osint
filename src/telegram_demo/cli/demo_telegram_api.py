@@ -363,6 +363,15 @@ def to_record(msg, entity) -> dict:
                     or "nguồn ẩn")
     username = getattr(entity, "username", None) or ""
     title = getattr(entity, "title", None) or username or str(getattr(entity, "id", ""))
+    author = getattr(msg, "post_author", None) or ""
+    if not author:
+        person = getattr(msg, "sender", None)
+        if person is not None and getattr(person, "id", None) != getattr(entity, "id", None):
+            author = (" ".join(part for part in (getattr(person, "first_name", None),
+                                                getattr(person, "last_name", None)) if part)
+                      or getattr(person, "title", None) or getattr(person, "username", None) or "")
+    if not author and getattr(entity, "broadcast", False):
+        author = title  # Kênh đăng bài dưới tên chính nó.
     peer_type = _peer_type(entity)
     identity = {"chat_id": getattr(entity, "id", None)}
     if peer_type:
@@ -382,7 +391,7 @@ def to_record(msg, entity) -> dict:
         "views": getattr(msg, "views", 0) or 0,
         "forwards": getattr(msg, "forwards", 0) or 0,
         "replies": (getattr(msg.replies, "replies", 0) if getattr(msg, "replies", None) else 0),
-        "author": title,
+        "author": author,
         "forwarded_from": fwd_name or None,
         "has_media": has_media,
         "media_types": kinds,

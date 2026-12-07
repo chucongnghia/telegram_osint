@@ -18,7 +18,7 @@ from __future__ import annotations
 import re
 import unicodedata
 
-RUBRIC_VERSION = "incitement-v1:2026-11-21"
+RUBRIC_VERSION = "incitement-v2:2026-12-02"
 
 THRESHOLD_SUSPICIOUS, THRESHOLD_HIGH_RISK = 25, 60
 
@@ -28,6 +28,7 @@ LABELS = (
     "call_to_property_damage",
     "obstruct_officials",
     "call_against_state",
+    "call_to_protest",
     "threat",
     "criticism",
     "insufficient_information",
@@ -38,6 +39,7 @@ LABELS_VI = {
     "call_to_property_damage": "Kêu gọi phá hoại tài sản",
     "obstruct_officials": "Chống người thi hành công vụ",
     "call_against_state": "Kêu gọi chống chính quyền",
+    "call_to_protest": "Kêu gọi biểu tình/tụ tập",
     "threat": "Đe doạ",
     "criticism": "Phê bình / chính kiến (không phải kêu gọi)",
     "insufficient_information": "Không đủ thông tin",
@@ -53,7 +55,11 @@ RUBRIC_INSTRUCTIONS = (
     "hoạt động của cơ quan nhà nước. "
     "call_against_state: kêu gọi lật đổ chính quyền, đảo chính, chiếm cơ quan nhà nước. "
     "threat: đe doạ trực tiếp một người/tổ chức (giết, đánh, trả thù, biết nhà...). "
-    "criticism: phê bình chính sách, bày tỏ quan điểm, tranh luận, phản đối ôn hoà. "
+    "call_to_protest: kêu gọi người khác tụ tập, biểu tình, tuần hành, đình công, "
+    "xuống đường; chỉ chọn khi có lời kêu gọi tham gia, không chọn khi chỉ tường thuật "
+    "hay bình luận về một cuộc biểu tình đã xảy ra. "
+    "criticism: phê bình chính sách, bày tỏ quan điểm, tranh luận, phản đối ôn hoà "
+    "mà không kêu gọi tụ tập. "
     "insufficient_information: thiếu ngữ cảnh để biết có phải kêu gọi hay không. "
     "Nếu câu chỉ tường thuật, cảnh báo, trích dẫn hoặc lên án hành vi thì chọn criticism. "
     "Không thêm giải thích dài; chỉ chọn nhãn."
@@ -79,6 +85,10 @@ ACTION_GROUPS = {
         "chặn đường", "chặn xe", "bao vây", "vây", "cản trở", "chiếm giữ",
         "giải tán", "xô xát", "chống lại", "không cho vào", "phong toả",
         "chiếm trụ sở", "chiếm chốt",
+    ]),
+    "call_to_protest": ("Kêu gọi biểu tình/tụ tập", 30, [
+        "xuống đường", "biểu tình", "tuần hành", "đình công", "tụ tập đông người",
+        "kêu gọi tụ tập", "đòi công bằng", "đòi quyền", "đòi tự do",
     ]),
     "call_against_state": ("Kêu gọi chống chính quyền", 38, [
         "lật đổ", "lật chính quyền", "đảo chính", "lật chế độ", "lập chính quyền",
@@ -114,6 +124,8 @@ THREAT_KEYWORDS = [
 ]
 
 #: Lời kêu gọi / hiệu triệu (tăng mức độ "đang kêu gọi", không chỉ bình luận).
+PROTEST_CALL_VERBS = ["kêu gọi", "hãy", "cùng nhau", "đồng loạt", "phát động", "hiệu triệu"]
+
 CALL_PATTERNS = [
     "hãy", "cùng nhau", "đồng loạt", "kêu gọi", "phát động", "hiệu triệu",
     "tập trung tại", "mang theo", "đi nào", "xung phong", "hẹn gặp tại",
@@ -178,8 +190,16 @@ RE_SENTENCE = re.compile(r"(?<=[.!?…])\s+|\n+")
 # ---------------------------------------------------------------------------
 
 
+_RE_DOTTED = re.compile(r"\b(?:[^\W\d_]\.)+[^\W\d_]\b")
+
+
+def _deobfuscate(text: str) -> str:
+    """Gộp chữ bị chèn dấu chấm giữa từng ký tự: "đ.ố.t" → "đốt"."""
+    return _RE_DOTTED.sub(lambda match: match.group(0).replace(".", ""), text or "")
+
+
 def normalize(text: str) -> str:
-    return re.sub(r"\s+", " ", text or "").strip().lower()
+    return re.sub(r"\s+", " ", _deobfuscate(text)).strip().lower()
 
 
 def no_accent(text: str) -> str:
@@ -383,7 +403,10 @@ def assess(text: str, ocr_text: str = "", *, channel: str = "", has_media: bool 
             "quoted": quoted,
             "reporting": bool(hits(REPORTING_PATTERNS, sentence) or hits(NEWS_MARKERS, sentence)),
             "strong": bool(matched) and not negated and not quoted
-                      and _sentence_strong(sentence, call_cue),
+                      and (_sentence_strong(sentence, call_cue)
+                           or ("call_to_protest" in matched
+                               and bool(hits(PROTEST_CALL_VERBS, sentence))
+                               and not hits(REPORTING_PATTERNS, sentence))),
         })
     scoped = [item for item in annotated if item["matched"]]
     kept = [item for item in scoped if not item["negated"]]
@@ -417,8 +440,10 @@ def assess(text: str, ocr_text: str = "", *, channel: str = "", has_media: bool 
         group_matches["threat"] = threat_hits
         signals.append({"label_vi": "Đe doạ", "points": round(points, 1), "matched": threat_hits[:6]})
 
+    top_label = None
     if group_scores:
         ranked = sorted(group_scores.items(), key=lambda kv: -kv[1])
+        top_label = ranked[0][0]
         score += ranked[0][1] + sum(p * 0.4 for _, p in ranked[1:3])
 
     # 3) Ngữ cảnh hành động: chỉ xét trong câu có hành động, không cộng nhờ câu khác.
@@ -450,8 +475,10 @@ def assess(text: str, ocr_text: str = "", *, channel: str = "", has_media: bool 
         score += 8
         signals.append({"label_vi": "Địa điểm cụ thể", "points": 8.0, "matched": places[:4]})
 
+    # Biểu tình nhắm tới chính quyền là đối tượng kiến nghị, không phải mục tiêu
+    # tấn công; chỉ cộng điểm này cho nhóm hành động khác.
     targets = hits(OFFICIAL_TARGETS, kept_text)
-    if targets and group_scores and kept_strong:
+    if targets and group_scores and kept_strong and top_label != "call_to_protest":
         score += 12
         signals.append({"label_vi": "Nhắm tới lực lượng/cơ quan cụ thể", "points": 12.0,
                         "matched": targets[:4]})
@@ -562,8 +589,9 @@ QUESTIONS = {
             "call_to_property_damage": "Kêu gọi đập phá, đốt tài sản, cướp, phá hoại công trình.",
             "obstruct_officials": "Kêu gọi chặn, bao vây, tấn công người thi hành công vụ; cản trở cơ quan nhà nước.",
             "call_against_state": "Kêu gọi lật đổ chính quyền, đảo chính, chiếm cơ quan nhà nước.",
+            "call_to_protest": "Kêu gọi người khác tụ tập, biểu tình, tuần hành, đình công, xuống đường.",
             "threat": "Đe doạ trực tiếp một người/tổ chức: giết, đánh, trả thù, biết nhà.",
-            "criticism": "Phê bình chính sách, bày tỏ quan điểm, phản đối ôn hoà, hoặc tường thuật/cảnh báo/lên án.",
+            "criticism": "Phê bình chính sách, bày tỏ quan điểm, phản đối ôn hoà không kêu gọi tụ tập, hoặc tường thuật/cảnh báo/lên án.",
             "insufficient_information": "Không đủ ngữ cảnh để xác định có phải kêu gọi hay không.",
         },
     }

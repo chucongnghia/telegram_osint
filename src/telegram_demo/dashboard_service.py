@@ -530,16 +530,27 @@ class DashboardApp:
             a.score,a.level,a.category AS heuristic_category,""" + classification + """,
             CASE WHEN instr(m.record_json,'"video"')>0 THEN 1 ELSE 0 END AS has_video,
             CASE WHEN instr(m.record_json,'"photo"')>0 OR instr(m.record_json,'"image"')>0 THEN 1 ELSE 0 END AS has_photo,
-            m.url,e.namespace FROM messages m JOIN entities e ON e.id=m.entity_id
+            m.url,e.namespace,e.kind AS entity_kind,
+            CASE WHEN json_valid(m.record_json) THEN NULLIF(json_extract(m.record_json,'$.author'),'') END AS message_author
+            FROM messages m JOIN entities e ON e.id=m.entity_id
             LEFT JOIN analyses a ON a.message_id=m.id AND a.run_id=(SELECT MAX(a2.run_id) FROM analyses a2 WHERE a2.message_id=m.id)""" + join
 
-    def messages(self, conn, query="", label="", level="", limit=20, offset=0, username="", ids="", source=""):
+    @staticmethod
+    def _message_id_select(conn):
+        """Same joins as the page query but only the message id, for select-all."""
+        tables = DashboardApp._tables(conn)
+        join = ""
+        if "message_classifications" in tables:
+            join = " LEFT JOIN message_classifications c ON c.id=(SELECT MAX(c2.id) FROM message_classifications c2 WHERE c2.message_row_id=m.id)"
+        return """SELECT m.id FROM messages m JOIN entities e ON e.id=m.entity_id
+            LEFT JOIN analyses a ON a.message_id=m.id AND a.run_id=(SELECT MAX(a2.run_id) FROM analyses a2 WHERE a2.message_id=m.id)""" + join
+
+    def _message_filters(self, conn, query="", label="", level="", username="", ids="", source="", base=None, kind=""):
+        """Build the shared WHERE clause so page rows and selection ids never drift."""
         query = _text(query, "từ khoá", 256)
         label = _text(label, "nhãn", 80)
         level = _text(level, "mức độ", 80)
-        _integer(limit, "limit", 1, 100)
-        _integer(offset, "offset", 0, 10000000)
-        base = self._message_select(conn)
+        base = base or self._message_select(conn)
         where, args = ["instr(m.search_text,?)>0"], [search_text(query)]
         username = _text(username, "nguồn", 256).lstrip("@")
         if username:
@@ -565,6 +576,16 @@ class DashboardApp:
         if level:
             where.append("a.level=?")
             args.append(level)
+        kind = _text(kind, "loại tin nhắn", 10).strip()
+        if kind:
+            if kind == "text":
+                where.append("trim(coalesce(m.text,''))<>''")
+            elif kind == "image":
+                where.append("(instr(m.record_json,'\"photo\"')>0 OR instr(m.record_json,'\"image\"')>0)")
+            elif kind == "video":
+                where.append("instr(m.record_json,'\"video\"')>0")
+            else:
+                raise DashboardError("Loại tin nhắn phải là text, image hoặc video.")
         if ids:
             wanted = []
             for token in str(ids).split(","):
@@ -578,12 +599,21 @@ class DashboardApp:
                 raise DashboardError("ids cần từ 1 đến 100 ID.")
             where.append("m.id IN (" + ",".join("?" * len(wanted)) + ")")
             args.extend(wanted)
-        sql = base + " WHERE " + " AND ".join(where)
+        return base + " WHERE " + " AND ".join(where), args
+
+    def messages(self, conn, query="", label="", level="", limit=20, offset=0, username="", ids="", source="", kind=""):
+        _integer(limit, "limit", 1, 100)
+        _integer(offset, "offset", 0, 10000000)
+        sql, args = self._message_filters(conn, query, label, level, username, ids, source, kind=kind)
         total = conn.execute("SELECT COUNT(*) FROM (" + sql + ")", args).fetchone()[0]
         rows = [dict(r) for r in conn.execute(sql + " ORDER BY m.posted_at DESC,m.id DESC LIMIT ? OFFSET ?", [*args, limit, offset])]
         for row in rows:
             row["url"] = _safe_url(row["url"])
             row["classification_stale"] = bool(row["classification_stale"])
+            author = row.pop("message_author", "") or ""
+            entity_kind = row.pop("entity_kind", "") or ""
+            # Channels post as themselves; groups need a real sender or nothing.
+            row["sender"] = author or (row["channel"] if entity_kind in ("channel", "bot") else "")
         attach_message_parts(conn, rows)
         sources = [dict(r) for r in conn.execute(
             """SELECT e.id,COALESCE(NULLIF(e.title,''),e.username,'') AS title,e.username,e.kind
@@ -591,6 +621,14 @@ class DashboardApp:
                ORDER BY title COLLATE NOCASE,e.id LIMIT 1001""")]
         return {"items": rows, "total": total, "limit": limit, "offset": offset,
                 "sources": sources[:1000], "sources_truncated": len(sources) > 1000}
+
+    def message_ids(self, conn, query="", label="", level="", username="", ids="", source="", limit=5000, kind=""):
+        """Select every message matching the filters, capped so one click stays bounded."""
+        sql, args = self._message_filters(conn, query, label, level, username, ids, source, self._message_id_select(conn), kind)
+        total = conn.execute("SELECT COUNT(*) FROM (" + sql + ")", args).fetchone()[0]
+        rows = conn.execute(sql + " ORDER BY m.posted_at DESC,m.id DESC LIMIT ?", [*args, limit + 1]).fetchall()
+        wanted = [int(row[0]) for row in rows[:limit]]
+        return {"ids": wanted, "total": total, "truncated": len(rows) > limit}
 
     @staticmethod
     def _message_attachment(conn, message_id, kind=None):
@@ -707,7 +745,37 @@ class DashboardApp:
         message["classification_stale"] = bool(message["classification_stale"])
         attach_message_parts(conn, [message])
         entity = dict(conn.execute("SELECT e.id,e.username,e.title,e.kind,e.namespace,e.peer_type,e.telegram_id,e.first_seen,e.last_seen FROM entities e JOIN messages m ON e.id=m.entity_id WHERE m.id=?", (message_id,)).fetchone())
-        analyses = [dict(r) for r in conn.execute("SELECT run_id,score,level,category,analyzer_version FROM analyses WHERE message_id=? ORDER BY run_id DESC LIMIT 100", (message_id,))]
+        analyses = []
+        for raw in conn.execute(
+                "SELECT run_id,score,level,category,analyzer_version,analysis_json FROM analyses "
+                "WHERE message_id=? ORDER BY run_id DESC LIMIT 100", (message_id,)):
+            item = {key: raw[key] for key in ("run_id", "score", "level", "category", "analyzer_version")}
+            try:
+                detail = json.loads(raw["analysis_json"] or "{}")
+            except (TypeError, ValueError):
+                detail = {}
+            if not isinstance(detail, dict):
+                detail = {}
+            item["summary"] = str(detail.get("summary") or "")[:400]
+            item["context"] = str(detail.get("context") or "")[:40]
+            item["requires_review"] = bool(detail.get("requires_review"))
+            item["rubric_version"] = str(detail.get("rubric_version") or "")[:80]
+            item["category_vi"] = str(
+                detail.get("incitement_category_vi") or detail.get("scam_category_vi") or ""
+            )[:80]
+            signals = []
+            for signal in detail.get("signals") or []:
+                if not isinstance(signal, dict):
+                    continue
+                points = signal.get("points")
+                matched = [str(term)[:80] for term in signal.get("matched") or [] if isinstance(term, str)]
+                signals.append({
+                    "label": str(signal.get("label_vi") or signal.get("label") or "")[:80],
+                    "points": points if isinstance(points, (int, float)) and not isinstance(points, bool) else None,
+                    "matched": matched[:6],
+                })
+            item["signals"] = signals[:10]
+            analyses.append(item)
         classifications = []
         if "message_classifications" in self._tables(conn):
             current = conn.execute("SELECT text FROM messages WHERE id=?", (message_id,)).fetchone()[0]
@@ -1500,16 +1568,17 @@ class DashboardApp:
             argv += ["--session", p["session"]]
         elif kind == "classify":
             self._require_jev()
-            p["limit"] = _integer(p.get("limit", 10), "limit", 1, 100)
             ids = p.get("message_ids", [])
-            if not isinstance(ids, list) or len(ids) > 100:
-                raise DashboardError("message_ids phải là danh sách tối đa 100 ID số.")
+            if not isinstance(ids, list) or len(ids) > 5000:
+                raise DashboardError("message_ids phải là danh sách tối đa 5000 ID số.")
             clean_ids = []
             for value in ids:
                 if not isinstance(value, int) or isinstance(value, bool) or value < 1:
                     raise DashboardError("message_ids chỉ nhận ID số nguyên dương.")
                 clean_ids.append(value)
-            p["limit"] = len(clean_ids) if clean_ids else p["limit"]
+            # Chọn tin nhắn giới hạn số lượng ở giao diện, nên danh sách ID
+            # tường minh không bị cắt thêm bởi hạn mức mặc định 100.
+            p["limit"] = len(clean_ids) if clean_ids else _integer(p.get("limit", 10), "limit", 1, 100)
             argv = ["classify", *dbflag, "run", "--limit", str(p["limit"])]
             for mid in clean_ids:
                 argv += ["--message-id", str(mid)]
@@ -2230,11 +2299,14 @@ class DashboardApp:
                         if route == "/api/overview":
                             result = app.overview(conn)
                         elif route == "/api/messages":
-                            try:
-                                limit, offset = int(q.get("limit", "20")), int(q.get("offset", "0"))
-                            except ValueError:
-                                raise DashboardError("limit/offset phải là số nguyên.") from None
-                            result = app.messages(conn, q.get("query", ""), q.get("label", ""), q.get("level", ""), limit, offset, q.get("username", ""), q.get("ids", ""), q.get("source", ""))
+                            if q.pop("ids_only", "") == "1":
+                                result = app.message_ids(conn, q.get("query", ""), q.get("label", ""), q.get("level", ""), q.get("username", ""), q.get("ids", ""), q.get("source", ""), kind=q.get("kind", ""))
+                            else:
+                                try:
+                                    limit, offset = int(q.get("limit", "20")), int(q.get("offset", "0"))
+                                except ValueError:
+                                    raise DashboardError("limit/offset phải là số nguyên.") from None
+                                result = app.messages(conn, q.get("query", ""), q.get("label", ""), q.get("level", ""), limit, offset, q.get("username", ""), q.get("ids", ""), q.get("source", ""), q.get("kind", ""))
                         elif re.fullmatch(r"/api/messages/[1-9][0-9]{0,12}", route):
                             result = app.message_detail(conn, int(route.rsplit("/", 1)[1]))
                         elif route == "/api/sources":

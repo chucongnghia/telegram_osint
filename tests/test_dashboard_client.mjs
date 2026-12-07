@@ -12,9 +12,11 @@ assert(sharedFieldRule.includes('--control-width: 280px') && sharedFieldRule.inc
 assert(styles.includes('.field:has(> input[type=number]) { --control-width: 112px; }'), 'numeric inputs use a short width');
 assert(styles.includes('.field { grid-template-columns: 112px minmax(0,1fr); gap: 10px; }'), 'phone layouts retain side-by-side labels without a fixed desktop width');
 assert(!styles.includes('.field { display: flex; flex-direction: column'), 'shared fields no longer stack labels above inputs');
-assert(styles.includes('.message-table { table-layout: fixed; min-width: 1000px; }'), 'message columns reserve space for content and processing actions');
-assert(styles.includes('.message-table th:nth-child(1) { width: 12%; }') && styles.includes('.message-table th:nth-child(3) { width: 35%; }'), 'source column stays narrow so message content gets the widest share');
-assert(styles.includes('.message-table th:nth-child(5) { width: 8%; }'), 'heuristic column keeps its full header readable');
+assert(styles.includes('.message-table { table-layout: fixed; min-width: 1080px; }'), 'message columns reserve space for selection, sender and content');
+assert(styles.includes('.message-table th:nth-child(1) { width: 7%; }') && styles.includes('.message-table th:nth-child(2) { width: 12%; }') && styles.includes('.message-table th:nth-child(3) { width: 10%; }') && styles.includes('.message-table th:nth-child(5) { width: 29%; }'), 'selection, source and sender stay narrow so message content gets the widest share');
+assert(styles.includes('background-position: 19px center') && styles.includes('width: 40px; height: 24px'), 'checkboxes render as DSH-style switches');
+assert(styles.includes('.message-table th:nth-child(7) { width: 7%; }'), 'heuristic column keeps its full header readable');
+assert(!styles.includes('th:nth-child(7) { width: 16%; }') || !styles.includes('Thao tác'), 'the actions column is gone');
 assert(styles.includes('.message-table { table-layout: auto; min-width: 0; }'), 'mobile message cards do not retain the desktop table width');
 console.log('PASS compact horizontal fields and bounded multipart table/mobile layout');
 const removedControls = new Set(['#global-search', '#global-query', '#database-select', '#refresh-button']);
@@ -128,13 +130,14 @@ const context = vm.createContext({
     if (deleteWatch && options.method === 'POST' && responseStatus === 200) {
       fixtures.watches = { ...fixtures.watches, items: fixtures.watches.items.filter(item => item.id !== deleteWatch[1]) };
     }
+    const selectAll = pathname === '/api/messages' && options.method !== 'POST' && new URL(url).searchParams.get('ids_only') === '1';
     const payload = options.method === 'POST'
       ? (deleteWatch ? { deleted: true, id: deleteWatch[1] } : key === 'delete-source'
         ? { deleted: { entity: { username: 'alpha' }, messages: 3, classifications: 2 }, stats: {} }
         : key === 'delete-message'
           ? { deleted: { message_id: 9, entity_id: 1, messages: 1, classifications: 1 }, stats: {} }
           : { job: { id: 'new-job', status: 'queued', kind: 'collect' } })
-      : fixtures[key];
+      : selectAll ? { ids: [1, 7, 8], total: 3, truncated: false } : fixtures[key];
     return {
       ok: responseStatus === 200, status: responseStatus,
       json: async () => responseStatus === 200 ? payload : { error: responseError, code: 'fixture_error' },
@@ -159,8 +162,10 @@ vm.runInContext(source.replace(/^export (?=(?:async )?function)/gm, '') + `
     workspaceTab, activateWorkspaceTab, handleWorkspaceTabKeydown, rememberMediaDrafts, restoreMediaDrafts, route, loadView, bindShell,
     mediaDefaults, saveMediaDefaults, mediaDefaultsSummary, analyzeBatchForm, collectAnalyzeParams,
     collectRunPanel, openAnalyzeBatch, closeAnalyzeBatch, syncAnalyzeBatch,
-    messageAnalysisForm, openMessageAnalysis,
-    mediaLibrary, mediaLibraryControls, changeMediaLibrarySource,
+    messageAnalysisForm, openMessageAnalysis, messageAnalysisLegend,
+    toggleMessageSelection, selectedMessageIds, selectAllMessages, clearMessageSelection,
+    deleteSelectedMessages, classifySelectedMessages, openSelectedMedia, updateMessageSelection, messageSelectionPanel,
+    mediaLibrary, mediaLibraryControls, changeMediaLibrarySource, heuristicPanel,
     watchCard, watchTimeline, watchPanel, watchCreateForm, openWatchCreate, closeWatchCreate,
     submitWatchCreate, changeWatchState, pollWatches, scheduleWatchPoll, stopWatchPoll,
   };`, context, { filename: 'dashboard/app.js' });
@@ -190,6 +195,7 @@ const newLabels = [
   'Kêu gọi phá hoại tài sản',
   'Chống người thi hành công vụ',
   'Kêu gọi chống chính quyền',
+  'Kêu gọi biểu tình/tụ tập',
   'Đe doạ',
   'Phê bình / chính kiến (không phải kêu gọi)',
   'Không đủ thông tin',
@@ -226,10 +232,33 @@ const filterForm = form('messages-filter', [['query', 'canh bao'], ['source', '7
 location.hash = '#overview';
 await client.submitForm({ target: filterForm, preventDefault() {} });
 assert.equal(location.hash, '#messages?query=canh+bao&source=7', 'the filter sends the chosen source id and drops empty fields');
+const kindSelectHtml = rendered.Messages.match(/<select id="messages-kind"[\s\S]*?<\/select>/)?.[0] || '';
+assert(kindSelectHtml, 'messages offer a native type list');
+for (const value of ['Mọi loại', 'value="text"', 'value="image"', 'value="video"']) {
+  assert(kindSelectHtml.includes(value), `type list includes ${value}`);
+}
+const kindForm = form('messages-filter', [['query', ''], ['source', ''], ['label', ''], ['level', ''], ['kind', 'image']]);
+location.hash = '#overview';
+await client.submitForm({ target: kindForm, preventDefault() {} });
+assert.equal(location.hash, '#messages?kind=image', 'the type filter is sent as kind and empty fields are dropped');
+client.state.params = new URLSearchParams('kind=image');
+const mixedRow = client.messageRows([{ id: 5, channel: 'kenh', text: 'caption chỉ ở phần chữ', has_photo: 1 }]);
+assert(!mixedRow.includes('caption chỉ ở phần chữ'), 'the image filter hides the caption part');
+assert(mixedRow.includes('message-type--image'), 'the image filter keeps the image part');
+client.state.params = new URLSearchParams('kind=video');
+const videoOnly = client.messageRows([{ id: 6, channel: 'kenh', text: 'caption', has_video: 1 }]);
+assert(!videoOnly.includes('message-type--text'), 'the video filter hides non-video parts');
+client.state.params = new URLSearchParams();
 client.state.params = new URLSearchParams();
 console.log('PASS Jev label filters expose all seven incitement labels');
 assert.deepEqual([...client.messageRows([message]).matchAll(/<td\b[^>]*data-label="([^"]+)"/g)].map(match => match[1]),
-  ['Nguồn', 'Loại', 'Nội dung', 'Jev', 'Heuristic', 'Thời gian', 'Chi tiết']);
+  ['Chọn', 'Nguồn', 'Người gửi', 'Loại', 'Nội dung', 'Jev', 'Heuristic', 'Thời gian']);
+assert(!client.messageRows([message]).includes('data-action="delete-message"'), 'row-level actions are gone');
+assert(client.messageRows([message]).includes('data-action="select-message"'), 'every message keeps a selection checkbox');
+const senderRow = client.messageRows([{ id: 31, channel: 'kenh', sender: '<script id=pwn>', text: 'x' }]);
+assert(senderRow.includes('data-label="Người gửi"') && senderRow.includes('&lt;script id=pwn&gt;') && !senderRow.includes('<script id=pwn>'), 'sender is escaped in its own column');
+const unknownSender = client.messageRows([{ id: 32, channel: 'kenh', text: 'x' }]);
+assert(unknownSender.includes('Không rõ'), 'missing sender falls back to a clear label');
 for (const [value, expected] of [
   ['/home/kali/recon/demo/data/telegram.sqlite', 'telegram.sqlite'],
   ['C:\\Users\\local\\runs.json', 'runs.json'],
@@ -901,7 +930,7 @@ assert(control(collectionHtml, 'collect-global-limit').includes('max="1000"'));
 assert(collectionHtml.includes('Không có nguồn mới phù hợp'));
 assert(collectionHtml.includes('chỉ hiện nguồn mới'));
 assert(collectionHtml.includes('Chưa chọn nguồn nào — tìm theo từ khóa rồi thêm.'));
-assert(collectionHtml.includes('data-action="collect-selected" disabled'));
+assert(/data-action="collect-selected"[^>]*disabled/.test(collectionHtml), 'empty selection disables the collect icon button');
 assert(!collectionHtml.includes('Chưa cấu hình api_id/api_hash'), 'configured API hides the settings note');
 const searchForm = form('collect-search', [['keyword', ' tin tức '], ['limit', '25'], ['backend', 'web'], ['session', 'obsolete-session']]);
 const requestsBeforeSearch = requests.length;
@@ -952,7 +981,7 @@ assert(sourcesHtml.includes('class="collect-source-limit"'));
 assert(sourcesHtml.includes('data-collect-source="alpha"') && sourcesHtml.includes('data-collect-source="beta"'));
 assert(control(sourcesHtml, 'collect-source-limit-0').includes('value="777"'));
 assert(control(sourcesHtml, 'collect-source-limit-1').includes('value="777"'));
-assert(sourcesHtml.includes('Thu thập đã chọn (2)'));
+assert(sourcesHtml.includes('aria-label="Thu thập 2 nguồn đã chọn"') && sourcesHtml.includes('data-action="collect-selected"'));
 assert(!sourcesHtml.includes('data-action="collect-selected" disabled'));
 assert(sourcesHtml.includes('data-action="collect-remove"') && sourcesHtml.includes('data-username="alpha"'));
 assert(control(sourcesHtml, 'collect-range-since').includes('type="date"') && control(sourcesHtml, 'collect-range-since').includes('data-collect-range="since"'), 'collection range offers a from-date');
@@ -968,7 +997,8 @@ assert(sourceRowHtml.includes('data-action="delete-source"'), 'sources offer a d
 assert(sourceRowHtml.includes('data-id="7"') && sourceRowHtml.includes('data-count="12"'), 'delete action carries the entity id and message count');
 assert(sourceRowHtml.includes('Xóa nguồn'));
 const messageRowHtml = client.messageRows([{ id: 9, channel: 'alpha', text: 'x', has_photo: 0 }]);
-assert(messageRowHtml.includes('data-action="delete-message"') && messageRowHtml.includes('data-id="9"'), 'messages offer a delete action');
+assert(messageRowHtml.includes('data-action="select-message"') && messageRowHtml.includes('data-id="9"'), 'messages offer a selection checkbox');
+assert(!messageRowHtml.includes('data-action="delete-message"'), 'row delete moved into the selection actions');
 client.state.db = 'fixture.db';
 const requestsBeforeDelete = requests.length;
 const deleteSourceTarget = { dataset: { action: 'delete-source', id: '7', label: 'alpha', count: '12' }, disabled: false, tagName: 'BUTTON' };
@@ -977,13 +1007,71 @@ await client.handleAction({ target: deleteSourceTarget });
 const deleteSourceRequest = requests.slice(requestsBeforeDelete).find((request) => request.options.method === 'POST' && request.url.pathname === '/api/delete-source');
 assert(deleteSourceRequest, 'deleting a source posts to the delete endpoint');
 assert.deepEqual(JSON.parse(deleteSourceRequest.options.body), { db: 'fixture.db', entity_id: 7 });
+client.state.messageSelection = new Set([9]);
 const requestsBeforeMessageDelete = requests.length;
-const deleteMessageTarget = { dataset: { action: 'delete-message', id: '9' }, disabled: false, tagName: 'BUTTON' };
-deleteMessageTarget.closest = (selector) => selector === '[data-action]' ? deleteMessageTarget : null;
-await client.handleAction({ target: deleteMessageTarget });
+const previousConfirm = context.window.confirm;
+context.window.confirm = () => true;
+await client.deleteSelectedMessages({ disabled: false });
+context.window.confirm = previousConfirm;
 const deleteMessageRequest = requests.slice(requestsBeforeMessageDelete).find((request) => request.options.method === 'POST' && request.url.pathname === '/api/delete-message');
-assert(deleteMessageRequest, 'deleting a message posts to the delete endpoint');
+assert(deleteMessageRequest, 'the batch delete posts to the delete endpoint');
 assert.deepEqual(JSON.parse(deleteMessageRequest.options.body), { db: 'fixture.db', id: 9 });
+assert.equal(client.state.messageSelection.size, 0, 'a finished batch clears the selection');
+
+// Selection: select-all follows the active filters, then batch actions post once per batch.
+client.state.params = new URLSearchParams('source=7');
+let requestsBeforeSelectAll = requests.length;
+await client.selectAllMessages();
+const selectAllRequest = requests.slice(requestsBeforeSelectAll).find((request) => request.url.pathname === '/api/messages' && request.url.searchParams.get('ids_only') === '1');
+assert(selectAllRequest, 'select-all asks the server for every matching id');
+assert.equal(selectAllRequest.url.searchParams.get('source'), '7', 'select-all keeps the active filters');
+assert.equal(selectAllRequest.url.searchParams.get('offset'), null, 'select-all ignores pagination');
+assert.deepEqual([...client.state.messageSelection], [1, 7, 8]);
+const selectionPanelHtml = client.messageSelectionPanel();
+assert(selectionPanelHtml.includes('Đã chọn 3 tin nhắn'));
+for (const action of ['batch-analyze-image', 'batch-analyze-video', 'batch-classify', 'batch-delete', 'batch-clear']) {
+  assert(selectionPanelHtml.includes(`data-action="${action}"`), `selection panel offers ${action}`);
+}
+client.state.messageSelection = new Set([1, 7, 8]);
+requestsBeforeSelectAll = requests.length;
+context.window.confirm = () => true;
+await client.classifySelectedMessages({ disabled: false });
+const classifyJob = requests.slice(requestsBeforeSelectAll).find((request) => request.options.method === 'POST' && request.url.pathname === '/api/jobs');
+assert(classifyJob, 'batch classification posts one job');
+assert.deepEqual(JSON.parse(classifyJob.options.body).params, { message_ids: [1, 7, 8], limit: 3 });
+assert.equal(client.state.messageSelection.size, 0, 'batch classification clears the selection');
+client.state.messageSelection = new Set(Array.from({ length: 101 }, (_, index) => index + 1));
+requestsBeforeSelectAll = requests.length;
+await client.classifySelectedMessages({ disabled: false });
+const bigClassify = requests.slice(requestsBeforeSelectAll).find((request) => request.options.method === 'POST' && request.url.pathname === '/api/jobs');
+assert(bigClassify, 'more than 100 messages still posts one classification job');
+assert.equal(JSON.parse(bigClassify.options.body).params.message_ids.length, 101, 'every selected id is sent');
+assert.deepEqual([...client.messageSelectionPanel().matchAll(/disabled/g)], [], 'the selection panel offers unlimited analysis and classification');
+client.state.messageSelection = new Set([4, 5]);
+client.openMessageAnalysis([4, 5], 'video', null);
+assert.deepEqual(client.state.messageAnalysis.ids, [4, 5]);
+assert(client.messageAnalysisLegend([4, 5]).includes('2 tin đã chọn'));
+client.state.messageSelection.clear();
+client.state.params = new URLSearchParams();
+context.window.confirm = previousConfirm;
+const heuristicHtml = client.heuristicPanel([{
+  run_id: 630, score: 35, level: 'Suspicious', category: 'threat', category_vi: 'Đe doạ',
+  summary: 'Nhóm chính: Đe doạ | Tín hiệu: Đe doạ', context: 'reporting', requires_review: true,
+  rubric_version: 'incitement-v1:2026-11-21', analyzer_version: 'sha256:20b03572b030c85f01e09c92cd62ecd721a56c',
+  signals: [{ label: 'Đe doạ', points: 32.0, matched: ['thanh toán'] },
+            { label: 'Kêu gọi bạo lực', points: 8.4, matched: ['đánh'] },
+            { label: '<script id=pwn>', points: -5.4, matched: ['nguồn tin'] }],
+}, { run_id: 600, score: 0, level: 'Normal', category: null }]);
+assert(heuristicHtml.includes('35') && heuristicHtml.includes('điểm'), 'heuristic shows the score');
+assert(heuristicHtml.includes('Cần xem xét') && heuristicHtml.includes('Đe doạ'), 'heuristic shows level and category');
+assert(heuristicHtml.includes('+32,0') && heuristicHtml.includes('khớp: “thanh toán”'), 'heuristic explains points and matched terms');
+assert(heuristicHtml.includes('−5,4'), 'negative penalties are shown as deductions');
+assert(heuristicHtml.includes('Cách tính:'), 'heuristic explains how the score is computed');
+assert(heuristicHtml.includes('1 lần phân tích trước'), 'older analyses stay available as a short history');
+assert(!heuristicHtml.includes('<pre'), 'heuristic does not dump raw JSON');
+assert(!heuristicHtml.includes('"risk_score"') && !heuristicHtml.includes('analyzer_version":'), 'no JSON keys in the panel');
+assert(!heuristicHtml.includes('<script id=pwn>'), 'signal labels are escaped');
+assert(client.heuristicPanel([]).includes('chưa có phân tích heuristic'), 'missing analysis has a clear message');
 console.log('PASS delete source and message actions post the expected payloads');
 
 console.log('PASS collection panels, search job payload, and global per-source limits');
@@ -1304,9 +1392,8 @@ assert(client.needsClassification({ classification_status: 'error' }));
 assert(client.needsClassification({ classification_status: 'success', classification_stale: true }));
 assert(!client.needsClassification({ classification_status: 'success' }));
 const unlabelledRow = client.messageRows([{ id: 9, channel: 'kenh', text: 'Tin A', score: 0, level: 'Normal' }]);
-assert(unlabelledRow.includes('data-action="classify-message"'), 'unlabelled message offers classification');
-const labelledRow = client.messageRows([{ id: 10, channel: 'kenh', text: 'Tin B', score: 0, level: 'Normal', classification_status: 'success' }]);
-assert(!labelledRow.includes('data-action="classify-message"'), 'labelled message hides the action');
+assert(client.needsClassification({ id: 9, text: 'Tin A' }), 'unlabelled text still needs classification');
+assert(!unlabelledRow.includes('data-action="classify-message"'), 'classification moved into the selection actions');
 assert(JSON.stringify(client.classifyMessageParams(11)) === JSON.stringify({ message_ids: [11], limit: 1 }));
 
 // Media workspaces reuse the accessible collection tab contract without rebuilding forms.
@@ -1616,7 +1703,7 @@ console.log('PASS message/video Jev actions, explicit confirmation, budgets, res
   assert.equal(rows.length, 3);
   for (const [index, kind, ownContent] of [[0, 'text', 'CAPTION_ONLY'], [1, 'image', 'OCR_ONLY'], [2, 'video', 'VISION_ONLY']]) {
     assert(rows[index].includes(`data-part-type="${kind}"`) && rows[index].includes(ownContent));
-    assert.equal((rows[index].match(/data-label=/g) || []).length, 7);
+    assert.equal((rows[index].match(/data-label=/g) || []).length, 8);
     if (index > 0) {
       assert(!rows[index].includes('CAPTION_ONLY') && !rows[index].includes('Đe doạ'), 'media rows do not inherit caption or text Jev label');
       assert(!rows[index].includes('98'), 'whole-message heuristic is not assigned to a part');
@@ -1776,7 +1863,7 @@ for (const request of requests.filter((item) => item.options.method === 'POST' &
   const panel = client.collectRunPanel();
   assert(panel.includes('data-action="collect-selected"'), 'collect-only button stays available');
   assert(panel.includes('data-action="collect-analyze"'), 'combined button is offered next to it');
-  assert(panel.includes('Thu thập &amp; phân tích (2)') || panel.includes('Thu thập & phân tích (2)'), 'combined button shows the source count');
+  assert(panel.includes('Thu thập &amp; phân tích 2 nguồn đã chọn'), 'combined icon button names the source count for screen readers');
 
   client.openAnalyzeBatch();
   const dialogHtml = document.querySelector('#analyze-batch-content').innerHTML;

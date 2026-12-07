@@ -132,7 +132,7 @@ class ClassifierTests(unittest.TestCase):
         self.assertEqual(len(self.store.candidates(backend_key=self.backend, run_id=self.run_id)), 1)
         self.assertEqual(len(self.store.candidates(backend_key=self.backend, message_ids=[items[0]["message_row_id"]])), 1)
         with self.assertRaises(ValueError):
-            self.store.candidates(backend_key=self.backend, limit=1001)
+            self.store.candidates(backend_key=self.backend, limit=5001)
 
     def test_results_filters_bound(self):
         self.save()
@@ -289,6 +289,47 @@ class ClassifierTests(unittest.TestCase):
         self.assertIsNone(row["label"])
         self.assertEqual(row["error_code"], "auth")
         self.assertEqual(len(self.store.candidates(backend_key=JevClient().backend_key)), 1)
+
+    def test_classify_run_also_scores_heuristic(self):
+        from telegram_demo.analyzer import ANALYZER_VERSION, analyze
+        from telegram_demo.jev_client import JevClient
+        response = {"model": "jev-1.14.0", "answers": {"classification": {
+            "type": "choice", "choice": "call_to_violence", "confidence": 0.9,
+            "probabilities": {key: (0.9 if key == "call_to_violence" else 0.1 / (len(LABELS) - 1)) for key in LABELS}}}}
+        with patch.object(JevClient, "ask", return_value=response):
+            self.assertEqual(self.call("run", "--model", "jev-latest")[0], 0)
+        rows = self.db.conn.execute(
+            "SELECT a.score,a.level,a.analyzer_version,r.tool,r.backend FROM analyses a "
+            "JOIN runs r ON r.id=a.run_id ORDER BY a.run_id DESC").fetchall()
+        expected = analyze({"text": "Cam kết lãi 30% mỗi ngày. Chuyển tiền ngay."})
+        self.assertEqual(rows[0][0], expected["scam_score"])
+        self.assertEqual(rows[0][1], expected["level"])
+        self.assertEqual(rows[0][2], ANALYZER_VERSION)
+        self.assertEqual(rows[0][3:], ("classify", "local-heuristic"))
+
+    def test_heuristic_runs_even_when_jev_fails(self):
+        from telegram_demo.jev_client import JevClient, JevError
+        with patch.object(JevClient, "ask", side_effect=JevError("auth", "redacted")):
+            self.assertEqual(self.call("run")[0], 1)
+        self.assertEqual(self.store.results()[0]["status"], "error")
+        self.assertEqual(self.db.conn.execute(
+            "SELECT COUNT(*) FROM analyses a JOIN runs r ON r.id=a.run_id "
+            "WHERE r.backend='local-heuristic'").fetchone()[0], 1)
+
+    def test_classify_existing_label_still_rescores_heuristic(self):
+        from telegram_demo.jev_client import JevClient
+        from telegram_demo.jev_client import JevClient
+        row_id = self.item()["message_row_id"]
+        self.save(backend_key=JevClient(model="jev-latest").backend_key)
+        before = self.db.conn.execute(
+            "SELECT COUNT(*) FROM analyses a JOIN runs r ON r.id=a.run_id "
+            "WHERE r.backend='local-heuristic'").fetchone()[0]
+        with patch.object(JevClient, "ask", side_effect=AssertionError("cached label; no model call")):
+            self.assertEqual(self.call("run", "--model", "jev-latest", "--message-id", row_id)[0], 0)
+        after = self.db.conn.execute(
+            "SELECT COUNT(*) FROM analyses a JOIN runs r ON r.id=a.run_id "
+            "WHERE r.backend='local-heuristic'").fetchone()[0]
+        self.assertEqual(after, before + 1)
 
     def test_dry_run_no_network_no_inference_records(self):
         from telegram_demo.jev_client import JevClient

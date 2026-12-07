@@ -15,6 +15,7 @@ const LABELS = Object.freeze({
   call_to_property_damage: 'Kêu gọi phá hoại tài sản',
   obstruct_officials: 'Chống người thi hành công vụ',
   call_against_state: 'Kêu gọi chống chính quyền',
+  call_to_protest: 'Kêu gọi biểu tình/tụ tập',
   threat: 'Đe doạ',
   criticism: 'Phê bình / chính kiến (không phải kêu gọi)',
   insufficient_information: 'Không đủ thông tin',
@@ -24,6 +25,7 @@ const LABEL_TONES = Object.freeze({
   call_to_property_damage: 'danger',
   obstruct_officials: 'warning',
   call_against_state: 'danger',
+  call_to_protest: 'warning',
   threat: 'danger',
   criticism: 'blue',
   insufficient_information: 'neutral',
@@ -59,7 +61,7 @@ const state = {
   bootstrap: null, db: '', view: 'overview', params: new URLSearchParams(),
   controller: null, revision: 0, jobs: [], pollTimer: null, polling: false,
   expandedJobs: new Map(), selectedVideo: '', videos: null, selectedImage: '', images: null, drawerTrigger: null, drawerRevision: 0,
-  messageAnalysis: null, analysisTrigger: null,
+  messageAnalysis: null, analysisTrigger: null, messageSelection: new Set(), messageSelecting: false,
   watches: null, watchesDb: '', watchTimer: null, watchPolling: false, watchError: '',
   watchCreate: null, watchTrigger: null, watchActions: new Set(),
   collectSources: [], collectRange: { since: '', until: '', sinceTime: '', untilTime: '' }, searchResults: [], searchJobId: '', linkedJobId: '', resultsLoaded: false,
@@ -94,6 +96,8 @@ export function icon(name, size = 20) {
     message: '<path d="M21 11.5a8.5 8.5 0 0 1-8.5 8.5H4l-2 2v-10A8.5 8.5 0 0 1 10.5 3h2A8.5 8.5 0 0 1 21 11.5Z"/><path d="M7 9h9M7 13h6"/>',
     sources: '<rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><path d="M14 17.5h7m-3.5-3.5v7"/>',
     scan: '<path d="M8 3H3v5m13-5h5v5M3 16v5h5m13-5v5h-5M8 12l3 3 5-6"/>',
+    collect: '<path d="M12 3v9m0 0 3.5-3.5M12 12 8.5 8.5"/><path d="M4 12.5 6 9h12l2 3.5V17a3 3 0 0 1-3 3H7a3 3 0 0 1-3-3v-4.5Z"/>',
+    'collect-analyze': '<path d="M13.5 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h3"/><path d="M13.5 3v5H19"/><path d="M8 8.5h3.5M8 12h2.5"/><circle cx="15.5" cy="15" r="3.5"/><path d="m18.2 17.7 2.3 2.3"/>',
     alert: '<path d="m12 3 10 18H2L12 3Z"/><path d="M12 9v5m0 3h.01"/>',
     search: '<circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/>',
     inbox: '<path d="m4 4-2 12v4h20v-4L20 4H4Z"/><path d="M2 15h6l2 3h4l2-3h6"/>',
@@ -127,8 +131,12 @@ function demoBadge(namespace) { return namespace === 'demo' ? badge('Dữ liệu
 function panel(title, subtitle, content, action = '') {
   return `<section class="panel"><div class="panel-header"><div><h2 class="panel-title">${esc(title)}</h2>${subtitle ? `<p class="panel-subtitle">${esc(subtitle)}</p>` : ''}</div>${action}</div><div class="panel-body">${content}</div></section>`;
 }
-function button(label, action, extra = '', primary = false, variant = '') {
-  return `<button type="button" class="btn ${primary ? 'btn--primary' : 'btn--secondary'}${variant ? ` ${esc(variant)}` : ''}" data-action="${esc(action)}" ${extra}>${esc(label)}</button>`;
+function button(label, action, extra = '', primary = false, variant = '', raw = false) {
+  return `<button type="button" class="btn ${primary ? 'btn--primary' : 'btn--secondary'}${variant ? ` ${esc(variant)}` : ''}" data-action="${esc(action)}" ${extra}>${raw ? label : esc(label)}</button>`;
+}
+function iconAction(action, name, label, disabled = '', primary = false) {
+  const text = name === 'collect' ? 'Thu thập' : 'Thu thập & phân tích';
+  return `<button type="button" class="collect-icon-button${primary ? ' collect-icon-button--primary' : ''}" data-action="${esc(action)}" aria-label="${esc(label)}" title="${esc(label)}" ${disabled}><span class="collect-icon-button__icon">${icon(name, 30)}</span><span class="collect-icon-button__label">${esc(text)}</span></button>`;
 }
 function empty(title, description, action = '') {
   return `<div class="empty-state"><div class="empty-icon">${icon('inbox', 28)}</div><h3>${esc(title)}</h3><p>${esc(description)}</p>${action}</div>`;
@@ -327,29 +335,117 @@ function messagePartActions(message, part) {
       processing += `<button type="button" class="icon-button" data-action="classify-message-part" data-id="${id}" data-part-type="${kind}" data-analysis-id="${aid}" data-analysis-status="${esc(part.analysis_status)}" title="Phân loại riêng phần ${MESSAGE_TYPES[part.kind]}" aria-label="Phân loại phần ${MESSAGE_TYPES[part.kind]} của tin ${id}">${icon('scan', 18)}</button>`;
     }
   }
-  return `<div class="row-actions">${processing}<button type="button" class="icon-button icon-button--danger" data-action="delete-message" data-id="${id}" title="Xóa toàn bộ tin và các phần" aria-label="Xóa toàn bộ tin ${id}">${icon('trash', 18)}</button><button type="button" class="icon-button" data-action="message" data-id="${id}" data-part-type="${kind}" aria-label="Xem phần ${MESSAGE_TYPES[part.kind]} của tin ${id}">${icon('arrow', 18)}</button></div>`;
+  return `<div class="row-actions">${processing}<button type="button" class="icon-button icon-button--danger" data-action="delete-message" data-id="${id}" title="Xóa toàn bộ tin và các phần" aria-label="Xóa toàn bộ tin ${id}">${icon('trash', 18)}</button></div>`;
+}
+function messageSelected(id) { return state.messageSelection.has(Number(id)); }
+function messageSelectBox(message) {
+  const id = Number(message.id);
+  return `<input type="checkbox" class="message-select" data-action="select-message" data-id="${esc(id)}"${messageSelected(id) ? ' checked' : ''} aria-label="Chọn tin ${esc(id)}">`;
 }
 function messageRows(items) {
+  const only = state.params.get('kind') || '';
   return list(items).flatMap((message) => {
-    const parts = messageParts(message);
-    return parts.map((part) => {
+    const parts = messageParts(message).filter((part) => !only || part.kind === only);
+    const selected = messageSelected(message.id);
+    return parts.map((part, index) => {
       const content = String(part.content || ''), notice = messagePartNotice(part);
       const heuristic = part.kind === 'text' && parts.length === 1 ? `<span class="risk-score">${number(message.score)}</span><div class="source-meta">${esc(levelLabel(message.level))}</div>` : '<span class="muted" title="Điểm heuristic cũ thuộc toàn tin, không gán cho từng phần">—</span>';
-      return `<tr data-message-id="${esc(message.id)}" data-part-type="${esc(part.kind)}"${state.highlightAll || state.highlightIds?.has(Number(message.id)) ? ' class="row-highlight"' : ''}>
+      const classes = [state.highlightAll || state.highlightIds?.has(Number(message.id)) ? 'row-highlight' : '', selected ? 'row-selected' : ''].filter(Boolean).join(' ');
+      const detail = content
+        ? `<button type="button" class="row-button" data-action="message" data-id="${esc(message.id)}" data-part-type="${part.kind}">${esc(content.slice(0, 400))}${content.length > 400 || part.content_truncated ? '…' : ''}</button>`
+        : `<button type="button" class="row-button row-button--empty" data-action="message" data-id="${esc(message.id)}" data-part-type="${part.kind}">Xem phần này</button>`;
+      return `<tr data-message-id="${esc(message.id)}" data-part-type="${esc(part.kind)}"${classes ? ` class="${classes}"` : ''}${selected ? ' aria-selected="true"' : ''}>
+        <td data-label="Chọn" class="select-cell">${index === 0 ? messageSelectBox(message) : ''}</td>
         <td data-label="Nguồn"><div class="source-name">${esc(message.channel || message.username || 'Không rõ nguồn')}</div><div class="source-meta">${esc(message.username ? `@${String(message.username).replace(/^@/, '')}` : '')} ${demoBadge(message.namespace)}</div><span class="message-origin">Tin #${esc(message.id)}${parts.length > 1 ? ` · ${parts.length} phần` : ''}</span></td>
+        <td data-label="Người gửi" class="sender-cell">${message.sender ? `<span class="sender-name" title="${esc(message.sender)}">${esc(message.sender)}</span>` : '<span class="muted" title="Tin thu trước khi lưu người gửi; thu thập lại nguồn để điền.">Không rõ</span>'}</td>
         <td data-label="Loại"><span class="message-type message-type--${part.kind}">${MESSAGE_TYPES[part.kind]}</span></td>
-        <td data-label="Nội dung" class="text-cell">${content ? `<button type="button" class="row-button" data-action="message" data-id="${esc(message.id)}" data-part-type="${part.kind}">${esc(content.slice(0, 400))}${content.length > 400 || part.content_truncated ? '…' : ''}</button>` : ''}${notice ? `<div class="part-notice${part.status === 'error' ? ' part-notice--error' : ''}" role="status">${esc(notice)}</div>` : ''}${part.provider ? `<span class="part-provider">${esc(part.provider)}</span>` : ''}</td>
+        <td data-label="Nội dung" class="text-cell">${detail}${notice ? `<div class="part-notice${part.status === 'error' ? ' part-notice--error' : ''}" role="status">${esc(notice)}</div>` : ''}${part.provider ? `<span class="part-provider">${esc(part.provider)}</span>` : ''}</td>
         <td data-label="Jev">${labelBadge(part.label, part.classification_stale ? 'stale' : part.classification_status)}${part.classification_model ? `<div class="source-meta">${esc(part.classification_model)}</div>` : ''}</td>
         <td data-label="Heuristic">${heuristic}</td>
         <td data-label="Thời gian" class="source-meta">${esc(date(message.posted_at || message.collected_at))}</td>
-        <td data-label="Chi tiết">${messagePartActions(message, part)}</td>
       </tr>`;
     });
   }).join('');
 }
 function messageTable(items) {
   if (!list(items).length) return empty('Chưa có tin nhắn phù hợp', 'Thử bộ lọc khác hoặc thu thập một nguồn công khai.', button('Thu thập dữ liệu', 'collect'));
-  return `<div class="table-wrap"><table class="data-table message-table"><thead><tr><th scope="col">Nguồn</th><th scope="col">Loại</th><th scope="col">Nội dung tin nhắn</th><th scope="col">Kết quả Jev</th><th scope="col">Heuristic</th><th scope="col">Thời gian</th><th scope="col"><span class="muted">Thao tác</span></th></tr></thead><tbody>${messageRows(items)}</tbody></table></div><p class="message-parts-note">Mỗi dòng là một phần của tin gốc. Ảnh hiển thị OCR; video hiển thị mô tả của mô hình. Chưa trích xuất không đồng nghĩa an toàn.</p>`;
+  return `<div class="table-wrap"><table class="data-table message-table"><thead><tr><th scope="col" class="select-cell"><span class="muted">Chọn</span></th><th scope="col">Nguồn</th><th scope="col">Người gửi</th><th scope="col">Loại</th><th scope="col">Nội dung tin nhắn</th><th scope="col">Kết quả Jev</th><th scope="col">Heuristic</th><th scope="col">Thời gian</th></tr></thead><tbody>${messageRows(items)}</tbody></table></div>`;
+}
+function messageSelectionPanel() {
+  const count = state.messageSelection.size;
+  if (!count) return '';
+  return `<div class="message-selection-card"><div class="message-selection-head"><strong>Đã chọn ${number(count)} tin nhắn</strong><span class="muted">Áp dụng cho toàn bộ tin đang chọn, kể cả tin ở trang khác.</span></div><div class="quick-actions">${button('Phân tích ảnh', 'batch-analyze-image')}${button('Phân tích video', 'batch-analyze-video')}${button('Phân loại', 'batch-classify')}${button('Xóa', 'batch-delete', '', false, 'btn--danger')}${button('Bỏ chọn', 'batch-clear')}</div></div>`;
+}
+function updateMessageSelection() {
+  const slot = $('#message-selection');
+  if (slot) slot.innerHTML = messageSelectionPanel();
+  $$('#view-root tr[data-message-id]').forEach((row) => {
+    const on = state.messageSelection.has(Number(row.dataset.messageId));
+    row.classList.toggle('row-selected', on);
+    if (on) row.setAttribute('aria-selected', 'true'); else row.removeAttribute('aria-selected');
+  });
+  $$('#view-root .message-select').forEach((box) => { box.checked = state.messageSelection.has(Number(box.dataset.id)); });
+}
+function toggleMessageSelection(id, on) {
+  const value = Number(id);
+  if (!Number.isSafeInteger(value) || value < 1) return;
+  if (on === undefined) on = !state.messageSelection.has(value);
+  if (on) state.messageSelection.add(value); else state.messageSelection.delete(value);
+  updateMessageSelection();
+}
+function selectedMessageIds() {
+  return [...state.messageSelection].sort((a, b) => a - b);
+}
+async function selectAllMessages() {
+  if (state.messageSelecting) return;
+  const params = new URLSearchParams(state.params);
+  params.delete('limit'); params.delete('offset'); params.delete('ids'); params.delete('highlight');
+  params.set('ids_only', '1');
+  state.messageSelecting = true;
+  try {
+    const data = await api(`messages?${params}`);
+    state.messageSelection = new Set(list(data.ids).map(Number).filter((id) => Number.isSafeInteger(id) && id > 0));
+    updateMessageSelection();
+    toast(`Đã chọn ${number(state.messageSelection.size)} tin${data.truncated ? ' (tối đa 5000 tin đầu)' : ''}.`);
+  } catch (error) {
+    if (error.name !== 'AbortError') showPageError(error);
+  } finally { state.messageSelecting = false; }
+}
+function clearMessageSelection() {
+  state.messageSelection.clear();
+  updateMessageSelection();
+}
+async function deleteSelectedMessages(trigger) {
+  const ids = selectedMessageIds();
+  if (!ids.length) return;
+  if (!window.confirm(`Xóa ${number(ids.length)} tin nhắn đã chọn cùng phân loại Jev của chúng?\nKhông thể hoàn tác.`)) return;
+  if (trigger) trigger.disabled = true;
+  let removed = 0, failed = 0;
+  try {
+    for (const id of ids) {
+      try { await api('delete-message', { method: 'POST', db: false, body: { db: state.db, id } }); removed += 1; }
+      catch { failed += 1; }
+    }
+    state.messageSelection.clear();
+    toast(`Đã xóa ${number(removed)} tin${failed ? `, ${number(failed)} tin lỗi` : ''}.`, failed > 0);
+    await loadView();
+  } finally { if (trigger) trigger.disabled = false; }
+}
+async function classifySelectedMessages(trigger) {
+  const ids = selectedMessageIds();
+  if (!ids.length) return;
+  if (!window.confirm(`Gửi ${number(ids.length)} tin tới Jev để phân loại?\nCó thể phát sinh chi phí: tối đa ${number(ids.length)} yêu cầu.`)) return;
+  if (trigger) trigger.disabled = true;
+  try {
+    await createJob('classify', { message_ids: ids, limit: ids.length });
+    state.messageSelection.clear();
+  } finally { if (trigger) trigger.disabled = false; }
+}
+function openSelectedMedia(kind, trigger) {
+  const ids = selectedMessageIds();
+  if (!ids.length) return;
+  if (ids.length > 20 && !window.confirm(`Gửi ${ids.length} tác vụ phân tích ${kind === 'video' ? 'video' : 'ảnh'}?\nMỗi tin một tác vụ, có thể gọi mô hình và phát sinh chi phí.`)) return;
+  openMessageAnalysis(ids, kind, trigger);
 }
 // The chart uses current Jev labels only. Missing, stale and failed results are not labels.
 const LABEL_COLORS = Object.freeze(['#c44e52', '#d97a36', '#b58a17', '#a94f70', '#487fa8', '#31827c', '#7a8793']);
@@ -500,7 +596,7 @@ async function renderMessages(signal) {
   const total = Number(data.total) || 0, offset = Number(data.offset ?? params.get('offset')) || 0;
   const currentLabel = state.params.get('label') || '';
   const tabs = [['', 'Tất cả'], ...Object.entries(LABELS)].map(([value, label]) => `<button type="button" class="filter-tab${currentLabel === value ? ' active' : ''}" data-action="label-filter" data-label="${value}" aria-pressed="${currentLabel === value}">${label}</button>`).join('');
-  return `<div class="section-stack">${panel('Kho tin nhắn', `${number(total)} tin nhắn phù hợp`, `<form id="messages-filter" class="toolbar" data-form="messages-filter">${field('messages-query', 'Tìm nội dung', textInput('messages-query', 'query', state.params.get('query') || '', 'type="search" maxlength="256" placeholder="Nội dung hoặc từ khóa"'))}${field('messages-source', 'Tên nguồn', messageSourceSelect(data))}${field('messages-label', 'Nhãn Jev text', `<select id="messages-label" name="label">${selectOptions([['', 'Mọi nhãn'], ...Object.entries(LABELS), ['unclassified', 'Chưa phân loại'], ['error', 'Lỗi phân loại']], currentLabel)}</select>`)}${field('messages-level', 'Mức heuristic', `<select id="messages-level" name="level">${selectOptions([['', 'Mọi mức'], ...Object.entries(LEVEL_LABELS)], state.params.get('level') || '')}</select>`)}<button type="submit" class="btn btn--secondary">${icon('search', 18)} Lọc tin nhắn</button></form><div class="filter-tabs" aria-label="Bộ lọc nhãn Jev">${tabs}</div>${messageTable(data.items)}<div class="pagination"><span class="muted">${total ? `${number(offset + 1)}–${number(Math.min(offset + list(data.items).length, total))}` : '0'} / ${number(total)} tin nhắn</span><div class="quick-actions">${button('Trang trước', 'page', `data-offset="${Math.max(0, offset - 20)}"${offset === 0 ? ' disabled' : ''}`)}${button('Trang sau', 'page', `data-offset="${offset + 20}"${offset + 20 >= total ? ' disabled' : ''}`)}</div></div>`)}${info('Heuristic là điểm theo quy tắc. Nhãn Jev là tín hiệu cần người duyệt, không phải kết luận pháp lý. Cả hai đều không xác nhận một cá nhân vi phạm pháp luật.')}</div>`;
+  return `<div class="section-stack">${panel('Kho tin nhắn', `${number(total)} tin nhắn phù hợp`, `<form id="messages-filter" class="toolbar" data-form="messages-filter">${field('messages-query', 'Tìm nội dung', textInput('messages-query', 'query', state.params.get('query') || '', 'type="search" maxlength="256" placeholder="Nội dung hoặc từ khóa"'))}${field('messages-source', 'Tên nguồn', messageSourceSelect(data))}${field('messages-label', 'Nhãn Jev text', `<select id="messages-label" name="label">${selectOptions([['', 'Mọi nhãn'], ...Object.entries(LABELS), ['unclassified', 'Chưa phân loại'], ['error', 'Lỗi phân loại']], currentLabel)}</select>`)}${field('messages-level', 'Mức heuristic', `<select id="messages-level" name="level">${selectOptions([['', 'Mọi mức'], ...Object.entries(LEVEL_LABELS)], state.params.get('level') || '')}</select>`)}${field('messages-kind', 'Loại tin', `<select id="messages-kind" name="kind">${selectOptions([['', 'Mọi loại'], ['text', 'Văn bản'], ['image', 'Ảnh'], ['video', 'Video']], state.params.get('kind') || '')}</select>`)}<span class="toolbar-actions"><button type="submit" class="btn btn--secondary">${icon('search', 18)} Lọc tin nhắn</button><button type="button" class="btn btn--secondary" data-action="select-all-messages">Chọn toàn bộ tin nhắn</button></span></form><div class="filter-tabs" aria-label="Bộ lọc nhãn Jev">${tabs}</div><div id="message-selection" class="message-selection"></div>${messageTable(data.items)}<div class="pagination"><span class="muted">${total ? `${number(offset + 1)}–${number(Math.min(offset + list(data.items).length, total))}` : '0'} / ${number(total)} tin nhắn</span><div class="quick-actions">${button('Trang trước', 'page', `data-offset="${Math.max(0, offset - 20)}"${offset === 0 ? ' disabled' : ''}`)}${button('Trang sau', 'page', `data-offset="${offset + 20}"${offset + 20 >= total ? ' disabled' : ''}`)}</div></div>`)}${info('Heuristic là điểm theo quy tắc. Nhãn Jev là tín hiệu cần người duyệt, không phải kết luận pháp lý. Cả hai đều không xác nhận một cá nhân vi phạm pháp luật.')}</div>`;
 }
 function sourceCollectHandle(item) {
   const username = typeof item.username === 'string' ? item.username.trim() : '';
@@ -727,7 +823,7 @@ function collectRunPanel() {
   const sources = list(state.collectSources);
   const largest = sources.length ? Math.max(...sources.map((source) => collectLimit(source.limit))) : 0;
   const disabled = sources.length ? '' : 'disabled';
-  return panel('Thu thập & phân loại', 'Mỗi nguồn một tác vụ; Jev luôn bật và giới hạn do CLI áp dụng.', `<div class="detail-grid"><div><strong class="stat-value">${number(sources.length)}</strong><span class="muted"> nguồn đã chọn</span></div>${badge(sources.length ? `Tối đa ${number(largest)} tin mỗi nguồn` : 'Chưa chọn nguồn', 'blue')}</div><p class="hint">Giới hạn Jev tối đa 1000 yêu cầu mỗi nguồn mỗi lần chạy — giới hạn của CLI. Nội dung gửi mô hình có thể phát sinh chi phí.</p>${check('collect-linked-groups', 'linked_groups', 'Thu cả group thảo luận của kênh (nếu có)', true)}<div class="form-actions collect-run-actions">${button(`Thu thập đã chọn (${sources.length})`, 'collect-selected', disabled, true)}${button(`Thu thập & phân tích (${sources.length})`, 'collect-analyze', disabled, false)}</div><p class="hint">Nút thứ hai chạy thêm OCR ảnh và phân tích video cho tin mới, theo cấu hình mặc định trong hai trang phân tích hoặc tự chỉnh cho riêng lần chạy.</p>`);
+  return panel('Thu thập & phân loại', 'Mỗi nguồn một tác vụ; Jev luôn bật và giới hạn do CLI áp dụng.', `<div class="detail-grid"><div><strong class="stat-value">${number(sources.length)}</strong><span class="muted"> nguồn đã chọn</span></div>${badge(sources.length ? `Tối đa ${number(largest)} tin mỗi nguồn` : 'Chưa chọn nguồn', 'blue')}</div><p class="hint">Giới hạn Jev tối đa 1000 yêu cầu mỗi nguồn mỗi lần chạy — giới hạn của CLI. Nội dung gửi mô hình có thể phát sinh chi phí.</p>${check('collect-linked-groups', 'linked_groups', 'Thu cả group thảo luận của kênh (nếu có)', true)}<div class="form-actions collect-run-actions">${iconAction('collect-selected', 'collect', `Thu thập ${sources.length} nguồn đã chọn`, disabled, true)}${iconAction('collect-analyze', 'collect-analyze', `Thu thập & phân tích ${sources.length} nguồn đã chọn`, disabled)}</div><p class="hint">Nút thứ hai chạy thêm OCR ảnh và phân tích video cho tin mới, theo cấu hình mặc định trong hai trang phân tích hoặc tự chỉnh cho riêng lần chạy.</p>`);
 }
 async function startSelectedCollection() {
   const sources = list(state.collectSources).map((source) => ({ ...source, limit: collectLimit(source.limit) }));
@@ -777,40 +873,54 @@ function messageAnalysisForm(kind, id) {
   const fields = kind === 'image'
     ? `${field('message-image-ocr', 'Ngôn ngữ OCR', `<select id="message-image-ocr" name="image_ocr_language">${selectOptions(OCR_LANGUAGES, defaults.ocr_language)}</select>`)}${check('message-image-vision', 'image_vision', 'Dùng mô hình thị giác', config.vision_configured && defaults.vision, config.vision_configured ? '' : 'disabled')}`
     : `${field('message-video-language', 'Ngôn ngữ lời nói', `<select id="message-video-language" name="video_language">${selectOptions([['vi', 'Tiếng Việt'], ['en', 'Tiếng Anh'], ['auto', 'Tự nhận diện']], defaults.language)}</select>`)}${field('message-video-model', 'Mô hình Whisper', `<select id="message-video-model" name="video_model">${selectOptions([['tiny', 'Whisper tiny'], ['base', 'Whisper base']], defaults.model)}</select>`)}${field('message-video-interval', 'Số giây mỗi khung hình', textInput('message-video-interval', 'video_interval', defaults.interval, 'type="number" min="0.5" max="60" step="0.5" required'))}${check('message-video-ocr', 'video_ocr', 'Đọc chữ trong khung hình', defaults.ocr)}${field('message-video-ocr-language', 'Ngôn ngữ OCR', `<select id="message-video-ocr-language" name="video_ocr_language">${selectOptions(OCR_LANGUAGES, defaults.ocr_language)}</select>`)}${check('message-video-vision', 'video_vision', 'Dùng mô hình thị giác', config.vision_configured && defaults.vision, config.vision_configured ? '' : 'disabled')}`;
-  return `<form data-form="message-analyze" id="message-analyze-form"><h2 id="analyze-batch-title">Cấu hình phân tích ${kind === 'image' ? 'ảnh' : 'video'}</h2><fieldset class="analyze-group"><legend>Tin #${esc(id)}</legend><div class="form-grid analyze-config">${fields}</div>${!config.vision_configured ? '<p class="media-evidence-note">Chưa cấu hình mô hình thị giác.</p>' : ''}</fieldset><div class="form-actions"><button class="btn btn--primary" type="submit">Bắt đầu phân tích ${kind === 'image' ? 'ảnh' : 'video'}</button><button class="btn btn--secondary" type="button" data-action="analyze-batch-close">Hủy</button></div><p class="field-error" data-form-error role="alert" hidden></p></form>`;
+  return `<form data-form="message-analyze" id="message-analyze-form"><h2 id="analyze-batch-title">Cấu hình phân tích ${kind === 'image' ? 'ảnh' : 'video'}</h2><fieldset class="analyze-group"><legend>${esc(id)}</legend><div class="form-grid analyze-config">${fields}</div>${!config.vision_configured ? '<p class="media-evidence-note">Chưa cấu hình mô hình thị giác.</p>' : ''}</fieldset><div class="form-actions"><button class="btn btn--primary" type="submit">Bắt đầu phân tích ${kind === 'image' ? 'ảnh' : 'video'}</button><button class="btn btn--secondary" type="button" data-action="analyze-batch-close">Hủy</button></div><p class="field-error" data-form-error role="alert" hidden></p></form>`;
 }
-function openMessageAnalysis(id, kind, trigger) {
-  if (messagePartActive({ id }, { kind })) { toast('Phần này đang có tác vụ xử lý.', true); return; }
+function messageAnalysisLegend(ids) {
+  if (ids.length === 1) return `Tin #${ids[0]}`;
+  const shown = ids.slice(0, 6).map((id) => `#${id}`).join(', ');
+  return `${ids.length} tin đã chọn: ${shown}${ids.length > 6 ? ', …' : ''}`;
+}
+function openMessageAnalysis(ids, kind, trigger) {
+  const wanted = (Array.isArray(ids) ? ids : [ids]).map(Number).filter((id) => Number.isSafeInteger(id) && id > 0);
+  if (!wanted.length) { toast('Chưa chọn tin nhắn nào.', true); return; }
+  if (wanted.length === 1 && messagePartActive({ id: wanted[0] }, { kind })) { toast('Phần này đang có tác vụ xử lý.', true); return; }
   const dialog = $('#analyze-batch'), content = $('#analyze-batch-content');
   if (!dialog || !content) { toast('Không mở được cửa sổ cấu hình phân tích.', true); return; }
-  state.messageAnalysis = { id, kind, db: state.db };
+  state.messageAnalysis = { ids: wanted, kind, db: state.db };
   state.analysisTrigger = trigger;
-  content.innerHTML = messageAnalysisForm(kind, id);
+  content.innerHTML = messageAnalysisForm(kind, messageAnalysisLegend(wanted));
   if (!dialog.open) dialog.showModal();
 }
 async function submitMessageAnalysis(form, raw) {
   const context = state.messageAnalysis;
   if (!context || context.db !== state.db || !$('#analyze-batch')?.open) { formError(form, 'Cấu hình đã hết hiệu lực. Đóng và mở lại từ tin nhắn.'); return; }
-  const { id, kind } = context;
-  if (messagePartActive({ id }, { kind })) { formError(form, 'Phần này đang có tác vụ xử lý.'); return; }
+  const { ids, kind } = context;
+  if (ids.length === 1 && messagePartActive({ id: ids[0] }, { kind })) { formError(form, 'Phần này đang có tác vụ xử lý.'); return; }
   // Selecting vision and submitting this dialog authorizes the configured endpoint.
   const allowRemote = raw[`${kind}_vision`] === true && state.bootstrap?.config?.vision_remote === true;
   const resolved = collectAnalyzeParams({ ...raw, [`${kind}_allow_remote`]: allowRemote, image: kind === 'image', video: kind === 'video', image_keep: false, video_keep: false, analyze_limit: 20 });
   if (resolved.error) { formError(form, resolved.error); return; }
   const config = resolved.params;
-  const params = { message_id: id, part_type: kind, ocr_language: config[`${kind}_ocr_language`], vision: config[`${kind}_vision`], allow_remote: config[`${kind}_allow_remote`] };
+  const params = { part_type: kind, ocr_language: config[`${kind}_ocr_language`], vision: config[`${kind}_vision`], allow_remote: config[`${kind}_allow_remote`] };
   if (kind === 'video') Object.assign(params, { language: config.video_language, model: config.video_model, interval: config.video_interval, ocr: config.video_ocr });
   form.dataset.busy = 'true';
   const submit = $('button[type="submit"]', form);
   if (submit) submit.disabled = true;
+  let sent = 0;
   try {
-    const job = await postJob('message_extract', params);
+    for (const id of ids) {
+      try { await postJob('message_extract', { ...params, message_id: id }); sent += 1; }
+      catch (error) {
+        formError(form, sent ? `Đã gửi ${sent}/${ids.length} tác vụ. ${error.message}` : error.message);
+        return;
+      }
+    }
+    state.messageSelection.clear();
     closeAnalyzeBatch(); closeDrawer();
-    toast(`Đã tiếp nhận tác vụ #${job.id}.`);
+    toast(`Đã tiếp nhận ${number(sent)} tác vụ phân tích ${kind === 'image' ? 'ảnh' : 'video'}.`);
     schedulePoll();
     await navigate('jobs');
-  } catch (error) { formError(form, error.message); }
-  finally { form.dataset.busy = 'false'; if (submit) submit.disabled = false; }
+  } finally { form.dataset.busy = 'false'; if (submit) submit.disabled = false; }
 }
 function openAnalyzeBatch() {
   const dialog = $('#analyze-batch'), content = $('#analyze-batch-content');
@@ -1562,6 +1672,40 @@ function closeDrawer() {
   if (drawer?.open) drawer.close();
   state.drawerTrigger?.focus({ preventScroll: true });
 }
+const HEURISTIC_CONTEXT = Object.freeze({
+  neutral: 'Câu trung tính, không nghiêng về tường thuật hay kêu gọi',
+  reporting: 'Bài tường thuật/cảnh báo, đã trừ điểm',
+});
+const heuristicTone = (score) => Number(score) >= 60 ? 'danger' : Number(score) >= 25 ? 'warning' : 'success';
+function heuristicPoints(value) {
+  const points = Number(value);
+  if (!Number.isFinite(points)) return '—';
+  const text = new Intl.NumberFormat('vi-VN', { minimumFractionDigits: 1, maximumFractionDigits: 1 }).format(Math.abs(points));
+  return `${points < 0 ? '−' : '+'}${text}`;
+}
+function heuristicSignals(signals) {
+  const rows = list(signals);
+  if (!rows.length) return '<p class="muted">Không có tín hiệu nào khớp.</p>';
+  return `<ul class="heuristic-signals">${rows.map((signal) => {
+    const terms = list(signal.matched);
+    return `<li><span class="heuristic-signal-label">${esc(signal.label || 'Tín hiệu')}</span><span class="heuristic-signal-points${Number(signal.points) < 0 ? ' is-negative' : ''}">${heuristicPoints(signal.points)}</span>${terms.length ? `<span class="heuristic-signal-terms muted">khớp: ${terms.map((term) => `“${esc(term)}”`).join(', ')}</span>` : ''}</li>`;
+  }).join('')}</ul>`;
+}
+function heuristicPanel(analyses) {
+  const rows = list(analyses);
+  const subtitle = 'Điểm theo quy tắc, tách khỏi Jev; không phải kết luận pháp lý.';
+  if (!rows.length) return panel('Phân tích heuristic', subtitle, '<p class="muted">Tin này chưa có phân tích heuristic.</p>');
+  const latest = rows[0];
+  const older = rows.slice(1);
+  const score = Number(latest.score) || 0;
+  const category = latest.category_vi || latest.category || 'Chưa xếp nhóm';
+  const history = older.length
+    ? `<details class="heuristic-history"><summary>${number(older.length)} lần phân tích trước</summary>${older.map((row) => `<p class="muted">Lần #${esc(row.run_id)} · ${number(row.score)} điểm · ${esc(levelLabel(row.level))} · ${esc(row.category_vi || row.category || '—')}</p>`).join('')}</details>`
+    : '';
+  const version = [latest.rubric_version ? `Rubric ${latest.rubric_version}` : '',
+    latest.analyzer_version ? `bộ chấm ${String(latest.analyzer_version).replace(/^sha256:/, '').slice(0, 12)}` : ''].filter(Boolean).join(' · ');
+  return panel('Phân tích heuristic', subtitle, `<div class="heuristic-summary"><div class="heuristic-score"><strong>${number(score)}</strong><span>điểm</span></div><div class="quick-actions">${badge(levelLabel(latest.level), heuristicTone(score))}${badge(category, 'blue')}${latest.requires_review ? badge('Cần người duyệt', 'warning') : ''}</div></div>${latest.summary ? `<p class="heuristic-summary-text">${esc(latest.summary)}</p>` : ''}${heuristicSignals(latest.signals)}<p class="heuristic-note">Cách tính: nhóm mạnh nhất cộng đủ điểm, mỗi nhóm phụ cộng 40%; sau đó cộng tín hiệu ngữ cảnh (lời kêu gọi, vũ khí, thời điểm, địa điểm, mục tiêu) và trừ điểm khi câu mang tính tường thuật/cảnh báo. Điểm được làm tròn và chặn ở 100. Mức: dưới 25 thông thường, 25–59 cần xem xét, từ 60 rủi ro cao.</p>${latest.context ? `<p class="muted heuristic-context">Ngữ cảnh: ${esc(HEURISTIC_CONTEXT[latest.context] || latest.context)}.</p>` : ''}${history}${version ? `<p class="muted heuristic-version">${esc(version)}</p>` : ''}`);
+}
 function messagePartsDetail(message, selectedKind = '') {
   return messageParts(message).map((part) => `<section class="message-part-detail${part.kind === selectedKind ? ' is-selected' : ''}"><h3>${MESSAGE_TYPES[part.kind]}</h3><div class="quick-actions">${labelBadge(part.label, part.classification_stale ? 'stale' : part.classification_status)}${part.provider ? `<span class="part-provider">${esc(part.provider)}</span>` : ''}</div>${part.content ? `<pre class="detail-text">${esc(part.content)}</pre>` : ''}${messagePartNotice(part) ? `<p class="part-notice${part.status === 'error' ? ' part-notice--error' : ''}">${esc(messagePartNotice(part))}</p>` : ''}${part.content_truncated ? `<p class="part-notice">Nội dung hiển thị đã rút gọn.${part.analysis_id ? ' Mở bản phân tích để xem đầy đủ.' : ''}</p>` : ''}${part.analysis_id ? button('Mở bản phân tích', 'message-part-result', `data-part-type="${part.kind}" data-analysis-id="${esc(part.analysis_id)}"`) : ''}${messagePartActions(message, part)}</section>`).join('');
 }
@@ -1580,7 +1724,7 @@ async function openMessage(id, trigger, selectedKind = '') {
     if (revision !== state.drawerRevision || db !== state.db || !drawer.open) return;
     const message = data.message || {};
     const url = externalUrl(message.url);
-    content.innerHTML = `<div class="section-stack"><div><p class="section-heading">Tin nhắn #${esc(message.id || id)}</p><h2 id="message-detail-title">${esc(message.channel || message.username || 'Chi tiết nội dung')}</h2><div class="quick-actions">${demoBadge(message.namespace)}<span class="message-origin">${messageParts(message).length} phần xử lý riêng</span></div></div>${messagePartsDetail(message, selectedKind)}<dl class="meta-list"><dt>Username</dt><dd>${esc(message.username || '—')}</dd><dt>Đăng lúc</dt><dd>${esc(date(message.posted_at))}</dd><dt>Thu thập lúc</dt><dd>${esc(date(message.collected_at))}</dd><dt>Telegram message ID</dt><dd>${esc(message.message_id ?? '—')}</dd><dt>Heuristic (không phải Jev)</dt><dd>${number(message.score)} · ${esc(levelLabel(message.level))} · ${esc(message.heuristic_category || '')}</dd><dt>Mô hình Jev</dt><dd>${esc(message.classification_model || 'Chưa có')}</dd></dl>${url ? `<a class="btn btn--secondary" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${icon('external', 16)} Mở tin nhắn gốc</a>` : ''}${panel('Lịch sử phân loại Jev', 'Bản ghi từ cơ sở dữ liệu; nhãn là tín hiệu cần người duyệt, không phải kết luận pháp lý.', list(data.classifications).length ? list(data.classifications).map((classification) => `<div class="detail-block">${statusBadge(classification.status)} ${labelBadge(classification.label, classification.status)}<pre class="detail-text">${esc(pretty(classification))}</pre></div>`).join('') : '<p class="muted">Chưa có lịch sử phân loại.</p>')}${panel('Phân tích heuristic', 'Quy tắc và mô hình được giữ riêng.', `<pre class="detail-text">${esc(pretty(data.analyses || []))}</pre>`)}${data.entity ? panel('Nguồn đã lưu', '', `<pre class="detail-text">${esc(pretty(data.entity))}</pre>`) : ''}</div>`;
+    content.innerHTML = `<div class="section-stack"><div><p class="section-heading">Tin nhắn #${esc(message.id || id)}</p><h2 id="message-detail-title">${esc(message.channel || message.username || 'Chi tiết nội dung')}</h2><div class="quick-actions">${demoBadge(message.namespace)}<span class="message-origin">${messageParts(message).length} phần xử lý riêng</span></div></div>${messagePartsDetail(message, selectedKind)}<dl class="meta-list"><dt>Username</dt><dd>${esc(message.username || '—')}</dd><dt>Đăng lúc</dt><dd>${esc(date(message.posted_at))}</dd><dt>Thu thập lúc</dt><dd>${esc(date(message.collected_at))}</dd><dt>Telegram message ID</dt><dd>${esc(message.message_id ?? '—')}</dd><dt>Heuristic (không phải Jev)</dt><dd>${number(message.score)} · ${esc(levelLabel(message.level))} · ${esc(message.heuristic_category || '')}</dd><dt>Mô hình Jev</dt><dd>${esc(message.classification_model || 'Chưa có')}</dd></dl>${url ? `<a class="btn btn--secondary" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${icon('external', 16)} Mở tin nhắn gốc</a>` : ''}${panel('Lịch sử phân loại Jev', 'Bản ghi từ cơ sở dữ liệu; nhãn là tín hiệu cần người duyệt, không phải kết luận pháp lý.', list(data.classifications).length ? list(data.classifications).map((classification) => `<div class="detail-block">${statusBadge(classification.status)} ${labelBadge(classification.label, classification.status)}<pre class="detail-text">${esc(pretty(classification))}</pre></div>`).join('') : '<p class="muted">Chưa có lịch sử phân loại.</p>')}${heuristicPanel(data.analyses)}${data.entity ? panel('Nguồn đã lưu', '', `<pre class="detail-text">${esc(pretty(data.entity))}</pre>`) : ''}</div>`;
     drawer.setAttribute('aria-labelledby', 'message-detail-title');
   } catch (error) { if (revision === state.drawerRevision) content.innerHTML = `<div role="alert">${info(error.message)}</div>`; }
 }
@@ -1969,6 +2113,13 @@ async function handleAction(event) {
     }
     if (action === 'collect-selected') { await startSelectedCollection(); return; }
     if (action === 'retry') { await refresh(); return; }
+    if (action === 'select-message') { toggleMessageSelection(target.dataset.id, target.checked); return; }
+    if (action === 'select-all-messages') { await selectAllMessages(); return; }
+    if (action === 'batch-clear') { clearMessageSelection(); return; }
+    if (action === 'batch-delete') { await deleteSelectedMessages(target); return; }
+    if (action === 'batch-classify') { await classifySelectedMessages(target); return; }
+    if (action === 'batch-analyze-image') { openSelectedMedia('image', target); return; }
+    if (action === 'batch-analyze-video') { openSelectedMedia('video', target); return; }
     if (action === 'message') { await openMessage(target.dataset.id, target, target.dataset.partType); return; }
     if (action === 'message-part-result') {
       const kind = target.dataset.partType, id = Number(target.dataset.analysisId);
@@ -2090,6 +2241,15 @@ async function handleAction(event) {
 }
 function bindShell() {
   if ($('#global-query')) $('#global-query').maxLength = 256;
+  document.addEventListener('click', (event) => {
+    // Ctrl/Cmd+click anywhere on a message row toggles it instead of opening the part.
+    if (!(event.ctrlKey || event.metaKey) || state.view !== 'messages') return;
+    const row = event.target.closest('tr[data-message-id]');
+    if (!row || event.target.closest('input, select, textarea, a')) return;
+    event.preventDefault();
+    event.stopPropagation();
+    toggleMessageSelection(row.dataset.messageId);
+  }, true);
   document.addEventListener('click', handleAction);
   document.addEventListener('keydown', handleWorkspaceTabKeydown);
   document.addEventListener('submit', submitForm);

@@ -30,9 +30,10 @@ BENIGN = "Mình mới mua được cái xe đạp cũ, sửa lại chạy ngon l
 
 
 class RubricShapeTests(unittest.TestCase):
-    def test_seven_labels_and_vietnamese_names(self):
+    def test_eight_labels_and_vietnamese_names(self):
         expected = {"call_to_violence", "call_to_property_damage", "obstruct_officials",
-                    "call_against_state", "threat", "criticism", "insufficient_information"}
+                    "call_against_state", "call_to_protest", "threat", "criticism",
+                    "insufficient_information"}
         self.assertEqual(set(incitement.LABELS), expected)
         self.assertEqual(set(incitement.LABELS_VI), expected)
         self.assertEqual(len(incitement.LABELS_VI["call_to_violence"]), len("Kêu gọi bạo lực"))
@@ -45,8 +46,8 @@ class RubricShapeTests(unittest.TestCase):
         self.assertIn("HÀNH ĐỘNG", question["instructions"])
 
     def test_rubric_version_is_pinned(self):
-        self.assertTrue(incitement.RUBRIC_VERSION.startswith("incitement-v1:"))
-        self.assertEqual(incitement.RUBRIC_VERSION.split(":")[:2], ["incitement-v1", "2026-11-21"])
+        self.assertTrue(incitement.RUBRIC_VERSION == "incitement-v2:2026-12-02")
+        self.assertEqual(incitement.RUBRIC_VERSION.split(":")[:2], ["incitement-v2", "2026-12-02"])
 
 
 class AssessTests(unittest.TestCase):
@@ -58,6 +59,13 @@ class AssessTests(unittest.TestCase):
         self.assertGreaterEqual(result["score"], 60)
         matched = " ".join(word for signal in result["signals"] for word in signal["matched"])
         self.assertIn("bom xăng", matched)
+
+    def test_dotted_letter_obfuscation_still_matches(self):
+        plain = incitement.assess("hãy đốt nhà nó đi")
+        dotted = incitement.assess("hãy đ.ố.t n.h.à nó đi")
+        self.assertEqual(dotted["score"], plain["score"])
+        self.assertEqual(dotted["level"], plain["level"])
+        self.assertGreaterEqual(dotted["score"], 25)
 
     def test_property_damage_has_its_own_category(self):
         result = incitement.assess(DAMAGE)

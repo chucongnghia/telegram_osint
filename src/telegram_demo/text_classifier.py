@@ -11,6 +11,7 @@ import json
 import uuid
 
 from .incitement import LABELS_VI, QUESTIONS as INCITEMENT_QUESTIONS
+from .analyzer import ANALYZER_VERSION, analyze
 from .storage import Database, dumps, now, search_text
 
 LABELS = dict(LABELS_VI)
@@ -35,8 +36,8 @@ class ClassifierStore:
 
     def candidates(self, *, backend_key: str, limit=10, keyword="", username="",
                    run_id=None, message_ids=(), include_demo=False, recheck=False) -> list[dict]:
-        if not 1 <= limit <= 1000:
-            raise ValueError("limit phải từ 1 đến 1000")
+        if not 1 <= limit <= 5000:
+            raise ValueError("limit phải từ 1 đến 5000")
         sql = """SELECT m.id AS message_row_id,m.text,m.record_json,
                  m.message_id,e.namespace,e.peer_type,e.telegram_id,e.username
                  FROM messages m JOIN entities e ON e.id=m.entity_id
@@ -128,6 +129,35 @@ class ClassifierStore:
                  dumps(probabilities) if probabilities is not None else None,
                  dumps(response) if response is not None else None, error_code))
             return cur.lastrowid
+
+    def heuristic_run(self, batch_id: str) -> int:
+        """One run row per classify batch, so heuristic rows have provenance."""
+        key = f"classify-heuristic:{batch_id}"
+        with self.db.transaction():
+            self.db.conn.execute(
+                "INSERT OR IGNORE INTO runs(created_at,tool,backend,source,namespace,import_key,payload_json) "
+                "VALUES(?,?,?,?,?,?,?)",
+                (now(), "classify", "local-heuristic", "classify", "telegram", key, "{}"))
+            return self.db.conn.execute("SELECT id FROM runs WHERE import_key=?", (key,)).fetchone()[0]
+
+    def save_heuristic(self, message_row_id: int, *, run_id: int, analyzer_version: str) -> bool:
+        """Local, free scoring; runs even when Jev fails for the same message."""
+        row = self.db.conn.execute(
+            "SELECT m.text,m.record_json FROM messages m WHERE m.id=?", (message_row_id,)).fetchone()
+        if row is None:
+            return False
+        try:
+            record = json.loads(row["record_json"] or "{}")
+        except ValueError:
+            record = {}
+        record["text"] = row["text"] or ""
+        detail = analyze(record)
+        with self.db.transaction():
+            self.db.conn.execute(
+                "INSERT OR REPLACE INTO analyses VALUES(?,?,?,?,?,?,?)",
+                (run_id, message_row_id, detail["scam_score"], detail["level"],
+                 detail["scam_category_vi"], analyzer_version, dumps(detail)))
+        return True
 
     def results(self, limit=20, label="", status="", message_id=None) -> list[dict]:
         sql = """SELECT c.*,m.text AS current_text FROM message_classifications c

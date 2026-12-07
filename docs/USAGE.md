@@ -149,9 +149,9 @@ không dùng dịch vụ thật.
 Không có key hợp lệ trong môi trường kiểm chứng của agent nên **chưa thử tích hợp này
 với API Jev thật**; không suy ra chất lượng hoặc độ chính xác từ test mock/offline.
 
-### Bảy nhãn Jev và ba mức heuristic
+### Tám nhãn Jev và ba mức heuristic
 
-Jev dùng đúng bảy nhãn sau (rubric văn bản `text-v2:sha256:…`; video `video-v3:sha256:…`;
+Jev dùng đúng tám nhãn sau (rubric văn bản `text-v2:sha256:…`; video `video-v3:sha256:…`;
 ảnh `image-v2:sha256:…`). Hash trong tên rubric đổi khi câu hỏi/nhãn thay đổi, nên manifest
 cũ phải `prepare` lại; không sửa evidence cũ.
 
@@ -160,6 +160,7 @@ cũ phải `prepare` lại; không sửa evidence cũ.
 | `call_to_violence` | Kêu gọi/xúi giục tấn công, đánh, giết, đốt người hoặc dùng vũ khí. |
 | `call_to_property_damage` | Kêu gọi đập phá, đốt tài sản, cướp hoặc phá hoại công trình. |
 | `obstruct_officials` | Kêu gọi chặn, bao vây, tấn công người thi hành công vụ; cản trở cơ quan nhà nước. |
+| `call_to_protest` | Kêu gọi người khác tụ tập, biểu tình, tuần hành, đình công, xuống đường. |
 | `call_against_state` | Kêu gọi lật đổ chính quyền, đảo chính, chiếm cơ quan nhà nước. |
 | `threat` | Đe doạ trực tiếp một người/tổ chức: giết, đánh, trả thù, biết nhà. |
 | `criticism` | Phê bình chính sách, bày tỏ quan điểm, phản đối ôn hoà, tường thuật/cảnh báo/lên án. |
@@ -268,7 +269,7 @@ Các artifact `jev_*.json` và DB bị git-ignore vì chứa nội dung tin nh�
 
 Mốc lịch sử trước khi đổi trọng tâm: đã smoke-test Jev thật qua công cụ DSH trên **6 tin
 tổng hợp** theo rubric cũ (khi đó còn năm nhãn), gồm cảnh báo có trích dẫn và thử chèn chỉ
-dẫn; kết quả lưu/replay thành công với model `jev-1.14.0`. **Chưa smoke lại bộ bảy nhãn mới
+dẫn; kết quả lưu/replay thành công với model `jev-1.14.0`. **Chưa smoke lại bộ nhãn mới
 với Jev thật**; đây không phải phép đo độ chính xác trên dữ liệu thực tế. Nhánh HTTP được
 test offline bằng mock; chạy HTTP có xác thực cần API key của bạn.
 
@@ -378,7 +379,7 @@ Chạy qua dispatcher với tên lệnh ở cột mô tả.
 | [`keyword_usernames.py`](<../src/telegram_demo/cli/keyword_usernames.py>) | `search` — **Chức năng 1, tách riêng**: nhập keyword → in danh sách username liên quan. |
 | [`username_info.py`](<../src/telegram_demo/cli/username_info.py>) | `profile` — **Chức năng 2, tách riêng**: nhập username → in thông tin tài khoản đó. |
 | [`analyzer.py`](<../src/telegram_demo/analyzer.py>) | **Nguồn chân lý dùng chung**: từ điển, trọng số, regex, `analyze()`, `group_summary()`, `print_report()`, `write_json()`, `username_payload()` / `related_usernames()` (`--keyword`), `make_profile()` / `print_profile()` (`--user`), dữ liệu mẫu `demo_posts()`. Chỉ thư viện chuẩn. |
-| [`incitement.py`](<../src/telegram_demo/incitement.py>) | Rubric `incitement-v1:2026-11-21`, bảy nhãn và ngưỡng ba mức kêu gọi/kích động hành vi phạm pháp; trích `evidence`, `context`, `requires_review`. |
+| [`incitement.py`](<../src/telegram_demo/incitement.py>) | Rubric `incitement-v2:2026-12-02`, tám nhãn và ngưỡng ba mức kêu gọi/kích động hành vi phạm pháp; trích `evidence`, `context`, `requires_review`. |
 | [`demo_telegram.py`](<../src/telegram_demo/cli/demo_telegram.py>) | `web` — Backend **web**: đọc trang công khai `https://t.me/s/<kênh>` (và `https://t.me/<username>` cho `--user`). **Chỉ thư viện chuẩn** — không cần cài gì, không cần API key, không cần đăng nhập. |
 | [`demo_telegram_api.py`](<../src/telegram_demo/cli/demo_telegram_api.py>) | `api` — Backend **Telegram API (Telethon)**: group kín, tìm kiếm toàn cục, tra cứu username/ID, tìm chat theo từ khoá, tải media, OCR, chế độ bot, `--watch`. |
 | [`find_private_groups.py`](<../src/telegram_demo/cli/find_private_groups.py>) | `groups` — Tìm & đọc **group kín** qua link mời, chia 3 bước `--discover` / `--join` / `--crawl`. |
@@ -645,11 +646,11 @@ giới hạn quyền truy cập của Telegram, không phải lỗi cú pháp.
 
 ## Chấm điểm
 
-Heuristic (`incitement.py`, rubric `incitement-v1:2026-11-21`) chỉ xếp hạng và trích bằng
+Heuristic (`incitement.py`, rubric `incitement-v2:2026-12-02`) chỉ xếp hạng và trích bằng
 chứng; kết luận pháp lý do con người quyết.
 
-- Bốn nhóm hành động: kêu gọi bạo lực, kêu gọi phá hoại tài sản, chống người thi hành công
-  vụ, kêu gọi chống chính quyền — cộng tín hiệu **đe doạ** có cấu trúc.
+- Năm nhóm hành động: kêu gọi bạo lực, kêu gọi phá hoại tài sản, chống người thi hành công
+  vụ, kêu gọi chống chính quyền, kêu gọi biểu tình/tụ tập — cộng tín hiệu **đe doạ** có cấu trúc.
 - Tín hiệu ngữ cảnh chỉ cộng điểm khi đã có nhóm hành động: lời kêu gọi/hiệu triệu, dấu hiệu
   chuẩn bị vũ khí/công cụ, thời điểm, địa điểm, mục tiêu là lực lượng/cơ quan cụ thể.
 - Ngữ cảnh tường thuật/cảnh báo (tin giả, điều tra, lên án, cảnh báo) bị **hạ điểm** và đánh

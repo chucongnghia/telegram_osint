@@ -176,6 +176,64 @@ class WatchTests(unittest.TestCase):
             self.assertEqual(db.stats()["messages"], 0)
         self.pause(manager, created["id"])
 
+    def test_sender_falls_back_to_get_sender_once_per_id(self):
+        person = SimpleNamespace(id=88, first_name="Minh", last_name="Tú")
+        first = SimpleNamespace(id=600, message="one", date=SINCE, sender=None, sender_id=88,
+                                get_sender=AsyncMock(return_value=person))
+        second = SimpleNamespace(id=601, message="two", date=SINCE, sender=None, sender_id=88,
+                                 get_sender=AsyncMock(return_value=person))
+        broken = SimpleNamespace(id=602, message="three", date=SINCE, sender=None, sender_id=99,
+                                 get_sender=AsyncMock(side_effect=RuntimeError("lookup failed")))
+        self.client.messages[10] = [first, second, broken]
+        manager = self.manager()
+        created = self.create(manager)
+        self.watching(manager, created["id"], 3)
+        with Database(self.database) as db:
+            authors = {int(db.payload(row[0])["posts"][0]["message_id"]):
+                       db.payload(row[0])["posts"][0]["author"]
+                       for row in db.conn.execute("SELECT id FROM runs WHERE tool='longterm-watch' ORDER BY id")}
+        self.assertEqual(authors, {600: "Minh Tú", 601: "Minh Tú", 602: ""})
+        self.assertEqual(first.get_sender.await_count + second.get_sender.await_count, 1)
+        self.pause(manager, created["id"])
+
+    def test_sender_is_saved_with_each_message(self):
+        signed = message(500, text="signed post")
+        signed.post_author = "Thầy Bảy"
+        member = message(501, text="member post")
+        member.sender = SimpleNamespace(id=77, first_name="Hoàng", last_name="An")
+        anonymous = message(502, text="anonymous group post")
+        anonymous.sender = None
+        self_post = message(503, text="channel self post")
+        self_post.sender = entity()
+        self.client.messages[10] = [signed, member, anonymous, self_post]
+        manager = self.manager()
+        created = self.create(manager)
+        self.watching(manager, created["id"], 4)
+        with Database(self.database) as db:
+            authors = {int(db.payload(row[0])["posts"][0]["message_id"]):
+                       db.payload(row[0])["posts"][0]["author"]
+                       for row in db.conn.execute("SELECT id FROM runs WHERE tool='longterm-watch' ORDER BY id")}
+        self.assertEqual(authors, {500: "Thầy Bảy", 501: "Hoàng An", 502: "", 503: ""})
+        self.pause(manager, created["id"])
+
+    def test_each_saved_message_gets_heuristic_analysis(self):
+        self.client.messages[10] = [message(600, text="hãy đốt nhà nó đi"),
+                                    message(601, text="tin thường trong ngày")]
+        manager = self.manager()
+        created = self.create(manager)
+        self.watching(manager, created["id"], 2)
+        with Database(self.database) as db:
+            rows = db.conn.execute(
+                "SELECT m.message_id,a.score,a.level,a.analyzer_version FROM analyses a "
+                "JOIN messages m ON m.id=a.message_id ORDER BY m.message_id").fetchall()
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[0][0], "600")
+        self.assertGreaterEqual(rows[0][1], 25)
+        self.assertEqual(rows[0][2], "Suspicious")
+        self.assertTrue(rows[0][3].startswith("sha256:"))
+        self.assertEqual(rows[1][1], 0)
+        self.pause(manager, created["id"])
+
     def test_inclusive_same_date_oldest_first_bounded_backfill_then_poll(self):
         self.client.messages[10] = [message(400, seconds=1)] + [message(mid) for mid in range(205, 0, -1)]
         manager = self.manager()
@@ -210,7 +268,7 @@ class WatchTests(unittest.TestCase):
             saved = db.messages()
             self.assertEqual([item["message_id"] for item in saved], ["2"])
             self.assertEqual(saved[0]["pipeline_status"], {"collected": True, "downloaded": False})
-            self.assertNotIn("analysis", saved[0])
+            self.assertEqual(saved[0]["analysis"]["level"], "Normal", "local heuristic runs offline; no model call")
         self.pause(manager, created["id"])
 
     def test_pause_resume_cursor_duplicate_and_restart_no_network(self):

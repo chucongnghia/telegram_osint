@@ -11,7 +11,7 @@ import sys
 import uuid
 from pathlib import Path
 
-from ..analyzer import json_path, resolve_json
+from ..analyzer import ANALYZER_VERSION, json_path, resolve_json
 from ..storage import DEFAULT_DB, Database
 from ..text_classifier import (ClassifierStore, LABELS, MAX_TEXT_CHARS, QUESTIONS,
                              RESULT_FORMAT, RUBRIC_VERSION, new_manifest, tool_backend,
@@ -73,6 +73,11 @@ def run_api(store, args):
                                        for i in items]}, ensure_ascii=False, indent=2))
         return 0
     batch_id = str(uuid.uuid4())
+    heuristic_run = store.heuristic_run(batch_id)
+    heuristic_ids = list(dict.fromkeys(args.message_id or [item["message_row_id"] for item in items]))
+    scored = sum(1 for message_row_id in heuristic_ids
+                 if store.save_heuristic(message_row_id, run_id=heuristic_run,
+                                         analyzer_version=ANALYZER_VERSION))
     success = errors = skipped = 0
     for item in items:
         if len(item["state"]["text"]) > MAX_TEXT_CHARS:
@@ -99,7 +104,7 @@ def run_api(store, args):
         success += 1
         print(f"[i] row #{item['message_row_id']}: {answer['choice']} — {LABELS[answer['choice']]}")
     print(f"[i] batch {batch_id}: thành công={success}, lỗi={errors}, bỏ qua={skipped}, "
-          f"chưa xử lý={len(items)-success-errors-skipped}")
+          f"chưa xử lý={len(items)-success-errors-skipped}, heuristic={scored}")
     return 1 if errors or skipped else 0
 
 
@@ -183,7 +188,7 @@ def main(argv=None):
     for name in ("run", "prepare"):
         sub = commands.add_parser(name, help="gọi API Jev" if name == "run" else "xuất yêu cầu cho công cụ Jev trong DSH")
         sub.add_argument("--model", default=os.environ.get("JEV_MODEL") or "jev-latest")
-        sub.add_argument("--limit", type=positive, default=10, help="tối đa 1000, mặc định 10")
+        sub.add_argument("--limit", type=positive, default=10, help="tối đa 5000, mặc định 10")
         sub.add_argument("--keyword", default="")
         sub.add_argument("--username", default="")
         sub.add_argument("--run-id", type=positive)
