@@ -1691,6 +1691,13 @@ function heuristicSignals(signals) {
     return `<li><span class="heuristic-signal-label">${esc(signal.label || 'Tín hiệu')}</span><span class="heuristic-signal-points${Number(signal.points) < 0 ? ' is-negative' : ''}">${heuristicPoints(signal.points)}</span>${terms.length ? `<span class="heuristic-signal-terms muted">khớp: ${terms.map((term) => `“${esc(term)}”`).join(', ')}</span>` : ''}</li>`;
   }).join('')}</ul>`;
 }
+function heuristicVersion(latest) {
+  const analyzer = latest.analyzer_version || '';
+  const match = /^(?:(.+)\+)?sha256:([a-f0-9]+)$/i.exec(analyzer);
+  const rubric = latest.rubric_version || match?.[1];
+  return [rubric ? `Rubric ${rubric}` : '',
+    analyzer ? `bộ chấm ${match ? match[2].slice(0, 12) : analyzer}` : ''].filter(Boolean).join(' · ');
+}
 function heuristicPanel(analyses) {
   const rows = list(analyses);
   const subtitle = 'Điểm theo quy tắc, tách khỏi Jev; không phải kết luận pháp lý.';
@@ -1702,8 +1709,7 @@ function heuristicPanel(analyses) {
   const history = older.length
     ? `<details class="heuristic-history"><summary>${number(older.length)} lần phân tích trước</summary>${older.map((row) => `<p class="muted">Lần #${esc(row.run_id)} · ${number(row.score)} điểm · ${esc(levelLabel(row.level))} · ${esc(row.category_vi || row.category || '—')}</p>`).join('')}</details>`
     : '';
-  const version = [latest.rubric_version ? `Rubric ${latest.rubric_version}` : '',
-    latest.analyzer_version ? `bộ chấm ${String(latest.analyzer_version).replace(/^sha256:/, '').slice(0, 12)}` : ''].filter(Boolean).join(' · ');
+  const version = heuristicVersion(latest);
   return panel('Phân tích heuristic', subtitle, `<div class="heuristic-summary"><div class="heuristic-score"><strong>${number(score)}</strong><span>điểm</span></div><div class="quick-actions">${badge(levelLabel(latest.level), heuristicTone(score))}${badge(category, 'blue')}${latest.requires_review ? badge('Cần người duyệt', 'warning') : ''}</div></div>${latest.summary ? `<p class="heuristic-summary-text">${esc(latest.summary)}</p>` : ''}${heuristicSignals(latest.signals)}<p class="heuristic-note">Cách tính: nhóm mạnh nhất cộng đủ điểm, mỗi nhóm phụ cộng 40%; sau đó cộng tín hiệu ngữ cảnh (lời kêu gọi, vũ khí, thời điểm, địa điểm, mục tiêu) và trừ điểm khi câu mang tính tường thuật/cảnh báo. Điểm được làm tròn và chặn ở 100. Mức: dưới 25 thông thường, 25–59 cần xem xét, từ 60 rủi ro cao.</p>${latest.context ? `<p class="muted heuristic-context">Ngữ cảnh: ${esc(HEURISTIC_CONTEXT[latest.context] || latest.context)}.</p>` : ''}${history}${version ? `<p class="muted heuristic-version">${esc(version)}</p>` : ''}`);
 }
 function messagePartsDetail(message, selectedKind = '') {

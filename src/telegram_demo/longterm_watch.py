@@ -30,7 +30,6 @@ from uuid import uuid4
 from .analyzer import ANALYZER_VERSION, analyze
 from .storage import Database
 
-_ANALYZER_VERSION = ANALYZER_VERSION
 
 _ACTIVE = ("queued", "backfill", "watching", "pausing")
 _DELETE_TIMEOUT_SECONDS = 5
@@ -574,7 +573,7 @@ class WatchManager:
         run_id = db.save_payload({"backend": "telethon-longterm-watch", "posts": [record]},
                                  tool="longterm-watch", source="longterm-watch",
                                  import_key=f"longterm-watch:{watch_id}:{mid}",
-                                 analyzer_version=_ANALYZER_VERSION)
+                                 analyzer_version=ANALYZER_VERSION)
         # A crash replay may see an edited Telegram message. The import_key
         # intentionally retained the original run; display that saved text,
         # not a newer, uncommitted fetch presented as collection progress.

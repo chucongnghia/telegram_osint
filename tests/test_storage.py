@@ -18,13 +18,36 @@ SRC = ROOT / "src"
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
-from telegram_demo import storage
+from telegram_demo import analyzer, incitement, storage, versions
 from telegram_demo.storage import Database
 
 
 def post(channel="test_channel", mid="1", **fields):
     return {"channel": channel, "message_id": mid, "text": "Đầu tư 100%_ an toàn?",
             "analysis": {"scam_score": 42, "level": "Suspicious"}, **fields}
+
+
+class TestAnalyzerVersion(unittest.TestCase):
+    def test_shared_version_includes_rubric(self):
+        self.assertEqual(analyzer.ANALYZER_VERSION, versions.ANALYZER_VERSION)
+        self.assertTrue(versions.ANALYZER_VERSION.startswith(incitement.RUBRIC_VERSION + "+sha256:"))
+        self.assertEqual(versions.ANALYZER_VERSION, versions.compute_analyzer_version())
+
+    def test_version_is_stable_and_tracks_each_file_in_order(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            paths = [Path(tmp) / "analyzer.py", Path(tmp) / "incitement.py"]
+            for path, content in zip(paths, (b"analyzer", b"incitement")):
+                path.write_bytes(content)
+            version = versions.compute_analyzer_version(paths)
+            self.assertEqual(version, versions.compute_analyzer_version(paths))
+            self.assertNotEqual(version, versions.compute_analyzer_version(reversed(paths)))
+            for path in paths:
+                with self.subTest(path=path.name):
+                    original = path.read_bytes()
+                    path.write_bytes(original + b" changed")
+                    self.assertNotEqual(version, versions.compute_analyzer_version(paths))
+                    path.write_bytes(original)
+                    self.assertEqual(version, versions.compute_analyzer_version(paths))
 
 
 class TestDatabase(unittest.TestCase):
@@ -67,6 +90,24 @@ class TestDatabase(unittest.TestCase):
     def test_message_ids_scoped_by_chat(self):
         self.db.save_payload({"posts": [post("channel_one"), post("channel_two")]})
         self.assertEqual(self.db.stats()["messages"], 2)
+
+    def test_analyzer_version_precedence(self):
+        for analysis_version, payload_version, expected in (
+            ("analysis-v1", "payload-v1", "analysis-v1"),
+            (None, "payload-v1", "payload-v1"),
+            (None, None, "argument-v1"),
+        ):
+            with self.subTest(expected=expected):
+                record = post()
+                payload = {"posts": [record]}
+                if analysis_version:
+                    record["analysis"]["analyzer_version"] = analysis_version
+                if payload_version:
+                    payload["analyzer_version"] = payload_version
+                rid = self.db.save_payload(payload, analyzer_version="argument-v1")
+                self.assertEqual(self.db.conn.execute(
+                    "SELECT analyzer_version FROM analyses WHERE run_id=?", (rid,)
+                ).fetchone()[0], expected)
 
     def test_demo_isolated_from_live(self):
         self.db.save_payload({"posts": [post()], "backend": "demo (offline)"})
@@ -235,6 +276,9 @@ class TestDatabase(unittest.TestCase):
         try:
             storage.configure_storage(argparse.Namespace(db=str(self.path), no_db=False), "test")
             storage.persist_payload({"posts": [post()]})
+            self.assertEqual(self.db.conn.execute(
+                "SELECT analyzer_version FROM analyses"
+            ).fetchone()[0], analyzer.ANALYZER_VERSION)
             storage.configure_storage(argparse.Namespace(db=str(self.path), no_db=True), "test")
             self.assertIsNone(storage.persist_payload({"posts": [post()]}))
             self.assertEqual(self.db.stats()["runs"], 1)

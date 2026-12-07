@@ -15,6 +15,7 @@ from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
+from . import versions
 from .paths import DATA_DIR
 from .video_schema import VIDEO_SCHEMA
 from .image_schema import IMAGE_SCHEMA
@@ -165,8 +166,8 @@ def persist_payload(payload: dict | list, source: str = "", *, classify: bool = 
         return None
     try:
         with Database(_active_path) as db:
-            version = "sha256:" + hashlib.sha256(Path(__file__).with_name("analyzer.py").read_bytes()).hexdigest()
-            run_id = db.save_payload(payload, tool=_active_tool, source=source, analyzer_version=version)
+            run_id = db.save_payload(payload, tool=_active_tool, source=source,
+                                     analyzer_version=versions.ANALYZER_VERSION)
     except (sqlite3.Error, OSError, ValueError, TypeError) as exc:
         raise RuntimeError(f"Không lưu được SQLite '{_active_path}': {exc}") from exc
     print(f"[i] SQLite: run #{run_id} → {_active_path}")

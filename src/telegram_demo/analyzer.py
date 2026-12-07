@@ -24,23 +24,16 @@ Facebook. Từ bản này, từ khoá được khớp theo **ranh giới từ**
 
 from __future__ import annotations
 
-import hashlib
 import json
 import re
 import unicodedata
 from collections import Counter
-from pathlib import Path
 
 from . import incitement
 from datetime import datetime, timedelta, timezone
 
 from .storage import persist_payload
-
-ANALYZER_VERSION = "sha256:" + hashlib.sha256(
-    Path(__file__).read_bytes() + Path(__file__).with_name("incitement.py").read_bytes()
-).hexdigest()
-
-
+from .versions import ANALYZER_VERSION
 
 # ---------------------------------------------------------------------------
 # 1. Bộ từ điển
@@ -1068,9 +1061,7 @@ def print_profile(profile: dict, records: list[dict] | None = None, noun: str = 
 # TRẦN thì tự hiểu là file trong json_folder/.
 #
 # Đường dẫn mặc định được neo vào gốc project, không phải thư mục mã nguồn.
-import hashlib
 import os
-from pathlib import Path  # noqa: E402
 from .paths import PROJECT_ROOT  # noqa: E402
 
 SCRIPT_DIR = str(PROJECT_ROOT)

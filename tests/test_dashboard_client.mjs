@@ -1071,6 +1071,13 @@ assert(heuristicHtml.includes('1 lần phân tích trước'), 'older analyses s
 assert(!heuristicHtml.includes('<pre'), 'heuristic does not dump raw JSON');
 assert(!heuristicHtml.includes('"risk_score"') && !heuristicHtml.includes('analyzer_version":'), 'no JSON keys in the panel');
 assert(!heuristicHtml.includes('<script id=pwn>'), 'signal labels are escaped');
+assert(heuristicHtml.includes('bộ chấm 20b03572b030</p>'), 'legacy analyzer hashes are shortened to 12 hex characters');
+const readableAnalyzerVersion = 'incitement-v5:2026-12-07+sha256:0123456789abcdef';
+assert(client.heuristicPanel([{ rubric_version: 'incitement-v5:2026-12-07', analyzer_version: readableAnalyzerVersion }]).includes('Rubric incitement-v5:2026-12-07 · bộ chấm 0123456789ab</p>'), 'combined analyzer versions show the rubric once and a short hash');
+for (const analyzerVersion of ['unversioned', 'test-v2']) {
+  assert(client.heuristicPanel([{ analyzer_version: analyzerVersion }]).includes(`bộ chấm ${analyzerVersion}</p>`), 'other analyzer versions are shown as is');
+}
+assert(client.heuristicPanel([{ analyzer_version: readableAnalyzerVersion }]).includes('Rubric incitement-v5:2026-12-07 · bộ chấm 0123456789ab</p>'), 'missing rubric falls back to the rubric in the analyzer version');
 assert(client.heuristicPanel([]).includes('chưa có phân tích heuristic'), 'missing analysis has a clear message');
 console.log('PASS delete source and message actions post the expected payloads');
 

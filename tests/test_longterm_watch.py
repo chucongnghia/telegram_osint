@@ -230,7 +230,7 @@ class WatchTests(unittest.TestCase):
         self.assertEqual(rows[0][0], "600")
         self.assertGreaterEqual(rows[0][1], 25)
         self.assertEqual(rows[0][2], "Suspicious")
-        self.assertTrue(rows[0][3].startswith("sha256:"))
+        self.assertEqual(rows[0][3], lw.ANALYZER_VERSION)
         self.assertEqual(rows[1][1], 0)
         self.pause(manager, created["id"])
 
