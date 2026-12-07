@@ -17,6 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT / "src") not in sys.path:
     sys.path.insert(0, str(ROOT / "src"))
 from telegram_demo.cli import dashboard
+from telegram_demo import dashboard_service as ds
 
 
 class DashboardLauncherTests(unittest.TestCase):
@@ -52,7 +53,57 @@ class DashboardLauncherTests(unittest.TestCase):
     def test_launch_forwards_only_supported_options(self):
         with patch("telegram_demo.dashboard_service.serve_dashboard") as serve:
             self.assertEqual(dashboard.main(["--db", "data/custom.sqlite3", "--port", "8766", "--open"]), 0)
-            serve.assert_called_once_with(db_path=Path("data/custom.sqlite3"), port=8766, open_browser=True, host="127.0.0.1", share_key=None)
+            serve.assert_called_once_with(db_path=Path("data/custom.sqlite3"), port=8766, open_browser=True,
+                                          host="127.0.0.1", share_key=None, show_key=False)
+
+    def test_launch_sharing_shows_only_generated_keys(self):
+        for args, host in ((["--share"], "0.0.0.0"), (["--host", "192.168.1.2"], "192.168.1.2")):
+            with self.subTest(args=args), \
+                    patch.object(ds, "serve_dashboard") as serve, \
+                    patch.object(dashboard.secrets, "token_urlsafe", return_value="generated-key") as generate:
+                self.assertEqual(dashboard.main(args), 0)
+                generate.assert_called_once_with(9)
+                self.assertEqual(serve.call_args.kwargs["share_key"], "generated-key")
+                self.assertTrue(serve.call_args.kwargs["show_key"])
+                self.assertEqual(serve.call_args.kwargs["host"], host)
+        with patch.object(ds, "serve_dashboard") as serve, \
+                patch.object(dashboard.secrets, "token_urlsafe") as generate:
+            self.assertEqual(dashboard.main(["--share-key", "custom-key"]), 0)
+            generate.assert_not_called()
+            self.assertEqual(serve.call_args.kwargs["share_key"], "custom-key")
+            self.assertFalse(serve.call_args.kwargs["show_key"])
+
+    def test_serve_output_and_browser_never_put_keys_in_urls(self):
+        for share_key, show_key in (("generated-key", True), ("custom-key", False), (None, False)):
+            for open_browser in (False, True):
+                with self.subTest(share_key=share_key, open_browser=open_browser), \
+                        patch.object(ds, "DashboardApp") as application, \
+                        patch.object(ds, "lan_addresses", return_value={"192.168.1.2", "192.168.1.3"}), \
+                        patch.object(ds, "is_wsl", return_value=True), \
+                        patch.object(ds.webbrowser, "open") as browser, \
+                        redirect_stdout(io.StringIO()) as output:
+                    server = application.return_value.create_server.return_value
+                    server.server_port = 8765
+                    server.serve_forever.side_effect = KeyboardInterrupt
+                    kwargs = {"show_key": True} if show_key else {}  # Exercise the safe default.
+                    ds.serve_dashboard(open_browser=open_browser, share_key=share_key, **kwargs)
+                    printed = output.getvalue()
+                    self.assertNotIn("?key=", printed)
+                    if share_key:
+                        for address in ("192.168.1.2", "192.168.1.3"):
+                            self.assertIn(f"http://{address}:8765/", printed)
+                        if show_key:
+                            self.assertEqual(printed.count(share_key), 1)
+                            self.assertIn(f"Khóa truy cập: {share_key}", printed.splitlines())
+                        else:
+                            self.assertNotIn(share_key, printed)
+                            self.assertIn("khóa truy cập tùy chỉnh", printed)
+                    if open_browser:
+                        browser.assert_called_once_with("http://127.0.0.1:8765")
+                    else:
+                        browser.assert_not_called()
+                    server.serve_forever.assert_called_once_with(poll_interval=0.3)
+                    server.server_close.assert_called_once_with()
 
     def test_server_failure_is_nonzero(self):
         with patch("telegram_demo.dashboard_service.serve_dashboard", side_effect=OSError("Address already in use")):

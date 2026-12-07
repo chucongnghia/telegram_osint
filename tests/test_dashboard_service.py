@@ -1653,6 +1653,7 @@ class DashboardTest(unittest.TestCase):
 
     def test_share_key_gates_remote_clients_but_local_stays_open(self):
         app = ds.DashboardApp(self.dbpath, share_key="secret-key-123")
+        self.addCleanup(app.close)
         server = app.create_server(0, "127.0.0.1")
         thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
         thread.start()
@@ -1703,12 +1704,118 @@ class DashboardTest(unittest.TestCase):
         remote = Handler("/")
         self.assertEqual(app._access(remote), ("login", 401))
         self.assertEqual(app._access(Handler("/?key=sai-khoa")), ("login", 401))
-        allowed = Handler("/?key=secret-key-123")
-        self.assertEqual(app._access(allowed), "done")
-        self.assertTrue(any(isinstance(item, tuple) and item[0] == "Set-Cookie" for item in allowed.sent))
+        query_key = Handler("/?key=secret-key-123")
+        self.assertEqual(app._access(query_key), ("login", 401))
+        self.assertEqual(query_key.sent, [], "query keys must not set cookies or redirect")
+        with patch.object(ds, "loopback_client", return_value=False):
+            status, headers, body = request("GET", "/?key=secret-key-123")
+        self.assertEqual(status, 401)
+        self.assertNotIn("Set-Cookie", dict(headers))
+        self.assertNotIn("Location", dict(headers))
+        self.assertIn(b'action="/login"', body)
         session_cookie = f"dashboard_access={app._access_token}"
         self.assertIsNone(app._access(Handler("/api/bootstrap", cookie=session_cookie)))
-        self.assertIsNone(app._access(Handler("/style.css")))
+        for path in ("/style.css", "/logo.svg", "/favicon.ico", "/assets/fonts/font.woff2"):
+            self.assertIsNone(app._access(Handler(path)))
+
+    def share_login_handler(self):
+        """Get the real request handler without binding a socket or starting a server."""
+        app = ds.DashboardApp(self.dbpath, share_key="secret-key-123")
+        self.addCleanup(app.close)
+        with patch.object(ds, "lan_addresses", return_value=set()), \
+                patch.object(ds.ThreadingHTTPServer, "__init__", autospec=True, return_value=None) as initialize:
+            app.create_server(0)
+        return app, initialize.call_args.args[2]
+
+    def remote_login(self, handler_type, key, address="192.168.1.50"):
+        handler = handler_type.__new__(handler_type)
+        body = ds.urllib.parse.urlencode({"key": key}).encode()
+        handler.path = "/login"
+        handler.command = "POST"
+        handler.client_address = (address, 54321)
+        handler.headers = {"Content-Length": str(len(body)),
+                           "Content-Type": "application/x-www-form-urlencoded"}
+        handler.rfile = io.BytesIO(body)
+        handler.wfile = io.BytesIO()
+        handler.send_response = Mock()
+        handler.send_header = Mock()
+        handler.end_headers = Mock()
+        handler.do_POST()
+        handler.send_response.assert_called_once()
+        return (handler.send_response.call_args.args[0],
+                dict(call.args for call in handler.send_header.call_args_list),
+                handler.wfile.getvalue())
+
+    def test_share_query_key_cannot_create_access_cookie(self):
+        app, _ = self.share_login_handler()
+        for path in ("/", "/?key=wrong-key", "/?key=secret-key-123"):
+            with self.subTest(path=path):
+                handler = Mock(path=path, headers={})
+                self.assertEqual(app._access(handler), ("login", 401))
+                handler.send_response.assert_not_called()
+                handler.send_header.assert_not_called()
+        cookie = f"dashboard_access={app._access_token}"
+        self.assertIsNone(app._access(Mock(path="/api/bootstrap", headers={"Cookie": cookie})))
+        for path in ("/style.css", "/logo.svg", "/favicon.ico", "/assets/fonts/font.woff2"):
+            self.assertIsNone(app._access(Mock(path=path, headers={})))
+
+    def test_share_login_accepts_only_correct_form_key(self):
+        app, handler = self.share_login_handler()
+        status, headers, _ = self.remote_login(handler, "wrong-key")
+        self.assertEqual(status, 401)
+        self.assertNotIn("Set-Cookie", headers)
+        status, headers, _ = self.remote_login(handler, "secret-key-123")
+        self.assertEqual(status, 302)
+        self.assertEqual(headers["Location"], "/")
+        self.assertEqual(headers["Set-Cookie"],
+                         f"dashboard_access={app._access_token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=604800")
+
+    def test_share_login_blocks_correct_key_after_ten_failures(self):
+        app, handler = self.share_login_handler()
+        for _ in range(10):
+            self.assertEqual(self.remote_login(handler, "wrong-key")[0], 401)
+        with patch.object(ds.secrets, "compare_digest", wraps=ds.secrets.compare_digest) as compare:
+            status, headers, _ = self.remote_login(handler, "secret-key-123")
+            self.assertEqual(status, 429)
+            self.assertNotIn("Set-Cookie", headers)
+            compare.assert_not_called()
+        self.assertEqual(len(app._login_failures["192.168.1.50"]), 10)
+        self.assertEqual(self.remote_login(handler, "secret-key-123", address="192.168.1.51")[0], 302)
+
+    def test_share_login_success_resets_failures(self):
+        app, handler = self.share_login_handler()
+        for _ in range(3):
+            self.assertEqual(self.remote_login(handler, "wrong-key")[0], 401)
+        self.assertEqual(self.remote_login(handler, "secret-key-123")[0], 302)
+        self.assertNotIn("192.168.1.50", app._login_failures)
+        for _ in range(10):
+            self.assertEqual(self.remote_login(handler, "wrong-key")[0], 401)
+        self.assertEqual(self.remote_login(handler, "wrong-key")[0], 429)
+
+    def test_share_login_successes_never_count_toward_limit(self):
+        app, handler = self.share_login_handler()
+        for _ in range(12):
+            self.assertEqual(self.remote_login(handler, "secret-key-123")[0], 302)
+        self.assertEqual(app._login_failures, {})
+        for _ in range(10):
+            self.assertEqual(self.remote_login(handler, "wrong-key")[0], 401)
+        self.assertEqual(self.remote_login(handler, "wrong-key")[0], 429)
+
+    def test_share_login_prunes_expired_failures_for_all_ips(self):
+        app, handler = self.share_login_handler()
+        app._login_failures.update({
+            "192.168.1.50": [1999.0] * 10,
+            "192.168.1.51": [1399.0, 1400.0],
+            "192.168.1.52": [1399.0, 1400.1],
+        })
+        with patch.object(ds.time, "monotonic", return_value=2000.0):
+            self.assertEqual(self.remote_login(handler, "secret-key-123")[0], 429)
+        self.assertNotIn("192.168.1.51", app._login_failures)
+        self.assertEqual(app._login_failures["192.168.1.52"], [1400.1])
+        with patch.object(ds.time, "monotonic", return_value=2600.0):
+            self.assertEqual(self.remote_login(handler, "secret-key-123")[0], 302)
+            self.assertTrue(app._allow_login_attempt("192.168.1.53"))
+        self.assertEqual(app._login_failures, {})
 
     def test_job_history_survives_restart(self):
         job = self.app.submit({"kind": "db_backup", "db": self.dbpath.name, "params": {}})

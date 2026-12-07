@@ -32,7 +32,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, quote, unquote, urlencode, urlsplit
+from urllib.parse import parse_qs, quote, unquote, urlsplit
 import uuid
 import webbrowser
 
@@ -357,7 +357,7 @@ class DashboardApp:
         self._share_key = share_key
         self._access_token = secrets.token_urlsafe(32) if share_key else None
         self._login_failures = {}
-        self._login_lock = threading.Lock()
+        self._login_lock = threading.RLock()
         self._jobs = {}
         self._queue = queue.Queue(maxsize=8)
         self._lock = threading.RLock()
@@ -2401,8 +2401,6 @@ class DashboardApp:
                 decision = app._access(self)
                 if decision is None:
                     return True
-                if decision == "done":
-                    return False
                 status, body = _login_page(401)
                 self._headers(status, "text/html; charset=utf-8", len(body))
                 if self.command != "HEAD":
@@ -2413,11 +2411,6 @@ class DashboardApp:
                 parsed = urlsplit(self.path)
                 if parsed.path != "/login":
                     return self._share_gate() and self._run(self._post)
-                if not app._allow_login_attempt(self.client_address[0]):
-                    body = "Quá nhiều lần thử; chờ vài phút rồi thử lại.".encode()
-                    self._headers(429, "text/plain; charset=utf-8", len(body))
-                    self.wfile.write(body)
-                    return
                 try:
                     length = int(self.headers.get("Content-Length", "0"))
                 except ValueError:
@@ -2429,7 +2422,23 @@ class DashboardApp:
                     return
                 form = parse_qs(self.rfile.read(length).decode("utf-8", "replace"), keep_blank_values=True)
                 supplied = (form.get("key") or [""])[0]
-                if secrets.compare_digest(supplied, app._share_key or ""):
+                address = self.client_address[0]
+                # Check and update atomically so concurrent requests cannot bypass the limit.
+                with app._login_lock:
+                    if not app._allow_login_attempt(address):
+                        status = 429
+                    elif secrets.compare_digest(supplied, app._share_key or ""):
+                        app._login_failures.pop(address, None)
+                        status = 302
+                    else:
+                        app._login_failures.setdefault(address, []).append(time.monotonic())
+                        status = 401
+                if status == 429:
+                    body = "Quá nhiều lần thử; chờ vài phút rồi thử lại.".encode()
+                    self._headers(429, "text/plain; charset=utf-8", len(body))
+                    self.wfile.write(body)
+                    return
+                if status == 302:
                     self.send_response(302)
                     self.send_header("Location", "/")
                     self.send_header("Set-Cookie", f"dashboard_access={app._access_token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=604800")
@@ -2479,18 +2488,19 @@ class DashboardApp:
         return server
 
     def _allow_login_attempt(self, address: str) -> bool:
+        """Check the failure limit, removing expired failures for every client."""
         now = time.monotonic()
         with self._login_lock:
-            attempts = [stamp for stamp in self._login_failures.get(address, []) if now - stamp < 600]
-            if len(attempts) >= 10:
-                self._login_failures[address] = attempts
-                return False
-            attempts.append(now)
-            self._login_failures[address] = attempts
-            return True
+            for client, failures in list(self._login_failures.items()):
+                attempts = [stamp for stamp in failures if now - stamp < 600]
+                if attempts:
+                    self._login_failures[client] = attempts
+                else:
+                    del self._login_failures[client]
+            return len(self._login_failures.get(address, [])) < 10
 
     def _access(self, handler):
-        """None = allowed, else (status, payload) to send. Uses the share key cookie."""
+        """Allow the access cookie or static assets; otherwise request login."""
         key = self._share_key
         if not key:
             return None
@@ -2501,19 +2511,6 @@ class DashboardApp:
             if name == "dashboard_access" and secrets.compare_digest(value, token):
                 return None
         parsed = urlsplit(handler.path)
-        query = parse_qs(parsed.query, keep_blank_values=True)
-        supplied = (query.get("key") or [""])[0]
-        if supplied and secrets.compare_digest(supplied, key):
-            remaining = parse_qs(parsed.query, keep_blank_values=True)
-            remaining.pop("key", None)
-            target = parsed.path + ("?" + urlencode(remaining, doseq=True) if remaining else "")
-            handler.send_response(302)
-            handler.send_header("Location", target or "/")
-            handler.send_header("Set-Cookie", f"dashboard_access={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=604800")
-            handler.send_header("Cache-Control", "no-store")
-            handler.send_header("Content-Length", "0")
-            handler.end_headers()
-            return "done"
         if parsed.path.startswith("/assets/") or parsed.path in ("/style.css", "/logo.svg", "/favicon.ico"):
             return None
         return ("login", 401)
@@ -2536,19 +2533,21 @@ def _login_page(status=401):
     return status, body
 
 
-def serve_dashboard(db_path=DEFAULT_DB, port=8765, open_browser=False, host="127.0.0.1", share_key=None):
+def serve_dashboard(db_path=DEFAULT_DB, port=8765, open_browser=False, host="127.0.0.1", share_key=None, *, show_key=False):
     """Run the dashboard; loopback by default, LAN only with an explicit share key."""
     app = DashboardApp(db_path, share_key=share_key)
     server = app.create_server(port, host)
     url = f"http://127.0.0.1:{server.server_port}"
     if share_key:
         for name in sorted(lan_addresses()):
-            print(f"Dashboard trong LAN: http://{name}:{server.server_port}/?key={share_key}")
+            print(f"Dashboard trong LAN: http://{name}:{server.server_port}/")
+        if show_key:
+            print(f"Khóa truy cập: {share_key}")
+        else:
+            print("Đang dùng khóa truy cập tùy chỉnh.")
         print("Chỉ chia sẻ với người tin cậy; dashboard dùng phiên Telegram và có thể phát sinh chi phí model.")
         if is_wsl():
             print("[i] WSL2: cần mở cổng từ Windows (portproxy/firewall) hoặc bật networkingMode=mirrored; xem docs/DASHBOARD.md.")
-        if open_browser:
-            webbrowser.open(f"http://127.0.0.1:{server.server_port}/?key={share_key}")
     else:
         print(f"Dashboard cục bộ: {url}")
     if open_browser:

@@ -85,7 +85,8 @@ def main(argv=None) -> int:
     from ..dashboard_service import serve_dashboard
     try:
         serve_dashboard(db_path=Path(args.db).expanduser(), port=args.port, open_browser=args.open,
-                        host=host, share_key=share_key)
+                        host=host, share_key=share_key,
+                        show_key=bool(sharing and args.share_key is None))
     except KeyboardInterrupt:
         return 130
     except (OSError, RuntimeError, ValueError) as exc:

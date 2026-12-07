@@ -22,16 +22,16 @@ Server mặc định chỉ lắng nghe `127.0.0.1`. Đây là ứng dụng riên
 ### Chia sẻ trong mạng WiFi/LAN
 
 ```bash
-# Khóa truy cập tự sinh, in ra link kèm ?key=...
+# Khóa truy cập tự sinh, in riêng trên một dòng
 python3 main.py dashboard --share
 
 # Hoặc tự đặt khóa (≥8 ký tự)
 python3 main.py dashboard --share --share-key "mat-khau-rieng"
 ```
 
-Server nghe `0.0.0.0` và in link dạng `http://<ip-lan>:8765/?key=<khóa>`. Mở từ **chính máy này** (`http://127.0.0.1:8765`) vẫn vào thẳng như bản cục bộ cũ, không cần khóa; máy khác trong LAN mới cần khóa. Mở link đó trên điện thoại/máy khác **cùng mạng WiFi**; dashboard đổi link thành cookie phiên (HttpOnly, `SameSite=Lax`) nên các lần sau không cần `?key=`.
+Server nghe `0.0.0.0` và in địa chỉ `http://<ip-lan>:8765/`. Khóa tự sinh được in riêng một lần; nếu dùng `--share-key`, server chỉ thông báo đang dùng khóa tùy chỉnh, không in lại khóa. Mở từ **chính máy này** (`http://127.0.0.1:8765`) vẫn vào thẳng như bản cục bộ cũ, không cần khóa; máy khác trong LAN mới cần khóa. Trên điện thoại/máy khác **cùng mạng WiFi**, mở `http://<ip-lan>:8765/` rồi nhập khóa một lần vào form đăng nhập. Form gửi khóa bằng POST `/login`; các lần truy cập sau dùng cookie phiên (HttpOnly, `SameSite=Lax`, thời hạn 7 ngày).
 
-Cơ chế bảo vệ: không có khóa thì mọi trang/API trả **401** kèm trang đăng nhập; sai khóa bị giới hạn **10 lần/10 phút**; POST vẫn cần token CSRF; Host header phải là IP hợp lệ (chặn DNS-rebinding bằng tên miền). Tài nguyên tĩnh (`/style.css`, `/assets/…`) mở để trang đăng nhập hiển thị được.
+Cơ chế bảo vệ: chưa có cookie hợp lệ thì mọi trang/API trả **401** kèm trang đăng nhập. Mỗi IP được thử sai tối đa **10 lần trong 10 phút**; sau đó POST `/login` trả **429** kể cả khi nhập đúng khóa, cho đến khi các lần sai hết hạn. Đăng nhập thành công xóa bộ đếm của IP đó và không tính vào giới hạn. Các POST API vẫn cần token CSRF; Host header phải là IP hợp lệ (chặn DNS-rebinding bằng tên miền). Tài nguyên tĩnh (`/style.css`, `/assets/…`) mở để trang đăng nhập hiển thị được.
 
 Lưu ý: người có khóa dùng được **phiên Telegram của bạn** (thu thập, tra cứu, tải file) và có thể phát sinh chi phí Jev/thị giác; dữ liệu trong SQLite cũng hiển thị được. Chỉ chia sẻ với người tin cậy, dùng `--share-key` riêng và dừng server khi xong.
 
@@ -45,7 +45,7 @@ netsh interface portproxy add v4tov4 listenport=8765 listenaddress=0.0.0.0 conne
 New-NetFirewallRule -DisplayName "Telegram OSINT 8765" -Direction Inbound -Protocol TCP -LocalPort 8765 -Action Allow
 ```
 
-Sau đó mở `http://<IP-LAN-của-Windows>:8765/?key=<khóa>`. Gỡ khi không dùng nữa:
+Sau đó mở `http://<IP-LAN-của-Windows>:8765/` và nhập khóa vào form đăng nhập. Gỡ khi không dùng nữa:
 
 ```powershell
 netsh interface portproxy delete v4tov4 listenport=8765 listenaddress=0.0.0.0
