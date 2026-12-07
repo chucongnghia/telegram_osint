@@ -244,7 +244,7 @@
         ],
         "context": "neutral",
         "requires_review": true,
-        "rubric_version": "incitement-v4:2026-12-07"
+        "rubric_version": "incitement-v5:2026-12-07"
       }
     },
     {
@@ -348,7 +348,7 @@
         ],
         "context": "neutral",
         "requires_review": true,
-        "rubric_version": "incitement-v4:2026-12-07"
+        "rubric_version": "incitement-v5:2026-12-07"
       }
     },
     {
@@ -452,7 +452,7 @@
         ],
         "context": "neutral",
         "requires_review": true,
-        "rubric_version": "incitement-v4:2026-12-07"
+        "rubric_version": "incitement-v5:2026-12-07"
       }
     },
     {
@@ -544,7 +544,7 @@
         ],
         "context": "neutral",
         "requires_review": true,
-        "rubric_version": "incitement-v4:2026-12-07"
+        "rubric_version": "incitement-v5:2026-12-07"
       }
     },
     {
@@ -636,7 +636,7 @@
         ],
         "context": "neutral",
         "requires_review": true,
-        "rubric_version": "incitement-v4:2026-12-07"
+        "rubric_version": "incitement-v5:2026-12-07"
       }
     },
     {
@@ -704,7 +704,7 @@
         ],
         "context": "neutral",
         "requires_review": true,
-        "rubric_version": "incitement-v4:2026-12-07"
+        "rubric_version": "incitement-v5:2026-12-07"
       }
     },
     {
@@ -766,7 +766,7 @@
         ],
         "context": "neutral",
         "requires_review": true,
-        "rubric_version": "incitement-v4:2026-12-07"
+        "rubric_version": "incitement-v5:2026-12-07"
       }
     },
     {
@@ -833,7 +833,7 @@
         ],
         "context": "neutral",
         "requires_review": true,
-        "rubric_version": "incitement-v4:2026-12-07"
+        "rubric_version": "incitement-v5:2026-12-07"
       }
     },
     {
@@ -894,7 +894,7 @@
         ],
         "context": "reporting",
         "requires_review": true,
-        "rubric_version": "incitement-v4:2026-12-07"
+        "rubric_version": "incitement-v5:2026-12-07"
       }
     },
     {
@@ -968,7 +968,7 @@
         ],
         "context": "reporting",
         "requires_review": false,
-        "rubric_version": "incitement-v4:2026-12-07"
+        "rubric_version": "incitement-v5:2026-12-07"
       }
     },
     {
@@ -1020,7 +1020,7 @@
         "evidence": [],
         "context": "reporting",
         "requires_review": false,
-        "rubric_version": "incitement-v4:2026-12-07"
+        "rubric_version": "incitement-v5:2026-12-07"
       }
     },
     {
@@ -1070,7 +1070,7 @@
         "evidence": [],
         "context": "reporting",
         "requires_review": false,
-        "rubric_version": "incitement-v4:2026-12-07"
+        "rubric_version": "incitement-v5:2026-12-07"
       }
     },
     {
@@ -1142,7 +1142,7 @@
         ],
         "context": "reporting",
         "requires_review": false,
-        "rubric_version": "incitement-v4:2026-12-07"
+        "rubric_version": "incitement-v5:2026-12-07"
       }
     },
     {
@@ -1200,7 +1200,7 @@
         "evidence": [],
         "context": "reporting",
         "requires_review": false,
-        "rubric_version": "incitement-v4:2026-12-07"
+        "rubric_version": "incitement-v5:2026-12-07"
       }
     },
     {
@@ -1253,7 +1253,7 @@
         "evidence": [],
         "context": "neutral",
         "requires_review": false,
-        "rubric_version": "incitement-v4:2026-12-07"
+        "rubric_version": "incitement-v5:2026-12-07"
       }
     },
     {
@@ -1305,7 +1305,7 @@
         "evidence": [],
         "context": "neutral",
         "requires_review": false,
-        "rubric_version": "incitement-v4:2026-12-07"
+        "rubric_version": "incitement-v5:2026-12-07"
       }
     },
     {
@@ -1357,7 +1357,7 @@
         "evidence": [],
         "context": "neutral",
         "requires_review": false,
-        "rubric_version": "incitement-v4:2026-12-07"
+        "rubric_version": "incitement-v5:2026-12-07"
       }
     }
   ]

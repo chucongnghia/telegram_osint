@@ -18,7 +18,7 @@ from __future__ import annotations
 import re
 import unicodedata
 
-RUBRIC_VERSION = "incitement-v4:2026-12-07"
+RUBRIC_VERSION = "incitement-v5:2026-12-07"
 
 THRESHOLD_SUSPICIOUS, THRESHOLD_HIGH_RISK = 25, 60
 
@@ -103,7 +103,7 @@ NON_ACTION_FOLLOWERS = {
              "thuế", "hơi"),
     "chặt": ("chẽ",),
     "chém": ("gió",),
-    "thanh toán": ("hoá đơn", "hóa đơn", "tiền", "khoản", "online", "ngân hàng",
+    "thanh toán": ("hoá đơn", "tiền", "khoản", "online", "ngân hàng",
                    "bằng", "qua", "phí", "lương"),
     "đập": ("vào mắt", "tan", "chát"),
     "đâm": ("đơn",),
@@ -200,6 +200,13 @@ RE_SENTENCE = re.compile(r"(?<=[.!?…])\s+|\n+")
 
 
 _RE_DOTTED = re.compile(r"\b(?:[^\W\d_]\.)+[^\W\d_]\b")
+_INVISIBLE_CHARACTERS = str.maketrans("", "", "\u200b\u200c\u200d\u2060\ufeff\u00ad")
+_FINAL_VOWEL_TONES = {
+    "òa": "oà", "óa": "oá", "ỏa": "oả", "õa": "oã", "ọa": "oạ",
+    "òe": "oè", "óe": "oé", "ỏe": "oẻ", "õe": "oẽ", "ọe": "oẹ",
+    "ùy": "uỳ", "úy": "uý", "ủy": "uỷ", "ũy": "uỹ", "ụy": "uỵ",
+}
+_RE_FINAL_VOWEL_TONE = re.compile(r"(?:[òóỏõọ][ae]|(?<!q)[ùúủũụ]y)(?![^\W\d_])")
 
 
 def _deobfuscate(text: str) -> str:
@@ -208,7 +215,10 @@ def _deobfuscate(text: str) -> str:
 
 
 def normalize(text: str) -> str:
-    return re.sub(r"\s+", " ", _deobfuscate(text)).strip().lower()
+    text = unicodedata.normalize("NFC", text or "")
+    text = text.translate(_INVISIBLE_CHARACTERS).lower()
+    text = _RE_FINAL_VOWEL_TONE.sub(lambda match: _FINAL_VOWEL_TONES[match.group(0)], text)
+    return re.sub(r"\s+", " ", _deobfuscate(text)).strip()
 
 
 def no_accent(text: str) -> str:
@@ -251,7 +261,7 @@ def hits(keywords, text: str) -> list[str]:
 
 def incitement_first_word(keywords) -> tuple:
     """Các từ khoá có thể đứng đầu câu như mệnh lệnh ("đập phá...", "chặn xe...")."""
-    return tuple(keyword for keyword in keywords if " " in keyword or len(keyword) >= 3)
+    return tuple(normalize(keyword) for keyword in keywords if " " in keyword or len(keyword) >= 3)
 
 
 def sentences(text: str) -> list[str]:
@@ -279,7 +289,7 @@ LOCAL_NEGATION_WINDOW = 24
 
 
 def _occurrences(keyword: str, text: str) -> tuple[list[tuple[int, int]], str]:
-    """Vị trí khớp của từ khoá, dùng đúng quy tắc dấu của hits()."""
+    """Vị trí khớp theo hits(), luôn tính trên văn bản normalize() có dấu."""
     accented = normalize(text)
     plain = no_accent(accented)
     spans = [(match.start(), match.end()) for match in _regex(keyword, fold=False).finditer(accented)]
@@ -288,7 +298,12 @@ def _occurrences(keyword: str, text: str) -> tuple[list[tuple[int, int]], str]:
     folded = no_accent(normalize(keyword))
     if " " in folded or len(folded) >= 5:
         spans = [(match.start(), match.end()) for match in _regex(keyword, fold=True).finditer(plain)]
-        return spans, plain
+        if spans:
+            # Bỏ dấu có thể đổi độ dài với Unicode ngoài tiếng Việt. Ánh xạ về
+            # cùng hệ vị trí dùng cho phủ định, ngoặc kép và từ theo sau.
+            positions = [index for index, char in enumerate(accented) for _ in no_accent(char)]
+            spans = [(positions[start], positions[end - 1] + 1) for start, end in spans]
+        return spans, accented
     return [], accented
 
 
@@ -341,7 +356,7 @@ RE_QUOTED = re.compile(r"[“\"][^”\"]{4,}[”\"]|'[^']{8,}'")
 
 
 def _quoted_spans(sentence: str) -> list[tuple[int, int]]:
-    return [(match.start(), match.end()) for match in RE_QUOTED.finditer(sentence)]
+    return [(match.start(), match.end()) for match in RE_QUOTED.finditer(normalize(sentence))]
 
 
 def _inside_span(position: int, spans) -> bool:
@@ -359,13 +374,14 @@ def _hits_outside_quotes(keywords, sentence: str, quotes) -> bool:
 
 def _sentence_strong(sentence: str, call_cue: bool) -> bool:
     """Câu có mệnh lệnh/hiệu triệu, không chỉ nhắc lại hành động."""
-    head = sentence.strip().lower()[:16]
+    sentence = normalize(sentence)
+    head = sentence[:16]
     if head.startswith(("đừng", "không", "chớ", "chẳng")):
         return False
     quotes = _quoted_spans(sentence)
     starts_with_action = any(
         action_hits(keywords, sentence) and
-        sentence.strip().lower().startswith(incitement_first_word(keywords))
+        sentence.startswith(incitement_first_word(keywords))
         for _, _, keywords in ACTION_GROUPS.values())
     imperative = call_cue and _hits_outside_quotes(IMPERATIVE_MARKERS, sentence, quotes)
     return starts_with_action or imperative

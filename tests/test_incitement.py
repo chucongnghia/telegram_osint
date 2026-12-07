@@ -6,6 +6,7 @@ bẫy dấu tiếng Việt ("đập" vs "đạp", "đánh" vs "danh").
 from __future__ import annotations
 
 import sys
+import unicodedata
 import unittest
 from pathlib import Path
 
@@ -46,8 +47,104 @@ class RubricShapeTests(unittest.TestCase):
         self.assertIn("HÀNH ĐỘNG", question["instructions"])
 
     def test_rubric_version_is_pinned(self):
-        self.assertTrue(incitement.RUBRIC_VERSION == "incitement-v4:2026-12-07")
-        self.assertEqual(incitement.RUBRIC_VERSION.split(":")[:2], ["incitement-v4", "2026-12-07"])
+        self.assertTrue(incitement.RUBRIC_VERSION == "incitement-v5:2026-12-07")
+        self.assertEqual(incitement.RUBRIC_VERSION.split(":")[:2], ["incitement-v5", "2026-12-07"])
+
+
+class UnicodeHandlingTests(unittest.TestCase):
+    def test_nfd_preserves_positive_assessments(self):
+        for text in (VIOLENCE, DAMAGE, OBSTRUCT, THREAT,
+                     "Hãy đánh nó đi!", "Hãy chém nó đi!",
+                     "Anh em hãy xuống đường biểu tình vào sáng Chủ nhật này!"):
+            with self.subTest(text=text):
+                expected = incitement.assess(text)
+                result = incitement.assess(unicodedata.normalize("NFD", text))
+                self.assertGreater(expected["score"], 0)
+                for field in ("score", "level", "signals"):
+                    self.assertEqual(result[field], expected[field], field)
+
+    def test_invisible_characters_do_not_split_keywords(self):
+        for text in ("Anh em mang xăng đốt xe nó đi", "Hãy đánh nó đi!"):
+            expected = incitement.assess(text)
+            for invisible in ("\u200b", "\u200c", "\u200d", "\u2060", "\ufeff", "\u00ad"):
+                with self.subTest(text=text, invisible=repr(invisible)):
+                    raw = text.replace("đốt", f"đ{invisible}ốt").replace("đánh", f"đá{invisible}nh")
+                    self.assertEqual(incitement.normalize(raw), incitement.normalize(text))
+                    result = incitement.assess(raw)
+                    for field in ("score", "level", "signals"):
+                        self.assertEqual(result[field], expected[field], field)
+                    self.assertEqual(result["evidence"], [raw])
+
+    def test_final_vowel_tones_have_one_spelling(self):
+        self.assertEqual(incitement.normalize("Hòa bình, khỏe mạnh, thủy lợi"),
+                         incitement.normalize("Hoà bình, khoẻ mạnh, thuỷ lợi"))
+        for old, new in (("hòa hóa hỏa hõa họa", "hoà hoá hoả hoã hoạ"),
+                         ("hòe hóe khỏe hõe họe", "hoè hoé khoẻ hoẽ hoẹ"),
+                         ("hùy túy thủy hũy hụy", "huỳ tuý thuỷ huỹ huỵ")):
+            for text in (old, old.upper(), unicodedata.normalize("NFD", old)):
+                with self.subTest(text=text):
+                    self.assertEqual(incitement.normalize(text), new)
+        for text in ("hoàng", "toán", "quý", "quỳ", "quỷ", "quỹ", "quỵ"):
+            with self.subTest(text=text):
+                self.assertEqual(incitement.normalize(text), text)
+
+    def test_keywords_match_both_tone_styles(self):
+        for new, old in (("hoà", "hòa"), ("khoẻ", "khỏe"), ("thuỷ", "thủy"),
+                         ("phong toả", "phong tỏa")):
+            for keyword, text in ((new, old), (old, new)):
+                with self.subTest(keyword=keyword, text=text):
+                    self.assertEqual(incitement.hits([keyword], text), [keyword])
+                    spans, haystack = incitement._occurrences(keyword, text)
+                    self.assertEqual(spans, [(0, len(haystack))])
+                    self.assertEqual(haystack, incitement.normalize(keyword))
+        keywords = incitement.ACTION_GROUPS["obstruct_officials"][2]
+        self.assertIn("phong toả", incitement.action_hits(keywords, "Hãy phong tỏa cổng!"))
+        self.assertEqual(incitement.assess("Phong tỏa trụ sở!")["score"],
+                         incitement.assess("Phong toả trụ sở!")["score"])
+
+    def test_no_accent_is_independent_of_unicode_composition(self):
+        for text in (VIOLENCE, THREAT, "Đầu tư lợi nhuận", "Hòa bình, khỏe mạnh, thủy lợi"):
+            with self.subTest(text=text):
+                self.assertEqual(incitement.no_accent(unicodedata.normalize("NFD", text)),
+                                 incitement.no_accent(unicodedata.normalize("NFC", text)))
+
+    def test_evidence_keeps_raw_nfd_sentences_in_each_source(self):
+        raw = unicodedata.normalize("NFD", VIOLENCE)
+        self.assertNotEqual(raw, unicodedata.normalize("NFC", raw))
+        for source in ("text", "ocr"):
+            with self.subTest(source=source):
+                text = "Mời xem ảnh. " + raw if source == "text" else "Mời xem ảnh."
+                result = incitement.assess(text, ocr_text=raw if source == "ocr" else "")
+                self.assertEqual(result["evidence"], [raw])
+                self.assertEqual(result["evidence_detail"], [{"source": source, "quote": raw}])
+
+    def test_quote_offsets_use_normalized_text(self):
+        raw = unicodedata.normalize("NFD", 'Chuyện cũ: "Hãy đốt nhà nó đi" rồi thôi.')
+        raw = raw.replace("Ch", "Ch\u200b", 1)
+        quotes = incitement._quoted_spans(raw)
+        self.assertFalse(incitement._hits_outside_quotes(["hãy", "đốt"], raw, quotes))
+
+    def test_folded_spans_map_back_to_normalized_text(self):
+        # This mark survives NFC but disappears on accent folding, shifting offsets.
+        prefix = "a\u0338" * 20 + " "
+        raw = prefix + '"bieu tinh"'
+        spans, haystack = incitement._occurrences("biểu tình", raw)
+        self.assertEqual(haystack, incitement.normalize(raw))
+        self.assertEqual(spans, [(len(prefix) + 1, len(prefix) + 10)])
+        self.assertFalse(incitement._hits_outside_quotes(
+            ["biểu tình"], raw, incitement._quoted_spans(raw)))
+        negated = prefix + "không bieu tinh"
+        spans, _ = incitement._occurrences("biểu tình", negated)
+        self.assertTrue(incitement._negated_sentence(negated, spans))
+        self.assertEqual(incitement.action_hits(
+            ["thanh toán"], prefix + "thanh toan hoa don"), [])
+        for text in ('"Tao se giet mày."',
+                     'Anh em hãy đọc lời nhắn "xuong duong bieu tinh".'):
+            with self.subTest(text=text):
+                expected = incitement.assess(text)
+                result = incitement.assess(prefix + text)
+                for field in ("score", "level", "signals"):
+                    self.assertEqual(result[field], expected[field], field)
 
 
 class AssessTests(unittest.TestCase):
