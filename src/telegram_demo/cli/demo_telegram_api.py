@@ -505,15 +505,17 @@ def _status_line(entity) -> str:
 
 
 async def lookup_entity(client, target: str | int, limit: int = 0, photo_dir: str = "",
-                        common_limit: int = 20, save_photo: bool = True
+                        common_limit: int = 20, save_photo: bool = True,
+                        sensitive_profile: bool = False
                         ) -> tuple[dict, list[dict]]:
     """Tra cứu thông tin một username/ID qua API (kể cả group kín đã tham gia).
 
     Trả về `(profile, records)`. `records` là các tin gần đây của kênh/nhóm
     (rỗng với người dùng/bot, hoặc khi `limit=0`).
 
-    `photo_dir` khác rỗng thì tải ảnh đại diện về thư mục đó; `common_limit > 0`
-    thì liệt kê các nhóm/kênh dùng chung (chỉ có ý nghĩa với người dùng).
+    `photo_dir` khác rỗng thì tải ảnh đại diện về thư mục đó. Chỉ khi
+    `sensitive_profile=True` mới đọc số điện thoại/trạng thái hoạt động và
+    liệt kê nhóm/kênh dùng chung (`common_limit > 0`, chỉ với người dùng).
     """
     try:
         entity = await client.get_entity(target)
@@ -536,6 +538,8 @@ async def lookup_entity(client, target: str | int, limit: int = 0, photo_dir: st
     verified = bool(getattr(entity, "verified", False))
     full_username = None
     extras: dict = {}
+    if sensitive_profile:
+        extras.update(phone="", common_chats_count=None, common_groups=[], last_seen="")
     peer_type = _peer_type(entity)
     if peer_type:
         extras["peer_type"] = peer_type
@@ -546,17 +550,17 @@ async def lookup_entity(client, target: str | int, limit: int = 0, photo_dir: st
             about = getattr(fu, "about", None)
             verified = verified or bool(getattr(fu, "verified", False))
             full_username = getattr(fu, "username", None)
-            # Số điện thoại: Telegram chỉ trả khi là danh bạ hoặc họ để công khai.
-            # (Với chính mình, `full_user.phone` rỗng nhưng `entity.phone` có.)
-            extras["phone"] = getattr(entity, "phone", None) or getattr(fu, "phone", None)
-            extras["common_chats_count"] = getattr(fu, "common_chats_count", None)
+            if sensitive_profile:
+                # Telegram chỉ trả số điện thoại khi là danh bạ hoặc họ để công khai.
+                extras["phone"] = getattr(entity, "phone", None) or getattr(fu, "phone", None)
+                extras["common_chats_count"] = getattr(fu, "common_chats_count", None)
             extras["bot_commands"] = [
                 {"command": getattr(c, "command", "") or "",
                  "description": getattr(c, "description", "") or ""}
                 for c in (getattr(getattr(fu, "bot_info", None), "commands", None) or [])
                 if getattr(c, "command", "")
             ]
-            if common_limit:
+            if sensitive_profile and common_limit:
                 try:
                     common = await client(functions.messages.GetCommonChatsRequest(
                         user_id=entity.id, max_id=0, limit=common_limit))
@@ -584,7 +588,8 @@ async def lookup_entity(client, target: str | int, limit: int = 0, photo_dir: st
 
     created = getattr(entity, "date", None)
     extras["created_at"] = created.strftime("%Y-%m-%d") if hasattr(created, "strftime") else None
-    extras["last_seen"] = _status_line(entity)
+    if sensitive_profile:
+        extras["last_seen"] = _status_line(entity)
     extras["usernames"] = _usernames_of(entity)
     extras["lang_code"] = getattr(entity, "lang_code", None)
     for key, attr in (("premium", "premium"), ("scam", "scam"), ("fake", "fake"),
@@ -1265,7 +1270,8 @@ async def run_async(args) -> int:
             profile, found = await lookup_entity(
                 client, target, args.limit,
                 photo_dir="" if getattr(args, "no_photo", False) else getattr(args, "photo_dir", str(PROFILE_PHOTOS_DIR)),
-                common_limit=getattr(args, "common_limit", 20))
+                common_limit=getattr(args, "common_limit", 20),
+                sensitive_profile=getattr(args, "sensitive_profile", False))
         except RuntimeError as exc:
             print(f"    ! {exc}")
             continue
@@ -1416,8 +1422,11 @@ def _main() -> int:
                    help="thư mục lưu ảnh đại diện tải về khi tra --user (mặc định "
                         "media/profile_photos; dùng --no-photo để không tải)")
     p.add_argument("--no-photo", action="store_true", help="không tải ảnh đại diện")
+    p.add_argument("--sensitive-profile", action="store_true",
+                   help="thu thập số điện thoại, nhóm chung và trạng thái truy cập lần cuối; "
+                        "cần có cơ sở pháp lý (mặc định tắt)")
     p.add_argument("--common-limit", type=int, default=20, metavar="N",
-                   help="số nhóm/kênh dùng chung tối đa liệt kê khi tra --user (0 = bỏ qua)")
+                   help="số nhóm/kênh dùng chung tối đa khi có --sensitive-profile (0 = bỏ qua)")
     p.add_argument("--no-report", action="store_true",
                    help="chỉ IN DANH SÁCH tin nhắn đã crawl, không in báo cáo thống kê")
     p.add_argument("--report", metavar="JSON", help="chỉ in báo cáo từ file JSON đã lưu")

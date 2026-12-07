@@ -43,7 +43,8 @@ CẢNH BÁO
     - Join nhiều group lạ trong thời gian ngắn có thể khiến Telegram HẠN CHẾ hoặc
       KHOÁ tài khoản (FloodWait / PeerFlood). Script mặc định rất dè dặt: tối đa 5
       link, nghỉ 20 giây mỗi lần, và bỏ qua link đã join.
-    - Nên dùng tài khoản phụ (SIM phụ) cho việc này, không dùng tài khoản chính.
+    - Việc tham gia nhóm kín cần có cơ sở pháp lý và tuân thủ nội quy nhóm.
+      Công cụ chỉ tham gia khi có --join và xác nhận tương tác trước khi tham gia.
     - Chỉ thu thập dữ liệu công khai trong phạm vi phục vụ nghiên cứu/đồ án.
 """
 
@@ -459,8 +460,16 @@ async def run(args) -> int:
         if not found.items:
             print("[!] Chưa có link nào để join (chạy --discover trước).", file=sys.stderr)
         else:
-            print("[i] B2 — join group kín (dè dặt để bảo vệ tài khoản)...")
-            await join_invites(client, found, args.max_join, args.delay)
+            try:
+                confirmed = input("[?] Xác nhận tham gia nhóm kín (cần cơ sở pháp lý và tuân thủ "
+                                  "nội quy nhóm)? Nhập 'yes' để tiếp tục: ").strip().lower() == "yes"
+            except EOFError:
+                confirmed = False
+            if confirmed:
+                print("[i] B2 — join group kín (dè dặt để bảo vệ tài khoản)...")
+                await join_invites(client, found, args.max_join, args.delay)
+            else:
+                print("[i] Không xác nhận — bỏ qua tham gia nhóm kín.")
 
     if args.crawl:
         print("[i] B3 — đọc lịch sử group đã join...")

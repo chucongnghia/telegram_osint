@@ -930,12 +930,16 @@ def make_profile(username: str, kind: str = "unknown", **fields) -> dict:
         "monthly_users": None, "account_id": None, "verified": None,
         "is_bot": None, "source": "", "fetched_at": datetime.now(timezone.utc).isoformat(),
         # --- chi tiết thêm (điền được tuỳ backend) ---
-        "phone": "", "photo_url": "", "photo_path": "", "has_photo": None,
-        "last_seen": "", "created_at": "", "lang_code": "", "usernames": [],
+        "photo_url": "", "photo_path": "", "has_photo": None,
+        "created_at": "", "lang_code": "", "usernames": [],
         "premium": None, "scam": None, "fake": None, "restricted": None,
         "mutual_contact": None, "is_contact": None, "bot_commands": [],
-        "common_groups": [], "common_chats_count": None,
     }
+    # Sensitive fields exist only when the caller explicitly supplies them.
+    for key, default in (("phone", ""), ("last_seen", ""),
+                         ("common_groups", []), ("common_chats_count", None)):
+        if key in fields:
+            profile[key] = default
     profile.update({k: v for k, v in fields.items() if v not in (None, "")})
     return profile
 
@@ -960,6 +964,8 @@ def profile_scale(profile: dict) -> str:
 
 def _phone_line(profile: dict) -> str:
     """Câu về số điện thoại: Telegram chỉ trả khi là danh bạ hoặc họ để công khai."""
+    if "phone" not in profile:
+        return ""
     if profile.get("phone"):
         return f"{profile['phone']}  (danh bạ/công khai — không phải lúc nào cũng thấy)"
     if profile.get("source") == "telethon":

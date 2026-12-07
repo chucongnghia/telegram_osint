@@ -319,7 +319,8 @@ class TestPackageRelativeDynamicImports(unittest.TestCase):
         self.assertEqual((profiles, status), ([row], 0))
         self.assertIn("analysis", records[0])
         opened.assert_awaited_once_with(1, "offline", interactive=False, session="test")
-        lookup.assert_awaited_once_with(client, "offline", 2, photo_dir="custom/photos", common_limit=3)
+        lookup.assert_awaited_once_with(client, "offline", 2, photo_dir="custom/photos", common_limit=3,
+                                        sensitive_profile=False)
         client.disconnect.assert_awaited_once()
 
 

@@ -2013,12 +2013,17 @@ class DashboardTest(unittest.TestCase):
         self.assertIn("durov", argv)
         self.assertIn("--api", argv)
         self.assertEqual(params["username"], "123456789, @durov")
+        self.assertNotIn("--sensitive-profile", argv)
+        with self.assertRaises(ds.DashboardError):
+            self.app.build_job("lookup", None,
+                {"username": "durov", "backend": "api", "sensitive_profile": True}, "fixture")
         with self.assertRaises(ds.DashboardError) as rejected:
             self.app.build_job("lookup", None, {"username": "-1001234567890", "backend": "web"}, "fixture")
         self.assertIn("Telegram API", str(rejected.exception))
         # Usernames keep working on the web backend.
         argv, _, _ = self.app.build_job("lookup", None, {"username": "durov", "backend": "web"}, "fixture")
         self.assertNotIn("--api", argv)
+        self.assertNotIn("--sensitive-profile", argv)
 
     def test_telegram_api_settings_write_private_file_and_redact(self):
         path = self.root / "json_folder" / "tg_api.json"

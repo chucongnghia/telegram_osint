@@ -13,7 +13,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 SRC = ROOT / "src"
@@ -165,6 +165,33 @@ class TestSeedFiles(unittest.TestCase):
                     credentials.assert_not_called()
                     telegram_client.assert_not_called()
                     open_client.assert_not_awaited()
+
+
+class TestPrivateGroupConfirmation(unittest.TestCase):
+    def test_join_requires_flag_and_confirmation(self):
+        async def discover(client, args, found):
+            found.add("https://t.me/+OfflineHash123", "fixture", "", None)
+
+        for join_flag, response, expected_calls in ((False, "yes", 0), (True, "no", 0),
+                                                   (True, EOFError(), 0), (True, "yes", 1)):
+            with self.subTest(join_flag=join_flag, response=response):
+                args = groups.build_parser().parse_args(
+                    ["--discover", "--out", "unused.json"] + (["--join"] if join_flag else []))
+                client = SimpleNamespace(disconnect=AsyncMock())
+                prompt = Mock(side_effect=response) if isinstance(response, Exception) else Mock(return_value=response)
+                with patch.object(groups, "TelegramClient", object()), \
+                     patch.object(groups, "load_credentials", return_value=(123, "test-hash")), \
+                     patch.object(groups, "open_client", new=AsyncMock(return_value=(client, ""))), \
+                     patch.object(groups, "discover", side_effect=discover), \
+                     patch.object(groups, "join_invites", new_callable=AsyncMock) as join, \
+                     patch.object(groups, "write_private_json"), \
+                     patch.object(groups, "persist_payload"), \
+                     patch("builtins.input", prompt), \
+                     contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(asyncio.run(groups.run(args)), 0)
+                self.assertEqual(join.await_count, expected_calls)
+                self.assertEqual(prompt.call_count, int(join_flag))
+                client.disconnect.assert_awaited_once()
 
 
 class TestApiDefinitions(unittest.TestCase):

@@ -359,7 +359,9 @@ thành công. Snapshot mỗi run được giữ đầy đủ nên dung lượng 
 phân giải được ID sau đó. Namespace `demo` tách khỏi `telegram`, tránh trộn bài mẫu với
 bài thật. Hồ sơ, kết quả tìm kiếm, link mời và điểm group được lưu theo ngữ cảnh run.
 `common_groups` chỉ là **những nhóm chung nhìn thấy được từ phiên đang tra cứu**, không
-phải toàn bộ danh sách nhóm mà một tài khoản tham gia.
+phải toàn bộ danh sách nhóm mà một tài khoản tham gia. Tra hồ sơ mặc định không lưu
+`phone`, `common_groups`, `common_chats_count`, `last_seen`; chỉ thu thập các trường này
+khi bật `--sensitive-profile` với API và có cơ sở pháp lý.
 
 **Kiểm chứng đợt SQLite ban đầu (trước Jev):** 80 test offline chạy thành công bằng Python trong venv API;
 Python hệ thống chạy 79 test thành công, bỏ qua 1 test cần Telethon. DB đã nhập 9 snapshot,
@@ -508,21 +510,27 @@ python3 main.py api --user durov --user @tennhom # bản API: thêm ID/verified
   (không tồn tại, riêng tư, hoặc không có bản xem trước).
 - Bản **API** dùng `get_entity()` nên tra được cả **ID**, `verified`, `is_bot`,
   `participants_count`, và group kín mà tài khoản đã tham gia.
-- **Chi tiết hơn ở bản API** (`--api`): **số điện thoại** (chỉ hiện khi đối tượng là danh bạ
-  hoặc họ để công khai), **trạng thái hoạt động** ("đang online", "truy cập lần cuối …"),
-  **ngày tạo** kênh/nhóm, **các username khác**, **cờ tài khoản** (Premium / **cờ do Telegram
-  gắn** như lừa đảo, giả mạo, bị hạn chế / liên hệ hai chiều), **lệnh bot**, và **nhóm/kênh dùng chung**
-  (`GetCommonChats`), chỉ trong phạm vi phiên đang đăng nhập nhìn thấy được.
+- **Chi tiết hơn ở bản API** (`--api`): **ngày tạo** kênh/nhóm, **các username khác**,
+  **cờ tài khoản** (Premium / **cờ do Telegram gắn** như lừa đảo, giả mạo, bị hạn chế /
+  liên hệ hai chiều), **lệnh bot**.
+- **Dữ liệu nhạy cảm mặc định tắt**: chỉ khi có `--sensitive-profile` mới đọc/lưu
+  **số điện thoại** (nếu Telegram cho thấy), **nhóm/kênh dùng chung** và số lượng nhóm chung,
+  **trạng thái hoạt động / truy cập lần cuối**. Việc thu thập cần có **cơ sở pháp lý**.
+  Nếu không bật cờ, không gọi `GetCommonChats`, không đọc số điện thoại/trạng thái;
+  JSON và snapshot SQLite bỏ hẳn các khóa `phone`, `common_groups`, `common_chats_count`,
+  `last_seen`. Dashboard lookup luôn dùng mặc định này và không có tùy chọn bật cờ.
+  Dùng `python3 main.py api --user USERNAME --sensitive-profile` cho lệnh API trực tiếp.
 - **Ảnh đại diện** được tải về [media/profile_photos](<../media/profile_photos/>), theo mẫu `<username>.jpg` (bản web lấy từ `og:image`,
   bản API qua `download_profile_photo`). Đổi thư mục bằng `--photo-dir DIR`, tắt bằng
-  `--no-photo`. Giới hạn danh sách nhóm chung bằng `--common-limit N`.
+  `--no-photo`. Khi bật `--sensitive-profile`, giới hạn danh sách nhóm chung bằng
+  `--common-limit N`; riêng `--common-limit` không bật thu thập dữ liệu nhạy cảm.
 - Nếu đối tượng là **kênh/nhóm**, script còn lấy luôn bài gần đây và in thống kê
   (số bài, điểm TB, cao nhất, mức rủi ro) — tức mục `[0] THÔNG TIN TÀI KHOẢN TRA CỨU`.
 - Kết quả được lưu vào khóa `profiles` trong file JSON, `--report` đọc lại và in tiếp.
 
 > Chỉ cần đúng việc "username → thông tin"? Dùng bản gọn
 > lệnh `profile` ([mã triển khai](<../src/telegram_demo/cli/username_info.py>); nhận nhiều username, `--api`, `--from-json`,
-> `--photo-dir`, `--no-photo`, `--common-limit`).
+> `--photo-dir`, `--no-photo`, `--common-limit`, `--sensitive-profile`).
 
 ## Nhập keyword → liệt kê username liên quan: `--keyword`
 
@@ -623,7 +631,8 @@ Thao tác xóa cũng loại nội dung tương ứng khỏi snapshot của run, 
 python3 main.py profile durov
 python3 main.py profile durov @BotFather pythonchat vitalikbuterin
 python3 main.py profile durov --limit 25 --out profile.json     # kèm thống kê bài đăng
-.venv-api/bin/python main.py profile durov pythonchat --api     # thêm ID/điện thoại/nhóm chung
+.venv-api/bin/python main.py profile durov pythonchat --api     # thêm ID/verified
+.venv-api/bin/python main.py profile USERNAME --api --sensitive-profile  # cần cơ sở pháp lý
 .venv-api/bin/python main.py profile hathanh --api --photo-dir anh  # tải ảnh đại diện
 python3 main.py profile --from-json usernames.json              # nối tiếp chức năng 1
 
@@ -634,10 +643,12 @@ python3 main.py profile --from-json usernames.json              # nối tiếp c
 
 In loại tài khoản (Kênh / Nhóm / Bot / Người dùng), tên hiển thị, giới thiệu, quy mô, và
 **ảnh đại diện** tải về [media/profile_photos](<../media/profile_photos/>), theo mẫu `<username>.jpg` (`--photo-dir DIR`, tắt bằng
-`--no-photo`). `--api` thì thêm **ID, verified, is_bot**, **số điện thoại** (chỉ khi là danh
-bạ/công khai), **trạng thái hoạt động**, **ngày tạo**, **username khác**, **cờ tài khoản**
-(Premium / cờ do Telegram gắn: lừa đảo, giả mạo, bị hạn chế), **lệnh bot**, **nhóm/kênh dùng chung** (`--common-limit N`)
-và tra được **group kín** đã tham gia. Nếu tài khoản là kênh/nhóm, `--limit N` lấy thêm N bài
+`--no-photo`). `--api` thì thêm **ID, verified, is_bot**, **ngày tạo**, **username khác**,
+**cờ tài khoản** (Premium / cờ do Telegram gắn: lừa đảo, giả mạo, bị hạn chế), **lệnh bot**
+và tra được **group kín** đã tham gia. **Số điện thoại, nhóm chung và trạng thái truy cập
+lần cuối mặc định không được thu thập hoặc lưu**; chỉ bật bằng `--api --sensitive-profile`
+khi có cơ sở pháp lý. `--common-limit N` giới hạn số nhóm khi đã bật cờ này.
+Nếu tài khoản là kênh/nhóm, `--limit N` lấy thêm N bài
 gần đây để in thống kê (điểm TB, cao nhất, số bài cần rà soát, mức rủi ro). `--from-json` đọc
 danh sách username do chức năng 1 xuất ra.
 
@@ -702,9 +713,9 @@ dòng `--demo` đã đo lại offline bằng rubric kêu gọi hiện hành (kh�
 | `--channel aiquochientrang --keyword "chiến sự"` | 5 bài lấy về + 7 username; `@aiquochientrang` gộp 3 vai trò (link t.me, bài đăng trong kênh, kết quả tìm chat) |
 | [`python3 main.py search --keyword "chiến sự" --json nhom1.json`](<../main.py>) | 1000 bài → `@aiquochientrang`; thêm `--text-only` → 0 username (không bài nào nhắc t.me) |
 | [`.venv-api/bin/python main.py search --keyword "hathanh"`](<../main.py>) | 10 username kèm tên/loại: `@hathanh` Thanh Hà, `@hathanhtrading` Hà Thành Trading (Kênh, 213 người đăng ký), `@hathanhgrbot` (Bot)… |
-| [`python3 main.py profile durov pythonchat`](<../main.py>) (web) | tải được ảnh thật (`durov.jpg` 10 425 byte, `pythonchat.jpg` 15 472 byte) + dòng "Số điện thoại: (cần --api…)" |
-| [`.venv-api/bin/python main.py profile BotFather sizedevchill hathanh --api`](<../main.py>) | BotFather: 12 lệnh bot; self: số điện thoại tự khai (đã lược bỏ khỏi tài liệu), "truy cập lần cuối 10/10/2026 12:39 UTC"; `@hathanh`: "truy cập lần cuối 13/03/2026 14:07 UTC" |
-| [`.venv-api/bin/python main.py profile BOSSDZAIGK88 --api --limit 0`](<../main.py>) | khối **Nhóm chung**: "1 nhóm/kênh dùng chung — VÀO CÓ 1 CHIỆU 💴💶 (Nhóm, 65 784 thành viên)" |
+| [`python3 main.py profile durov pythonchat`](<../main.py>) (web) | tải được ảnh thật (`durov.jpg` 10 425 byte, `pythonchat.jpg` 15 472 byte); hiện không in dòng số điện thoại khi không thu thập |
+| [`.venv-api/bin/python main.py profile BotFather sizedevchill hathanh --api`](<../main.py>) (kiểm chứng cũ, trước khi dữ liệu nhạy cảm chuyển sang opt-in) | BotFather: 12 lệnh bot; từng hiển thị số điện thoại/truy cập lần cuối. Hiện các trường này cần thêm `--sensitive-profile` và cơ sở pháp lý |
+| [`.venv-api/bin/python main.py profile BOSSDZAIGK88 --api --limit 0`](<../main.py>) (kiểm chứng cũ, trước khi dữ liệu nhạy cảm chuyển sang opt-in) | từng hiển thị 1 nhóm/kênh dùng chung; hiện cần thêm `--sensitive-profile` và cơ sở pháp lý để thu thập nhóm chung |
 | `python3 -m unittest discover -s tests` | **50 test PASS** (cả system Python lẫn [`.venv-api/bin/python`](<../.venv-api/bin/python>)) |
 | [`python3 main.py profile durov @BotFather pythonchat vitalikbuterin`](<../main.py>) | Kênh ✔ / Bot / Nhóm 107 / Người dùng — phân loại đúng |
 

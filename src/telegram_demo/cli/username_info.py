@@ -11,14 +11,14 @@ vào một việc: **username vào, hồ sơ công khai ra**.
                                           nhóm/kênh dùng chung (*), trạng thái hoạt động (*),
                                           và thống kê bài đăng gần đây (nếu là kênh/nhóm)
 
-    (*) chỉ có ở chế độ --api: Telegram không cho thấy số điện thoại/trạng thái/nhóm chung
-        qua trang công khai, và số điện thoại chỉ hiện khi là danh bạ hoặc họ để công khai.
+    (*) chỉ thu thập khi có --api --sensitive-profile (mặc định tắt, cần cơ sở pháp lý).
+        Số điện thoại chỉ hiện khi là danh bạ hoặc họ để công khai.
 
 Hai chế độ:
     (mặc định)  đọc trang công khai `https://t.me/<username>` — **chỉ thư viện chuẩn**,
                 không cần đăng nhập, nhưng không thấy được group kín và không có ID.
     --api       dùng Telegram API (Telethon) — thêm **ID, verified, is_bot**, số thành viên,
-                số điện thoại (nếu có), trạng thái, ngày tạo, nhóm chung, và tra được cả
+                ngày tạo, và tra được cả
                 **group kín** mà tài khoản đã tham gia (cần `--login` trước).
 
 Ví dụ
@@ -26,7 +26,7 @@ Ví dụ
     python3 main.py profile durov
     python3 main.py profile durov @BotFather pythonchat vitalikbuterin
     python3 main.py profile durov --limit 25 --out profile.json     # kèm thống kê bài đăng
-    .venv-api/bin/python main.py profile durov --api                # thêm ID/điện thoại/nhóm chung
+    .venv-api/bin/python main.py profile durov --api                # thêm ID/verified
     .venv-api/bin/python main.py profile hathanh --api --photo-dir anh  # tải ảnh đại diện
     python3 main.py profile --from-json usernames.json              # lấy username từ chức năng 1
 """
@@ -131,7 +131,8 @@ async def _lookup_api(names: list[str], args) -> tuple[list[dict], list[dict], i
             try:
                 profile, found = await api.lookup_entity(
                     client, target_of(name), args.limit, photo_dir=photo_dir,
-                    common_limit=args.common_limit)
+                    common_limit=args.common_limit,
+                    sensitive_profile=getattr(args, "sensitive_profile", False))
             except RuntimeError as exc:
                 print(f"[!] {exc}", file=sys.stderr)
                 continue
@@ -232,14 +233,16 @@ def main() -> int:
     p.add_argument("--limit", type=int, default=0,
                    help="số bài gần đây lấy kèm để thống kê (mặc định 0 = chỉ thông tin)")
     p.add_argument("--api", action="store_true",
-                   help="dùng Telegram API (Telethon): có ID/verified, số điện thoại, "
-                        "trạng thái, nhóm chung, tra được group kín")
+                   help="dùng Telegram API (Telethon): có ID/verified, tra được group kín đã tham gia")
+    p.add_argument("--sensitive-profile", action="store_true",
+                   help="với --api, thu thập số điện thoại, nhóm chung và trạng thái truy cập lần cuối; "
+                        "cần có cơ sở pháp lý (mặc định tắt)")
     p.add_argument("--photo-dir", default=str(PROFILE_PHOTOS_DIR), metavar="DIR",
                    help="thư mục lưu ảnh đại diện tải về (mặc định media/profile_photos; "
                         "dùng --no-photo để không tải)")
     p.add_argument("--no-photo", action="store_true", help="không tải ảnh đại diện")
     p.add_argument("--common-limit", type=int, default=20, metavar="N",
-                   help="số nhóm/kênh dùng chung tối đa liệt kê ở chế độ --api (0 = bỏ qua)")
+                   help="số nhóm/kênh dùng chung tối đa khi có --api --sensitive-profile (0 = bỏ qua)")
     p.add_argument("--session", default="", metavar="TEN",
                    help="tên phiên API (mặc định tg_session; ví dụ tk-phu)")
     p.add_argument("--api-id", help="api_id (mặc định: TG_API_ID hoặc tg_api.json)")

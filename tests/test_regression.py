@@ -714,9 +714,10 @@ class TestProfileDetails(unittest.TestCase):
 
     def test_phone_line_variants(self):
         self.assertIn("danh bạ", analyzer._phone_line(self._profile(phone="84981726384")))
-        self.assertIn("không có", analyzer._phone_line(self._profile()))
+        self.assertEqual(analyzer._phone_line(self._profile()), "")
+        self.assertIn("không có", analyzer._phone_line(self._profile(phone="")))
         self.assertIn("cần --api", analyzer._phone_line(
-            analyzer.make_profile("durov", "channel", source=web.BACKEND)))
+            analyzer.make_profile("durov", "channel", source=web.BACKEND, phone="")))
 
     def test_print_profile_details(self):
         prof = self._profile(
