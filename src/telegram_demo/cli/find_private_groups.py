@@ -69,6 +69,7 @@ except ImportError:                                   # pragma: no cover
         seconds = 0
 
 from ..paths import SESSIONS_DIR
+from ..private_io import write_private_json
 from .demo_telegram_api import session_path as _shared_session_path
 
 DEFAULT_SESSION = str(SESSIONS_DIR / "tg_session")
@@ -475,8 +476,7 @@ async def run(args) -> int:
         "joined": sum(1 for r in found.items.values() if r["joined"]),
         "found": found.as_list(),
     }
-    with open(args.out, "w", encoding="utf-8") as fh:
-        json.dump(payload, fh, ensure_ascii=False, indent=2)
+    write_private_json(args.out, payload, indent=2)
 
     # Preserve the complete found/history output, and expose actual messages in
     # the standard posts shape so storage can index them with their chat identity.

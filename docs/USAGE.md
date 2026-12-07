@@ -394,10 +394,10 @@ Chạy qua dispatcher với tên lệnh ở cột mô tả.
 | [`tests/test_storage.py`](<../tests/test_storage.py>) | Test SQLite offline: schema, snapshot / identity, import / truy vấn / export / backup và persist từ CLI. |
 | [`json_folder/`](<../json_folder>) | **Mọi file `.json` của project** — dữ liệu mẫu, kết quả chạy và cả [`tg_api.json`](<../json_folder/tg_api.json>) (xem "Quy ước file JSON"). |
 | [`json_folder/posts_tg.json`](<../json_folder/posts_tg.json>) | Kết quả `--demo` của bản web (17 bài mẫu, có `groups`). |
-| [`json_folder/posts_api.json`](<../json_folder/posts_api.json>) | Kết quả bản API (100 bài, `backend: telethon`). |
+| `json_folder/posts_api.json` | Kết quả bản API (`backend: telethon`). Chỉ có ở máy cục bộ, **không commit** (ghi quyền 0600). |
 | [`json_folder/nhom1.json`](<../json_folder/nhom1.json>) | Dữ liệu **thật** 1000 bài của group `@aiquochientrang` (`backend: telethon-user`). |
-| [`json_folder/real_tg.json`](<../json_folder/real_tg.json>) / [`json_folder/real_tg_vn.json`](<../json_folder/real_tg_vn.json>) | Dữ liệu thật `@durov` / `@baomoi`, `@tintucvtv`. |
-| [`json_folder/found.json`](<../json_folder/found.json>), [`json_folder/found_groups.json`](<../json_folder/found_groups.json>) | Kết quả bước `--discover` của lệnh `groups`. |
+| `json_folder/real_tg.json` / `json_folder/real_tg_vn.json` | Dữ liệu thật `@durov` / `@baomoi`, `@tintucvtv`. Chỉ có ở máy cục bộ, **không commit**. |
+| `json_folder/found.json`, `json_folder/found_groups.json` | Kết quả bước `--discover` của lệnh `groups`. Chỉ có ở máy cục bộ, **không commit**. |
 | [`channels.txt`](<../config/channels.txt>) | Danh sách kênh mẫu cho `--seed-file`. |
 
 ## Quy ước file JSON
@@ -412,6 +412,8 @@ json_folder/
 ├── real_tg.json   real_tg_vn.json
 └── found.json     found_groups.json
 ```
+
+Chỉ `posts_tg.json` và `nhom1.json` (dữ liệu mẫu cho test hồi quy) nằm trong git. Mọi kết quả thu thập khác bị `.gitignore` chặn và được ghi với quyền 0600.
 
 Các cờ `--out`, `--report`, `--json`, `--in`, `--from-json` nhận **tên trần** và tự hiểu là
 file trong [`json_folder/`](<../json_folder/>). Quy ước này cũng áp dụng cho manifest/results

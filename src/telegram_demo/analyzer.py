@@ -24,7 +24,6 @@ Facebook. Từ bản này, từ khoá được khớp theo **ranh giới từ**
 
 from __future__ import annotations
 
-import json
 import re
 import unicodedata
 from collections import Counter
@@ -33,6 +32,7 @@ from . import incitement
 from datetime import datetime, timedelta, timezone
 
 from .storage import persist_payload
+from .private_io import write_private_json
 from .versions import ANALYZER_VERSION
 
 # ---------------------------------------------------------------------------
@@ -521,8 +521,7 @@ def write_json(path: str, records: list[dict], backend: str, noun: str = NOUN_WE
     `extra` là các khóa ghi thêm (ví dụ `usernames` của chức năng tra theo từ khoá).
     """
     payload = json_payload(records, backend, noun=noun, extra=extra)
-    with open(_ensure_dir(path), "w", encoding="utf-8") as fh:
-        json.dump(payload, fh, ensure_ascii=False, indent=2)
+    write_private_json(path, payload, indent=2)
     persist_payload(payload, source=path, classify=classify)
     out = payload["posts"]
     print(f"[i] Đã lưu {len(out)} bài đăng vào {path}")

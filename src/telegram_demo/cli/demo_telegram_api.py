@@ -54,6 +54,7 @@ from ..analyzer import (NOUN_API, NOUN_WEB, RE_HASHTAG, USERNAME_RE, analyze,
                       print_username_payload, print_username_section, resolve_json,
                       username_payload, write_json)
 from ..analyzer import demo_posts as demo_posts_shared
+from ..private_io import write_private_json
 from ..storage import add_storage_arguments, configure_storage, persist_payload
 from ..time_range import in_range, older_than, parse_range, trim_range
 
@@ -227,9 +228,7 @@ def save_credentials(api_id: int, api_hash: str, bot_token: str = "") -> None:
     if bot_token:
         data["bot_token"] = bot_token
     try:
-        with open(API_CONFIG_PATH, "w", encoding="utf-8") as fh:
-            json.dump(data, fh, ensure_ascii=False, indent=2)
-        os.chmod(API_CONFIG_PATH, 0o600)
+        write_private_json(API_CONFIG_PATH, data, indent=2)
         print(f"[i] Đã lưu credential vào {API_CONFIG_PATH} (quyền 600)")
     except OSError as exc:
         print(f"    ! Không ghi được {API_CONFIG_PATH}: {type(exc).__name__}: {exc}")

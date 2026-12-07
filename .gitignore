@@ -29,6 +29,11 @@ json_folder/posts_web.json
 json_folder/tg_api.json
 json_folder/profile.json
 json_folder/usernames.json
+json_folder/posts_api.json
+json_folder/real_tg.json
+json_folder/real_tg_vn.json
+json_folder/found.json
+json_folder/found_groups.json
 *.session-journal
 
 # SQLite ứng dụng: có thể chứa thông tin cá nhân, không commit

@@ -39,6 +39,7 @@ import webbrowser
 from .message_parts import attach_message_parts, message_kinds
 from .time_range import parse_boundary
 from .paths import DATA_DIR, JSON_DIR, MEDIA_DIR, PROJECT_ROOT, SESSIONS_DIR
+from .private_io import write_private_json
 from .storage import APPLICATION_ID, DEFAULT_DB, Database, search_text
 
 STATIC_DIR = Path(__file__).with_name("dashboard")
@@ -314,11 +315,7 @@ def _secrets_path():
 def _write_private_json(path: Path, payload: dict) -> None:
     """Ghi JSON nguyên tử, mode 0600, không theo symlink (cùng kiểu dashboard_secrets.json)."""
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = path.with_name(path.name + ".tmp")
-        with os.fdopen(os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as fh:
-            json.dump(payload, fh, ensure_ascii=False, indent=2)
-        os.replace(temporary, path)
+        write_private_json(path, payload, indent=2)
     except OSError as exc:
         raise DashboardError(f"Không ghi được file cấu hình cục bộ: {exc.strerror or 'lỗi IO'}") from None
 
@@ -455,11 +452,7 @@ class DashboardApp:
                 raise DashboardError(f"Không xoá được file cấu hình cục bộ: {exc.strerror or 'lỗi IO'}") from None
             return
         try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            temporary = path.with_name(path.name + ".tmp")
-            with os.fdopen(os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as fh:
-                json.dump(payload, fh, ensure_ascii=False)
-            os.replace(temporary, path)
+            write_private_json(path, payload, indent=None)
         except OSError as exc:
             raise DashboardError(f"Không ghi được file cấu hình cục bộ: {exc.strerror or 'lỗi IO'}") from None
 

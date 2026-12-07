@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sqlite3
 import sys
 from pathlib import Path
 
 from ..analyzer import json_path, resolve_json
 from ..paths import JSON_DIR
+from ..private_io import write_private_json
 from ..storage import SCHEMA_VERSION, Database, add_storage_arguments
 
 
@@ -79,11 +81,10 @@ def main(argv=None) -> int:
             elif args.command == "export":
                 payload = db.payload(args.run_id)
                 target = Path(json_path(args.out))
-                target.parent.mkdir(parents=True, exist_ok=True)
                 # Exports can contain personal information, like the database.
-                with target.open("x", encoding="utf-8") as fh:
-                    target.chmod(0o600)
-                    json.dump(payload, fh, ensure_ascii=False, indent=2)
+                if os.path.lexists(target):
+                    raise FileExistsError(f"File exists: {target}")
+                write_private_json(target, payload, indent=2)
                 print(f"[i] Đã xuất run #{args.run_id} → {target}")
             elif args.command == "backup":
                 db.backup(args.target)
