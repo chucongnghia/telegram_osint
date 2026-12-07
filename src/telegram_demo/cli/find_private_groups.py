@@ -199,13 +199,22 @@ async def scan_messages_for_invites(client, entity, limit: int, source: str,
     return len(found.items) - n_before
 
 
+def read_seed_files(paths: list[str]) -> list[str]:
+    """Read channel targets, ignoring whitespace, blank lines and # comments."""
+    targets = []
+    for path in paths:
+        with open(path, encoding="utf-8") as fh:
+            for line in fh:
+                target = line.split("#", 1)[0].strip()
+                if target:
+                    targets.append(target)
+    return targets
+
+
 async def discover(client, args, found: Found) -> None:
     """B1: quét kênh công khai / tìm kiếm toàn cục / các chat đã tham gia."""
     # (a) kênh công khai chỉ định
     targets = list(args.channel or [])
-    for seed in args.seed_file or []:
-        with open(seed, encoding="utf-8") as fh:
-            targets += [ln.split("#")[0].strip() for ln in fh if ln.split("#")[0].strip()]
     for target in targets:
         try:
             entity = await client.get_entity(target)
@@ -371,7 +380,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--crawl", action="store_true", help="B3: đọc lịch sử group đã join")
     p.add_argument("--channel", action="append", metavar="@KENH",
                    help="kênh công khai để quét link mời (lặp lại được)")
-    p.add_argument("--seed-file", metavar="FILE", help="file danh sách kênh, mỗi dòng một mục")
+    p.add_argument("--seed-file", action="append", metavar="FILE",
+                   help="file danh sách kênh, mỗi dòng một mục (lặp lại được)")
     p.add_argument("--search", action="append", metavar="TUKHOA",
                    help="từ khóa tìm kết quả rồi quét link mời trong đó")
     p.add_argument("--in-my-chats", action="store_true",
@@ -396,6 +406,12 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 async def run(args) -> int:
+    try:
+        args.channel = list(args.channel or []) + read_seed_files(args.seed_file or [])
+    except OSError as exc:
+        print(f"[!] Không đọc được seed file {exc.filename}: {exc.strerror}", file=sys.stderr)
+        return 2
+
     if TelegramClient is None:
         print("[!] Chưa cài Telethon. Cài bằng:  pip install telethon", file=sys.stderr)
         return 111
