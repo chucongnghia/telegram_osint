@@ -49,7 +49,7 @@ from datetime import datetime, timezone
 
 # Bộ từ điển + chấm điểm dùng chung cho cả hai backend (chi tiết: analyzer.py)
 from ..analyzer import (NOUN_API, NOUN_WEB, RE_HASHTAG, USERNAME_RE, analyze,
-                      group_summary, json_path, json_payload, make_profile, normalize,
+                      clean_text, group_summary, json_path, json_payload, make_profile,
                       print_group_section, print_history, print_profile, print_report,
                       print_username_payload, print_username_section, resolve_json,
                       username_payload, write_json)
@@ -348,7 +348,7 @@ def _peer_type(entity) -> str:
 
 
 def to_record(msg, entity) -> dict:
-    text = normalize(msg.message or "")
+    text = clean_text(msg.message or "")
     has_media, kinds, _ = media_kind(msg)
     fwd_name = ""
     if getattr(msg, "forward", None) is not None:

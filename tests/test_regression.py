@@ -150,6 +150,13 @@ class TestScoring(unittest.TestCase):
         ent2 = analyzer.extract_entities("Chuyển vào STK 1234567890123 (Vietcombank)")
         self.assertEqual(ent2["bank_accounts"], ["1234567890123"])
 
+    def test_entities_match_mixed_case_and_keep_original_link_tokens(self):
+        link = "HTTPS://T.ME/JOINCHAT/AbCdEf123"
+        ent = analyzer.extract_entities(f"{link} @MixedUser @mixeduser")
+        self.assertEqual(ent["urls"], [link])
+        self.assertEqual(ent["invite_links"], [link])
+        self.assertEqual(ent["mentions"], ["MixedUser"])
+
 
 class TestGroupScoring(unittest.TestCase):
     """Điểm rủi ro theo group/kênh (mục [5])."""
@@ -194,6 +201,11 @@ class TestGroupScoring(unittest.TestCase):
         self.assertEqual(g["group_score"], 62)
         self.assertEqual(g["flagged_ratio"], 0.5)
         self.assertEqual(g["verdict"], "Có lời kêu gọi/kích động hành vi phạm pháp — cần xử lý ngay")
+
+    def test_repeat_text_compares_normalized_forms(self):
+        records = [{"channel": "x", "text": text} for text in
+                   ("Xin chào  Việt Nam", "XIN CHÀO\nViệt Nam", "xin chào việt nam")]
+        self.assertEqual(group_summary(records)[0]["repeat_top_text"], 1)
 
     def test_real_news_false_positives_within_budget(self):
         """@aiquochientrang (1000 bài tin tức chiến sự thật) phải ở mức nhiễu thấp.
@@ -260,13 +272,13 @@ class TestWebParser(unittest.TestCase):
 
     def test_text_of(self):
         self.assertEqual(web._text_of("Xin chào <b>Việt Nam</b><br/>Dòng 2"),
-                         "xin chào việt nam dòng 2")
-        self.assertEqual(web._text_of("A &amp; B"), "a & b")
+                         "Xin chào Việt Nam\nDòng 2")
+        self.assertEqual(web._text_of("A &amp; B"), "A & B")
 
     def test_channel_info(self):
         info = web.parse_channel_info(self.PAGE, "baomoi")
         self.assertEqual(info["channel"], "baomoi")
-        self.assertEqual(info["channel_title"], "tin tức việt nam")
+        self.assertEqual(info["channel_title"], "Tin tức Việt Nam")
         self.assertEqual(info["subscribers"], 10_400_000)
 
     def test_parse_messages(self):
@@ -277,7 +289,7 @@ class TestWebParser(unittest.TestCase):
         first, second = records
         self.assertEqual(first["message_id"], "100")
         self.assertEqual(first["url"], "https://t.me/baomoi/100")
-        self.assertEqual(first["text"], "xin chào việt nam dòng 2")
+        self.assertEqual(first["text"], "Xin chào Việt Nam\nDòng 2")
         self.assertEqual(first["views"], 1200)
         self.assertEqual(first["posted_at"], "2026-01-02T03:04:05+00:00")
         self.assertEqual(first["subscribers"], 10_400_000)
@@ -287,7 +299,7 @@ class TestWebParser(unittest.TestCase):
         self.assertEqual(first["source"], "telegram")
 
         self.assertEqual(second["message_id"], "101")
-        self.assertEqual(second["forwarded_from"], "nguồn ẩn")
+        self.assertEqual(second["forwarded_from"], "Nguồn ẩn")
         self.assertEqual(second["link_preview"], "https://vnexpress.net/bai-viet")
         self.assertEqual(second["media_types"], ["photo", "photo"])
         self.assertEqual(second["media_count"], 2)
@@ -389,7 +401,7 @@ class TestUsernameFeatures(unittest.TestCase):
         self.assertIn(analyzer.ROLE_VI["link"], rows["kichdong.bienhoa"]["roles"])
         self.assertIn("admin_kichdong", rows)
         self.assertIn(analyzer.ROLE_VI["mention"], rows["admin_kichdong"]["roles"])
-        self.assertEqual(payload["invite_links"][0]["link"], "https://t.me/+abcdef123")
+        self.assertEqual(payload["invite_links"][0]["link"], "https://t.me/+AbCdEf123")
         # kênh không khớp từ khoá nào -> không xuất hiện
         self.assertNotIn("binhluan.doisong", rows)
         # từ khoá không khớp gì -> danh sách rỗng
@@ -514,7 +526,22 @@ class TestSplitTools(unittest.TestCase):
             best = payload["usernames"][0]
             self.assertEqual(best["username"], "kichdong.bienhoa")
             self.assertEqual(best["max_score"], 100)
-            self.assertEqual(payload["invite_links"][0]["link"], "https://t.me/+abcdef123")
+            self.assertEqual(payload["invite_links"][0]["link"], "https://t.me/+AbCdEf123")
+
+    def test_keyword_tool_matches_mixed_case_text_and_keyword(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "posts.json"
+            source.write_text(json.dumps({"posts": [{"channel": "fixture", "message_id": "1",
+                                                     "text": "HÃY ĐỐT\nNhà @MixedUser"}]}),
+                              encoding="utf-8")
+            for keyword in ("đốt", "ĐỐT", "DOT"):
+                with self.subTest(keyword=keyword):
+                    out = Path(tmp) / "matches.json"
+                    result = self._run("keyword_usernames.py", ["--json", str(source),
+                                       "--keyword", keyword, "--text-only", "--no-db", "--out", str(out)])
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    rows = json.loads(out.read_text(encoding="utf-8"))["usernames"]
+                    self.assertEqual([row["username"] for row in rows], ["MixedUser"])
 
     def test_keyword_tool_json_source(self):
         with tempfile.TemporaryDirectory() as tmp:

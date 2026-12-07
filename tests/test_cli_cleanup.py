@@ -4,6 +4,9 @@ from __future__ import annotations
 import ast
 import asyncio
 import contextlib
+from datetime import datetime, timezone
+import hashlib
+import html
 import io
 import sys
 import tempfile
@@ -18,7 +21,87 @@ if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
 from telegram_demo.cli import demo_telegram_api as api
+from telegram_demo.cli import demo_telegram as web
 from telegram_demo.cli import find_private_groups as groups
+from telegram_demo.collection_jev import CollectionJev
+from telegram_demo.longterm_watch import WatchManager
+from telegram_demo.storage import Database
+from telegram_demo.text import clean_text
+from telegram_demo.text_classifier import ClassifierStore, text_hash
+
+
+class TestCollectorText(unittest.TestCase):
+    RAW = "\ufeff  Xin cha\u0300o\u200b\u200c\u200d\u2060\ufeff\u00ad  Việt\tNam & Bạn\r\n\r\n  Dòng 2\rCuối  \ufeff"
+    CLEAN = "Xin chào  Việt\tNam & Bạn\n\n  Dòng 2\nCuối"
+
+    def message(self):
+        return SimpleNamespace(id=100, message=self.RAW, media=None,
+                               date=datetime(2026, 1, 1, tzinfo=timezone.utc))
+
+    def entity(self):
+        entity = type("Channel", (), {})()
+        entity.id, entity.username, entity.title = 10, "fixture", "Fixture"
+        return entity
+
+    def test_to_record_preserves_case_layout_and_removes_invisibles(self):
+        record = api.to_record(self.message(), self.entity())
+        self.assertEqual(record["text"], self.CLEAN)
+        self.assertEqual(clean_text(record["text"]), self.CLEAN)
+
+    def test_web_text_preserves_case_spacing_and_html_line_breaks(self):
+        self.assertEqual(web._text_of("<b>Xin chào</b>  Việt\tNam<br/><br>  Dòng 2"),
+                         "Xin chào  Việt\tNam\n\n  Dòng 2")
+
+    def test_private_invites_match_mixed_case_and_preserve_hash(self):
+        link = "HTTPS://T.ME/JOINCHAT/AbCdEf123"
+        self.assertEqual(groups.extract_invites(link), [link])
+
+    def test_three_collectors_store_identical_text_and_reuse_jev_cache(self):
+        message, entity = self.message(), self.entity()
+        record = api.to_record(message, entity)
+        record.pop("_msg_ref")
+        page = ('<div class="tgme_widget_message" data-post="fixture/100">'
+                '<div class="tgme_widget_message_text">' +
+                html.escape(self.RAW).replace("\r\n", "<br/>").replace("\r", "<br/>") +
+                '</div></div>')
+        web_record = web.parse_messages(page, {"channel": "fixture", "channel_title": "Fixture",
+                                               "subscribers": 0})[0]
+        with tempfile.TemporaryDirectory() as tmp:
+            database = Path(tmp) / "collection.sqlite3"
+            with Database(database) as db:
+                run_id = db.save_payload({"backend": "telethon", "posts": [record]})
+                store = ClassifierStore(db)
+                jev = CollectionJev(dry_run=True)
+                item = store.candidates(backend_key=jev.client.backend_key)[0]
+                self.assertEqual(item["input_sha256"], hashlib.sha256(self.CLEAN.encode()).hexdigest())
+                self.assertEqual(store.candidates(backend_key=jev.client.backend_key,
+                                                  keyword="CHAO VIET NAM")[0]["input_sha256"],
+                                 item["input_sha256"])
+                store.save(item, batch_id="verbatim", provider="test", model="test",
+                           backend_key=jev.client.backend_key, status="success", label="criticism")
+                texts = [db.messages()[0]["text"]]
+                run_id = db.save_payload({"backend": "web", "posts": [web_record]})
+                texts.append(db.messages()[0]["text"])
+                self.assertEqual(store.candidates(backend_key=jev.client.backend_key), [])
+                self.assertEqual(jev._candidates(db, store, run_id), [])
+                source = dict(db.conn.execute("SELECT * FROM entities WHERE telegram_id='10'").fetchone())
+                manager = WatchManager(Path(tmp) / "watch.sqlite3")
+                try:
+                    # Exercise the synchronous save path without a worker/network.
+                    with patch.object(manager, "_start"):
+                        watch = manager.create(database, "collection", source, message.date.isoformat())
+                    manager._save(manager._row(watch["id"], "collection"), source, entity,
+                                  message, message.date, db, "")
+                    texts.append(db.messages()[0]["text"])
+                    self.assertEqual(manager.list("collection")[0]["last_text"], self.CLEAN)
+                    self.assertEqual(store.candidates(backend_key=jev.client.backend_key), [])
+                    watch_run = db.conn.execute("SELECT MAX(id) FROM runs").fetchone()[0]
+                    self.assertEqual(jev._candidates(db, store, watch_run), [])
+                finally:
+                    manager.close()
+                self.assertEqual(texts, [self.CLEAN] * 3)
+                self.assertEqual(len({text_hash(text) for text in texts}), 1)
+                self.assertEqual(db.stats()["messages"], 1)
 
 
 class TestSeedFiles(unittest.TestCase):

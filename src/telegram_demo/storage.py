@@ -128,8 +128,10 @@ def dumps(value) -> str:
 
 
 def search_text(text: str) -> str:
+    """Fold search input independently of the verbatim stored message/layout."""
     text = unicodedata.normalize("NFD", text.lower().replace("đ", "d"))
-    return "".join(c for c in text if unicodedata.category(c) != "Mn")
+    text = "".join(c for c in text if unicodedata.category(c) != "Mn")
+    return " ".join(text.split())
 
 
 def add_storage_arguments(parser, *, collection: bool = False) -> None:

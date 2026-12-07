@@ -75,6 +75,14 @@ class TestDatabase(unittest.TestCase):
         self.assertEqual(self.db.payload(rid), payload)
         self.assertEqual(self.db.messages()[0], payload["posts"][0])
 
+    def test_search_folds_case_accents_and_layout_without_changing_text(self):
+        record = post(text="Đầu  Tư\n\n  An\tToàn")
+        self.db.save_payload({"posts": [record]})
+        for query in ("đầu tư an toàn", "ĐẦU TƯ AN TOÀN", "DAU TU\nAN  TOAN"):
+            with self.subTest(query=query):
+                self.assertEqual(self.db.messages(keyword=query), [record])
+        self.assertEqual(self.db.conn.execute("SELECT text FROM messages").fetchone()[0], record["text"])
+
     def test_message_dedup_and_historical_analysis(self):
         payload = {"posts": [post()]}
         first = self.db.save_payload(payload)

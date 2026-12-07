@@ -29,6 +29,7 @@ import unicodedata
 from collections import Counter
 
 from . import incitement
+from .text import clean_text
 from datetime import datetime, timedelta, timezone
 
 from .storage import persist_payload
@@ -75,7 +76,7 @@ RE_MENTION = re.compile(r"@([A-Za-z][\w]{3,31})", re.U)
 RE_TG_INVITE = re.compile(r"(?:https?://)?t\.me/(?:\+[\w-]+|joinchat/[\w-]+)", re.I)
 
 #: Link ngoài nền tảng trong nội dung forward/nguồn — dùng để nhận biết nguồn gốc.
-RE_FORWARD_SOURCE = re.compile(r"(?:https?://)?t\.me/(?!\+|joinchat/)([A-Za-z0-9_]{4,})")
+RE_FORWARD_SOURCE = re.compile(r"(?:https?://)?t\.me/(?!\+|joinchat/)([A-Za-z0-9_]{4,})", re.I)
 
 # ---------------------------------------------------------------------------
 # 3. Chuẩn hoá văn bản
@@ -141,11 +142,14 @@ def extract_entities(text: str) -> dict:
             urls.append(u)
     phones = list(dict.fromkeys(RE_PHONE.findall(text or "")))
     accounts = [a for a in dict.fromkeys(RE_BANK_ACCOUNT.findall(text or "")) if a not in phones]
+    mentions = {}
+    for name in RE_MENTION.findall(text or ""):
+        mentions.setdefault(name.lower(), name)
     return {
         "urls": urls[:6],
         "phones": phones[:5],
         "bank_accounts": accounts[:5],
-        "mentions": list(dict.fromkeys(RE_MENTION.findall(text or "")))[:6],
+        "mentions": list(mentions.values())[:6],
         "invite_links": list(dict.fromkeys(RE_TG_INVITE.findall(text or "")))[:5],
     }
 
@@ -322,7 +326,7 @@ def group_summary(records: list[dict], noun: str = NOUN_WEB) -> list[dict]:
         # `repeat_top_text`: số nội dung khác nhau bị **spam lặp từ 3 lần trở lên**.
         # Ngữ nghĩa này dò ra từ mẫu lịch sử duy nhất còn lưu (nhom1.json:
         # giá trị 2, trong khi nhóm có 3 nội dung lặp >= 2 lần và 1 nội dung lặp 4 lần).
-        repeat = sum(1 for text, n in Counter(r.get("text") or "" for r in items).items()
+        repeat = sum(1 for text, n in Counter(normalize(r.get("text") or "") for r in items).items()
                      if text and n >= 3)
         if repeat:
             record["repeat_top_text"] = repeat
@@ -589,7 +593,7 @@ def demo_posts(limit: int, dialect: str = "web") -> list[dict]:
             if len(out) >= limit:
                 return out
             posted = now - timedelta(days=ci, hours=mi * 3 + 1)
-            text = normalize(text)
+            text = clean_text(text)
             rec = {
                 "message_id": str(1000 + ci * 100 + mi),
                 "url": f"https://t.me/{channel}/{1000 + ci * 100 + mi}",
@@ -646,7 +650,8 @@ ROLE_VI = {
 def keywords_in(text: str, keywords) -> list[str]:
     """Các từ khoá có trong `text` (khớp ranh giới từ, hiểu cả chữ không dấu)."""
     hay = normalize(text or "")
-    return hits(list(keywords), hay, no_accent(hay))
+    plain = no_accent(hay)
+    return [keyword for keyword in keywords if hits([normalize(keyword)], hay, plain)]
 
 
 def _username_of(value: str, strict: bool = False) -> str:

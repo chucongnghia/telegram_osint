@@ -18,6 +18,8 @@ from __future__ import annotations
 import re
 import unicodedata
 
+from .text import INVISIBLE_CHARACTERS as _INVISIBLE_CHARACTERS
+
 RUBRIC_VERSION = "incitement-v5:2026-12-07"
 
 THRESHOLD_SUSPICIOUS, THRESHOLD_HIGH_RISK = 25, 60
@@ -200,7 +202,6 @@ RE_SENTENCE = re.compile(r"(?<=[.!?…])\s+|\n+")
 
 
 _RE_DOTTED = re.compile(r"\b(?:[^\W\d_]\.)+[^\W\d_]\b")
-_INVISIBLE_CHARACTERS = str.maketrans("", "", "\u200b\u200c\u200d\u2060\ufeff\u00ad")
 _FINAL_VOWEL_TONES = {
     "òa": "oà", "óa": "oá", "ỏa": "oả", "õa": "oã", "ọa": "oạ",
     "òe": "oè", "óe": "oé", "ỏe": "oẻ", "õe": "oẽ", "ọe": "oẹ",

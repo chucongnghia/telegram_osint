@@ -27,7 +27,7 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from uuid import uuid4
 
-from .analyzer import ANALYZER_VERSION, analyze
+from .analyzer import ANALYZER_VERSION, analyze, clean_text
 from .storage import Database
 
 
@@ -537,7 +537,7 @@ class WatchManager:
         # Synchronous by design: cancellation may interrupt a fetch but cannot
         # report 'paused' halfway through this data commit + checkpoint receipt.
         watch_id, mid = row["id"], int(message.id)
-        text = str(getattr(message, "message", None) or "")
+        text = clean_text(getattr(message, "message", None) or "")
         username = str(getattr(entity, "username", None) or "")
         has_photo = getattr(message, "photo", None) is not None
         has_video = getattr(message, "video", None) is not None

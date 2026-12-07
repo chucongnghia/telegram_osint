@@ -52,6 +52,20 @@ class RubricShapeTests(unittest.TestCase):
 
 
 class UnicodeHandlingTests(unittest.TestCase):
+    def test_demo_assessments_are_case_insensitive_with_verbatim_evidence(self):
+        for post in demo_posts(17):
+            with self.subTest(message_id=post["message_id"]):
+                raw = incitement.assess(post["text"])
+                lowered = incitement.assess(post["text"].lower())
+                # Quotes intentionally reflect the input's case; all scoring,
+                # labels, signals and other verdict fields must be identical.
+                self.assertEqual([quote.lower() for quote in raw.pop("evidence")],
+                                 lowered.pop("evidence"))
+                self.assertEqual([{**detail, "quote": detail["quote"].lower()}
+                                  for detail in raw.pop("evidence_detail")],
+                                 lowered.pop("evidence_detail"))
+                self.assertEqual(raw, lowered)
+
     def test_nfd_preserves_positive_assessments(self):
         for text in (VIOLENCE, DAMAGE, OBSTRUCT, THREAT,
                      "Hãy đánh nó đi!", "Hãy chém nó đi!",

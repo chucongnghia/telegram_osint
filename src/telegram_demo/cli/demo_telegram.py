@@ -36,7 +36,7 @@ import urllib.parse
 import urllib.request
 
 from ..analyzer import (NOUN_WEB, RE_HASHTAG, analyze, demo_posts, json_path, make_profile,
-                      normalize, print_history, print_profile, print_report,
+                      clean_text, print_history, print_profile, print_report,
                       print_username_payload, print_username_section, resolve_json,
                       username_payload, write_json)
 from ..storage import add_storage_arguments, configure_storage
@@ -53,7 +53,6 @@ BACKEND = "web (t.me/s)"
 TAG_RE = re.compile(r"<[^>]+>")
 BR_RE = re.compile(r"<br\s*/?>", re.I)
 BLOCK_END_RE = re.compile(r"</(?:p|div|blockquote)>", re.I)
-WS_RE = re.compile(r"[ \t\u00a0]+")
 
 
 # ---------------------------------------------------------------------------
@@ -138,15 +137,14 @@ def channel_name(raw: str) -> str:
 
 
 def _text_of(fragment: str) -> str:
-    """Chuyển một đoạn HTML thành văn bản thuần (giữ xuống dòng rồi gộp lại)."""
+    """Chuyển HTML thành văn bản, giữ chữ hoa/thường và khoảng trắng bên trong."""
     if not fragment:
         return ""
     s = BR_RE.sub("\n", fragment)
     s = BLOCK_END_RE.sub("\n", s)
     s = TAG_RE.sub("", s)
     s = html.unescape(s)
-    s = WS_RE.sub(" ", s)
-    return normalize(s)
+    return clean_text(s)
 
 
 def parse_count(text: str) -> int:
@@ -192,7 +190,7 @@ PROFILE_URL = "https://t.me/{username}"
 
 
 def _clean_text(raw: str) -> str:
-    """Bỏ thẻ HTML + giải mã entity, GIỮ NGUYÊN chữ hoa/thường (khác `_text_of`)."""
+    """Bỏ thẻ HTML + giải mã entity, GIỮ NGUYÊN chữ hoa/thường."""
     return html.unescape(re.sub(r"<[^>]+>", "", raw)).strip()
 
 

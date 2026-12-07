@@ -76,7 +76,7 @@ DEFAULT_SESSION = str(SESSIONS_DIR / "tg_session")
 
 # Dùng chung quy ước đường dẫn JSON với các script khác: mọi file .json nằm trong
 # json_folder/. analyzer.py thuần stdlib nên import được cả khi máy thiếu Telethon.
-from ..analyzer import NOUN_API, analyze, json_path, json_payload, resolve_json  # noqa: E402
+from ..analyzer import NOUN_API, analyze, clean_text, json_path, json_payload, resolve_json  # noqa: E402
 from ..storage import add_storage_arguments, configure_storage, persist_payload  # noqa: E402
 
 # Link mời nhóm kín: t.me/+hash (mới) và t.me/joinchat/hash (cũ)
@@ -348,7 +348,7 @@ async def crawl_found(client, found: Found, limit: int, out_path: str) -> int:
                     continue
                 msgs.append({
                     "message_id": str(msg.id),
-                    "text": normalize(msg.message or ""),
+                    "text": clean_text(msg.message or ""),
                     "posted_at": msg.date.replace(tzinfo=timezone.utc).isoformat() if msg.date else None,
                     "views": getattr(msg, "views", 0) or 0,
                     "forwards": getattr(msg, "forwards", 0) or 0,

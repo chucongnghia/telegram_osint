@@ -23,6 +23,11 @@ RESULT_FORMAT = "telegram-jev-results-v1"
 
 
 def text_hash(text: str) -> str:
+    """Hash the exact stored input sent to Jev, already cleaned by collectors.
+
+    Keep this algorithm/version stable to reuse existing exact-input caches;
+    case and layout changes are real input changes, including legacy cleanup.
+    """
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
