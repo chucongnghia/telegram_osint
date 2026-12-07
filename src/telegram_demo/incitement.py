@@ -24,6 +24,18 @@ RUBRIC_VERSION = "incitement-v5:2026-12-07"
 
 THRESHOLD_SUSPICIOUS, THRESHOLD_HIGH_RISK = 25, 60
 
+#: Biểu tình/tụ tập và chính kiến không tự chúng là tín hiệu cần rà soát.
+FLAGGED_LABELS = frozenset({
+    "call_to_violence", "call_to_property_damage", "obstruct_officials",
+    "call_against_state", "threat",
+})
+
+
+def is_flagged(score: int, category: str) -> bool:
+    """Cần rà soát khi đủ ngưỡng điểm và thuộc nhóm hành vi cần gắn cờ."""
+    return score >= THRESHOLD_SUSPICIOUS and category in FLAGGED_LABELS
+
+
 #: Nhãn cho bộ phân loại Jev (giữ đúng thứ tự để rubric ổn định).
 LABELS = (
     "call_to_violence",
@@ -652,7 +664,7 @@ def assess(text: str, ocr_text: str = "", *, channel: str = "", has_media: bool 
         "evidence": evidence,
         "evidence_detail": evidence_detail,
         "context": context,
-        "requires_review": score >= THRESHOLD_SUSPICIOUS,
+        "requires_review": is_flagged(score, category),
         "rubric_version": RUBRIC_VERSION,
         "meta": {"channel": channel, "has_media": bool(has_media), "forwarded": bool(forwarded)},
     }

@@ -37,6 +37,7 @@ import uuid
 import webbrowser
 
 from .message_parts import attach_message_parts, message_kinds
+from .incitement import FLAGGED_LABELS, LABELS_VI, THRESHOLD_SUSPICIOUS
 from .time_range import parse_boundary
 from .paths import DATA_DIR, JSON_DIR, MEDIA_DIR, PROJECT_ROOT, SESSIONS_DIR
 from .private_io import write_private_json
@@ -787,12 +788,16 @@ class DashboardApp:
         return {"message": message, "analyses": analyses, "classifications": classifications, "entity": entity}
 
     def sources(self, conn):
+        # storage saves scam_category_vi in analyses.category (legacy key name).
+        categories = tuple(LABELS_VI[label] for label in sorted(FLAGGED_LABELS))
+        placeholders = ",".join("?" for _ in categories)
         return [dict(r) for r in conn.execute(f"""SELECT e.id,e.username,e.title,e.kind,e.namespace,COUNT(m.id) AS message_count,
-            COALESCE(SUM(CASE WHEN a.score>=25 THEN 1 ELSE 0 END),0) AS flagged
+            COALESCE(SUM(CASE WHEN a.score>=? AND a.category IN ({placeholders}) THEN 1 ELSE 0 END),0) AS flagged
             FROM entities e LEFT JOIN messages m ON m.entity_id=e.id
             LEFT JOIN analyses a ON a.message_id=m.id AND a.run_id=(SELECT MAX(a2.run_id) FROM analyses a2 WHERE a2.message_id=m.id)
             WHERE {_COLLECTED_SOURCE_SQL}
-            GROUP BY e.id ORDER BY message_count DESC,e.id DESC LIMIT 500""")]
+            GROUP BY e.id ORDER BY message_count DESC,e.id DESC LIMIT 500""",
+            (THRESHOLD_SUSPICIOUS, *categories))]
 
     @staticmethod
     def _watch_source_rows(conn, source_id=None):
@@ -943,14 +948,12 @@ class DashboardApp:
             for row in conn.execute("SELECT m.entity_id,c.label,COUNT(*) AS count" + current + " GROUP BY m.entity_id,c.label ORDER BY count DESC,c.label"):
                 source_labels.setdefault(row["entity_id"], []).append({"label": row["label"], "count": row["count"]})
         counts["classified"] = sum(r["count"] for r in labels)
-        flagged_labels = {"call_to_violence", "call_to_property_damage", "obstruct_officials",
-                          "call_against_state", "threat"}
-        counts["flagged"] = sum(r["count"] for r in labels if r["label"] in flagged_labels)
+        counts["flagged"] = sum(r["count"] for r in labels if r["label"] in FLAGGED_LABELS)
         sources = self.sources(conn)
         for source in sources:
             source["labels"] = source_labels.get(source["id"], [])
             source["classified_count"] = sum(r["count"] for r in source["labels"])
-            source["flagged_count"] = sum(r["count"] for r in source["labels"] if r["label"] in flagged_labels)
+            source["flagged_count"] = sum(r["count"] for r in source["labels"] if r["label"] in FLAGGED_LABELS)
         counts["image_analyses"] = conn.execute("SELECT COUNT(*) FROM image_analyses").fetchone()[0] if "image_analyses" in tables else 0
         counts["video_analyses"] = conn.execute("SELECT COUNT(*) FROM video_analyses").fetchone()[0] if "video_analyses" in tables else 0
         daily_rows = conn.execute("SELECT date(COALESCE(posted_at,collected_at)) AS day,COUNT(*) AS count FROM messages WHERE date(COALESCE(posted_at,collected_at)) IS NOT NULL GROUP BY day ORDER BY day DESC LIMIT 14").fetchall()

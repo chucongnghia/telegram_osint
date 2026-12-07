@@ -283,6 +283,17 @@ class FileAndCLITests(unittest.TestCase):
         with self.assertRaises(ValueError):
             ev.template_rows(database, limit=0)
 
+    def test_template_treats_protest_as_unflagged_despite_its_score(self):
+        database = self.make_database()
+        protest = "Anh em hãy xuống đường biểu tình vào sáng Chủ nhật này!"
+        self.assertGreaterEqual(incitement.assess(protest)["score"], 25)
+        with closing(sqlite3.connect(database)) as db, db:
+            db.execute("UPDATE messages SET text=? WHERE text LIKE 'Mình%'", (protest,))
+        rows = ev.template_rows(database, limit=10, random_seed=42)
+        self.assertEqual(sum(row["text"] == protest for row in rows), 5)
+        self.assertEqual(sum(incitement.is_flagged(result["score"], result["category"])
+                             for row in rows if (result := incitement.assess(row["text"]))), 5)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -6,6 +6,8 @@ bẫy dấu tiếng Việt ("đập" vs "đạp", "đánh" vs "danh").
 from __future__ import annotations
 
 import sys
+import contextlib
+import io
 import unicodedata
 import unittest
 from pathlib import Path
@@ -31,6 +33,16 @@ BENIGN = "Mình mới mua được cái xe đạp cũ, sửa lại chạy ngon l
 
 
 class RubricShapeTests(unittest.TestCase):
+    def test_is_flagged_truth_table(self):
+        expected = {"call_to_violence", "call_to_property_damage", "obstruct_officials",
+                    "call_against_state", "threat"}
+        self.assertEqual(incitement.FLAGGED_LABELS, frozenset(expected))
+        for category in (*incitement.LABELS, "normal", "Investment", "", None):
+            for score in (0, 24, 25, 59, 60, 100):
+                with self.subTest(category=category, score=score):
+                    self.assertEqual(incitement.is_flagged(score, category),
+                                     score >= 25 and category in expected)
+
     def test_eight_labels_and_vietnamese_names(self):
         expected = {"call_to_violence", "call_to_property_damage", "obstruct_officials",
                     "call_against_state", "call_to_protest", "threat", "criticism",
@@ -311,6 +323,7 @@ class AssessTests(unittest.TestCase):
             with self.subTest(text=text):
                 result = incitement.assess(text)
                 self.assertGreaterEqual(result["score"], 25)
+                self.assertFalse(result["requires_review"])
                 protest = next(signal for signal in result["signals"]
                                if signal["label_vi"] == "Kêu gọi biểu tình/tụ tập")
                 self.assertEqual(protest["points"], expected_points)
@@ -428,6 +441,48 @@ class AssessTests(unittest.TestCase):
 
 
 class AnalyzerWiringTests(unittest.TestCase):
+    def test_protest_only_group_preserves_scores_and_levels_without_flags(self):
+        records = [{"channel": "test", "analysis": {
+            "scam_score": score, "level": level,
+            "incitement_category": "call_to_protest",
+            "scam_category_vi": incitement.LABELS_VI["call_to_protest"],
+        }} for score, level in ((100, "High-risk"), (59, "Suspicious"))]
+        group = group_summary(records)[0]
+        self.assertEqual((group["flagged"], group["flagged_ratio"]), (0, 0.0))
+        self.assertEqual((group["avg_score"], group["max_score"]), (79.5, 100))
+        self.assertEqual(group["levels"], {"High-risk": 1, "Suspicious": 1})
+        self.assertEqual(group["categories"], {})
+        self.assertEqual(group["group_score"], 63)  # Only average + peak remain.
+        self.assertEqual(group["group_level"], "High-risk")
+        self.assertEqual(group["verdict"], analyzer_module.verdict_of("Normal"))
+        self.assertFalse(any("cần rà soát" in reason for reason in group["reasons"]))
+
+    def test_mixed_group_counts_only_flagged_categories_above_threshold(self):
+        records = [{"channel": "test", "analysis": {
+            "scam_score": score, "level": incitement.level_of(score), **category,
+        }} for score, category in (
+            (25, {"incitement_category": "call_to_violence",
+                  "scam_category_vi": incitement.LABELS_VI["call_to_violence"]}),
+            (24, {"scam_category": "threat", "scam_category_vi": incitement.LABELS_VI["threat"]}),
+            (100, {"scam_category_vi": incitement.LABELS_VI["call_to_protest"]}),
+            (60, {"scam_category_vi": incitement.LABELS_VI["call_to_property_damage"]}),
+        )]
+        group = group_summary(records)[0]
+        self.assertEqual((group["flagged"], group["flagged_ratio"]), (2, 0.5))
+        self.assertEqual(group["categories"], {"Kêu gọi bạo lực": 1, "Kêu gọi phá hoại tài sản": 1})
+        self.assertIn("2/4 bài (50%) cần rà soát", group["reasons"])
+        self.assertEqual(group["group_score"], 61)
+
+    def test_report_title_and_review_percentage(self):
+        records = [{"channel": "test", "analysis": analyze({
+            "text": "Anh em hãy xuống đường biểu tình vào sáng Chủ nhật này!"})}]
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            analyzer_module.print_report(records)
+        self.assertIn("[2] LOẠI HÀNH VI ĐƯỢC KÊU GỌI:", output.getvalue())
+        self.assertIn("Cần rà soát : 0.0%", output.getvalue())
+        self.assertNotIn("LỪA ĐẢO", output.getvalue())
+
     def test_analyze_exposes_new_and_legacy_keys(self):
         analysis = analyze({"text": VIOLENCE, "channel": "k", "views": 1, "forwards": 0})
         for key in ("scam_score", "risk_score", "level", "incitement_category",

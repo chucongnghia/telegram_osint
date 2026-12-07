@@ -247,7 +247,8 @@ def template_rows(database=None, *, limit=300, random_seed=0) -> list[dict]:
         for identity, text in connection.execute("SELECT id, text FROM messages ORDER BY id"):
             if not isinstance(text, str) or not text.strip():
                 continue
-            flag = incitement.assess(text)["score"] >= incitement.THRESHOLD_SUSPICIOUS
+            assessment = incitement.assess(text)
+            flag = incitement.is_flagged(assessment["score"], assessment["category"])
             counts[flag] += 1
             pool = pools[flag]
             row = {"id": str(identity), "text": text, "label": "", "flag": None,

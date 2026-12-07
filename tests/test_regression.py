@@ -38,6 +38,7 @@ if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
 from telegram_demo import analyzer  # noqa: E402
+from telegram_demo.incitement import is_flagged  # noqa: E402
 from telegram_demo.cli import demo_telegram as web  # noqa: E402
 from telegram_demo.analyzer import (analyze, demo_posts, group_summary,  # noqa: E402
                       level_of, no_accent, normalize)
@@ -82,9 +83,9 @@ class TestScoring(unittest.TestCase):
         self.assertEqual(levels.count("Normal"), 8)
         self.assertEqual(levels.count("Suspicious"), 4)
         self.assertEqual(levels.count("High-risk"), 5)
-        flagged = sum(1 for lv in levels if lv != "Normal")
-        self.assertEqual(flagged, 9)
-        self.assertEqual(round(flagged / len(levels) * 100, 1), 52.9)
+        elevated = sum(1 for lv in levels if lv != "Normal")
+        self.assertEqual(elevated, 9)
+        self.assertEqual(round(elevated / len(levels) * 100, 1), 52.9)
 
     def test_level_thresholds(self):
         for score, expected in [(0, "Normal"), (24, "Normal"), (25, "Suspicious"),
@@ -162,11 +163,12 @@ class TestGroupScoring(unittest.TestCase):
     """Điểm rủi ro theo group/kênh (mục [5])."""
 
     def test_posts_tg_group_summary_invariants(self):
-        """Tổng hợp nhóm phải phủ đủ 17 bài và nhất quán với mức của từng bài."""
+        """Tổng hợp nhóm phải phủ đủ 17 bài và nhất quán với cờ của từng bài."""
         groups = group_summary(POSTS_TG["posts"])
         self.assertEqual(len(groups), len({post["channel"] for post in POSTS_TG["posts"]}))
         flagged = sum(1 for post in POSTS_TG["posts"]
-                      if (post.get("analysis") or {}).get("level") != "Normal")
+                      if is_flagged(post["analysis"]["scam_score"],
+                                    post["analysis"].get("incitement_category")))
         self.assertEqual(sum(group["flagged"] for group in groups), flagged)
         for group in groups:
             self.assertIsInstance(group["group_score"], int)
@@ -181,11 +183,17 @@ class TestGroupScoring(unittest.TestCase):
         groups = group_summary(records, noun=analyzer.NOUN_API)
         self.assertEqual(sum(group["total_messages"] for group in groups), len(records))
         flagged = sum(1 for post in records
-                      if (post.get("analysis") or {}).get("level") != "Normal")
+                      if is_flagged(post["analysis"]["scam_score"],
+                                    post["analysis"].get("scam_category")))
         self.assertEqual(sum(group["flagged"] for group in groups), flagged)
+        # nhom1 stores old scam categories, not incitement labels; do not rewrite input.
+        self.assertEqual(len(groups), 1)
         for group in groups:
-            self.assertTrue(group["reasons"])
-            self.assertIn(group["group_level"], ("Normal", "Suspicious", "High-risk"))
+            self.assertEqual((group["flagged"], group["flagged_ratio"]), (0, 0.0))
+            self.assertEqual(group["categories"], {})
+            self.assertEqual(group["reasons"], [])
+            self.assertEqual(group["group_score"], 8)  # Average + peak, no flagged density/concentration.
+            self.assertEqual(group["group_level"], "Normal")
 
     def test_group_formula_weights(self):
         """Công thức đã dò ngược: 0.6*avg + 25*density + 10*concentration + 15*peak."""
@@ -742,7 +750,7 @@ class TestProfileDetails(unittest.TestCase):
         self.assertIn("--photo-dir", analyzer._photo_line(self._profile(has_photo=True)))
         self.assertEqual(analyzer._photo_line(self._profile()), "")
         flags = analyzer._flags_line(self._profile(scam=True, mutual_contact=True))
-        self.assertIn("lừa đảo", flags)
+        self.assertIn("Telegram gắn cờ lừa đảo", flags)
         self.assertIn("liên hệ hai chiều", flags)
 
     def test_api_profile_helpers(self):

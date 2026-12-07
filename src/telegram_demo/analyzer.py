@@ -183,8 +183,8 @@ def analyze(post: dict, ocr_text: str = "") -> dict:
             ent[key] = list(dict.fromkeys(ent[key] + ocr_ent[key]))
 
     return {
-        # Tên khoá giữ nguyên để SQLite/dashboard/báo cáo cũ đọc được; ý nghĩa mới là
-        # "mức kêu gọi hành vi phạm pháp".
+        # scam_score/scam_category/scam_category_vi là tên cũ của điểm/loại hành vi
+        # kêu gọi/kích động, giữ để SQLite/dashboard/báo cáo cũ đọc được.
         "scam_score": verdict["score"],
         "risk_score": verdict["score"],
         "level": verdict["level"],
@@ -260,6 +260,17 @@ def _analysis_level(record: dict):
     return level if level in KNOWN_LEVELS else None
 
 
+def _analysis_is_flagged(record: dict) -> bool:
+    analysis = record.get("analysis") or {}
+    category = analysis.get("incitement_category") or analysis.get("scam_category")
+    if not category:
+        # Một số bản ghi cũ chỉ có tên tiếng Việt, giống cột analyses.category.
+        category_vi = analysis.get("incitement_category_vi") or analysis.get("scam_category_vi")
+        category = next((label for label, name in incitement.LABELS_VI.items()
+                         if name == category_vi), None)
+    return incitement.is_flagged(int(analysis.get("scam_score", 0)), category)
+
+
 def group_summary(records: list[dict], noun: str = NOUN_WEB) -> list[dict]:
     """Tính điểm rủi ro cho từng group/kênh có trong `records`.
 
@@ -277,7 +288,7 @@ def group_summary(records: list[dict], noun: str = NOUN_WEB) -> list[dict]:
         channel = str(items[0].get("channel") or items[0].get("channel_title") or "?")
         scores = [int((r.get("analysis") or {}).get("scam_score", 0)) for r in items]
         total = len(items)
-        flagged_posts = [r for r in items if _analysis_level(r) in RISK_LEVELS]
+        flagged_posts = [r for r in items if _analysis_is_flagged(r)]
         flagged = len(flagged_posts)
         ratio = flagged / total if total else 0.0
         avg = round(sum(scores) / total, 1) if total else 0.0
@@ -333,7 +344,7 @@ def group_summary(records: list[dict], noun: str = NOUN_WEB) -> list[dict]:
         record.update({
             "group_score": group_score,
             "group_level": group_level,
-            "verdict": verdict_of(group_level),
+            "verdict": verdict_of(group_level if flagged else "Normal"),
             "reasons": reasons,
         })
         out.append(record)
@@ -450,10 +461,10 @@ def print_report(records: list[dict], sources: list[str] | None = None,
     for lv in ("Normal", "Suspicious", "High-risk"):
         print(f"    {lv:<12}: {levels.get(lv, 0)}")
     if total:
-        flagged = sum(levels.get(l, 0) for l in ("Suspicious", "High-risk"))
+        flagged = sum(_analysis_is_flagged(r) for r in records)
         print(f"    Cần rà soát : {flagged / total * 100:.1f}%")
 
-    print("\n[2] NHÓM LỪA ĐẢO (mức 2):")
+    print("\n[2] LOẠI HÀNH VI ĐƯỢC KÊU GỌI:")
     for name, n in (cats.most_common() or [("(không có)", 0)]):
         print(f"    {name:<34} {n:>3}  {'█' * n}")
 
@@ -985,7 +996,7 @@ def _photo_line(profile: dict) -> str:
 
 def _flags_line(profile: dict) -> str:
     bits = []
-    for key, label in (("is_bot", "bot"), ("premium", "Premium"), ("scam", "bị gắn cờ lừa đảo"),
+    for key, label in (("is_bot", "bot"), ("premium", "Premium"), ("scam", "Telegram gắn cờ lừa đảo"),
                        ("fake", "bị gắn cờ giả mạo"), ("restricted", "bị hạn chế"),
                        ("mutual_contact", "liên hệ hai chiều"), ("is_contact", "trong danh bạ")):
         if profile.get(key):

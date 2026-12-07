@@ -21,6 +21,7 @@ if str(ROOT / "src") not in sys.path:
     sys.path.insert(0, str(ROOT / "src"))
 
 from telegram_demo import dashboard_service as ds
+from telegram_demo import incitement
 from telegram_demo.storage import APPLICATION_ID, Database
 from telegram_demo.text_classifier import ClassifierStore
 
@@ -532,7 +533,7 @@ class DashboardTest(unittest.TestCase):
             self.assertEqual(public["namespace"], "telegram")
             self.assertEqual(public["labels"], overview["labels"])
             self.assertEqual((public["classified_count"], public["flagged_count"]), (2, 0))
-            self.assertEqual(public["flagged"], 1, "legacy heuristic count stays separate from Jev")
+            self.assertEqual(public["flagged"], 0, "an unknown legacy category is not an incitement flag")
             self.assertEqual(demo["namespace"], "demo")
             self.assertEqual(demo["labels"], [])
             self.assertEqual((demo["classified_count"], demo["flagged_count"]), (0, 0))
@@ -544,6 +545,36 @@ class DashboardTest(unittest.TestCase):
             self.assertEqual(self.app.messages(conn, query="' OR 1=1 --")["total"], 0)
             self.assertEqual(self.app.messages(conn, query="canh bao")["total"], 1)
             self.assertIn("demo", {r["namespace"] for r in self.app.messages(conn)["items"]})
+
+    def test_sources_and_overview_flagged_exclude_protest_and_use_latest_analysis(self):
+        posts = [{"channel": "review", "message_id": index, "text": label,
+                  "analysis": {"scam_score": 25, "level": "Suspicious",
+                               "scam_category_vi": incitement.LABELS_VI[label]}}
+                 for index, label in enumerate(incitement.LABELS, 1)]
+        posts.extend([
+            {"channel": "review", "message_id": 20, "text": "below threshold",
+             "analysis": {"scam_score": 24, "level": "Normal", "scam_category_vi": "Đe doạ"}},
+            {"channel": "review", "message_id": 21, "text": "updated protest",
+             "analysis": {"scam_score": 100, "level": "High-risk", "scam_category_vi": "Kêu gọi bạo lực"}},
+        ])
+        with Database(self.dbpath) as db:
+            db.save_payload({"backend": "web", "posts": posts})
+            db.save_payload({"backend": "web", "posts": [{
+                **posts[-1], "analysis": {"scam_score": 100, "level": "High-risk",
+                                        "scam_category_vi": incitement.LABELS_VI["call_to_protest"]},
+            }]})
+            store = ClassifierStore(db)
+            for row in db.conn.execute("SELECT id,text FROM messages WHERE text IN (" +
+                                       ",".join("?" for _ in incitement.LABELS) + ")", incitement.LABELS):
+                self.classification(store, row["id"], row["text"], row["text"])
+        with self.app.read_db() as conn:
+            source = next(row for row in self.app.sources(conn) if row["username"] == "review")
+            self.assertEqual((source["message_count"], source["flagged"]), (10, 5))
+            overview = self.app.overview(conn)
+        source = next(row for row in overview["sources"] if row["username"] == "review")
+        self.assertEqual((source["flagged"], source["flagged_count"]), (5, 5))
+        self.assertEqual(source["classified_count"], 8)
+        self.assertEqual(overview["counts"]["flagged"], 5)
 
     def test_overview_source_distributions_use_exact_entity_ids_and_latest_labels(self):
         with Database(self.dbpath) as db:
