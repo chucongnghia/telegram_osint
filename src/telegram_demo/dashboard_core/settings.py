@@ -1,0 +1,287 @@
+"""Private dashboard settings, vision configuration, and session selection."""
+from __future__ import annotations
+
+import importlib.util
+import json
+import os
+import re
+import shutil
+import sqlite3
+from contextlib import closing
+from urllib.parse import urlsplit
+
+from .common import (
+    DashboardError,
+    _is_loopback_host,
+    _secret_key,
+    _text,
+    _vision_endpoint,
+    _vision_model_name,
+)
+
+
+class SettingsMixin:
+    def _load_secrets(self):
+        """Restore keys saved by `settings`; a malformed file is ignored, never deleted."""
+        from .. import dashboard_service as ds
+
+        try:
+            data = json.loads(ds._secrets_path().read_text(encoding="utf-8"))
+        except (OSError, ValueError, UnicodeDecodeError):
+            return
+        if not isinstance(data, dict):
+            return
+        try:
+            self._jev_key = _secret_key(data.get("jev_key"), "jev")
+        except DashboardError:
+            pass
+        vision = data.get("vision")
+        if not isinstance(vision, dict):
+            return
+        if vision.get("provider") in ("gemini", "openai"):
+            self._vision_provider = vision["provider"]
+        try:
+            self._vision_model = _vision_model_name(vision["model"])
+        except (KeyError, DashboardError):
+            pass
+        if self._vision_provider != "gemini":
+            try:
+                self._vision_url = _vision_endpoint(vision["url"])
+            except (KeyError, DashboardError):
+                pass
+        try:
+            key = _secret_key(vision["key"], "Khóa thị giác")
+        except (KeyError, DashboardError):
+            key = None
+        if key:
+            self._vision_key = key
+            self._redactions.add(key)
+
+    def _save_secrets(self):
+        """Persist the current keys so restarting the dashboard keeps them.
+
+        The file is plaintext, mode 0600, inside `json_folder/` (git-ignored) — same
+        practical model as `json_folder/tg_api.json`, not encryption at rest.
+        """
+        from .. import dashboard_service as ds
+
+        payload = {}
+        if self._jev_key:
+            payload["jev_key"] = self._jev_key
+        vision = {"provider": self._vision_provider, "model": self._vision_model,
+                  "url": None if self._vision_provider == "gemini" else self._vision_url,
+                  "key": self._vision_key}
+        vision = {name: value for name, value in vision.items() if value}
+        if vision:
+            payload["vision"] = vision
+        path = ds._secrets_path()
+        if not payload:
+            try:
+                path.unlink()
+            except FileNotFoundError:
+                pass
+            except OSError as exc:
+                raise DashboardError(f"Không xoá được file cấu hình cục bộ: {exc.strerror or 'lỗi IO'}") from None
+            return
+        try:
+            ds.write_private_json(path, payload, indent=None)
+        except OSError as exc:
+            raise DashboardError(f"Không ghi được file cấu hình cục bộ: {exc.strerror or 'lỗi IO'}") from None
+
+    def _vision(self):
+        """Merged, non-secret view of vision configuration; the key stays in memory."""
+        provider = self._vision_provider or os.environ.get("VISION_PROVIDER") or "gemini"
+        model = self._vision_model or os.environ.get("VISION_MODEL")
+        url = self._vision_url or os.environ.get("VISION_API_URL")
+        key = self._vision_key or os.environ.get("GEMINI_API_KEY") or os.environ.get("VISION_API_KEY")
+        remote = provider == "gemini" or bool(url and not _is_loopback_host(urlsplit(url).hostname))
+        if provider == "gemini":
+            ready = bool(model) and bool(key)
+        else:
+            ready = bool(model and url) and (bool(key) or not remote)
+        return {"provider": provider, "model": model, "url": url, "key": key, "remote": remote, "ready": ready}
+
+    def _vision_argv(self, consent, *, needs_flag=True):
+        """Vision flags for a child job, or a clear refusal; never a silent downgrade.
+
+        `image analyze` cần cờ `--vision` để bật bước thị giác; `video analyze` bật sẵn
+        (chỉ tắt bằng `--skip-vision`), nên không truyền `--vision` vì argparse sẽ coi
+        đó là tiền tố mơ hồ của `--vision-provider`/`--vision-model`/`--vision-url`.
+        """
+        state = self._vision()
+        if not state["ready"]:
+            raise DashboardError(
+                "Chưa cấu hình thị giác. Mở Cài đặt để nhập key Gemini và tên model, "
+                "hoặc chọn bỏ qua thị giác (kết quả sẽ thiếu một phần).", "configuration", 409)
+        if state["remote"] and not consent:
+            raise DashboardError(
+                "Mô hình thị giác từ xa sẽ gửi ảnh/khung hình ra ngoài và có thể tính phí. "
+                "Cần tự xác nhận đồng ý trước khi chạy.", "consent_required", 409)
+        args = (["--vision"] if needs_flag else []) + ["--vision-provider", state["provider"], "--vision-model", state["model"]]
+        if state["url"]:
+            args += ["--vision-url", state["url"]]
+        if state["remote"]:
+            args.append("--allow-remote")
+        return args
+
+    def config(self):
+        from .. import dashboard_service as ds
+
+        sessions = []
+        if ds.SESSIONS_DIR.is_dir():
+            sessions = sorted(p.stem for p in ds.SESSIONS_DIR.glob("*.session") if p.is_file() and not p.is_symlink() and re.fullmatch(r"[A-Za-z0-9_-]{1,100}", p.stem))[:100]
+        whisper = importlib.util.find_spec("faster_whisper") is not None
+        if not whisper:
+            whisper = any((ds.PROJECT_ROOT / ".venv-video" / "lib").glob("python*/site-packages/faster_whisper/__init__.py"))
+        vision = self._vision()
+        api_id, _ = ds._api_credentials()
+        return {"jev_configured": bool(self._jev_key or os.environ.get("TYPESAFE_API_KEY")),
+                "vision_configured": vision["ready"],
+                "vision_provider": vision["provider"],
+                "vision_model": vision["model"],
+                "vision_remote": vision["remote"],
+                "vision_key_set": bool(vision["key"]),
+                "vision_endpoint_set": bool(vision["url"]),
+                "whisper_available": whisper, "tesseract_available": bool(shutil.which("tesseract")), "sessions": sessions,
+                "api_configured": api_id is not None, "api_id": api_id}
+
+    def bootstrap(self, token):
+        return {"token": token, "databases": [{"name": name, "label": name} for name in self.databases()],
+                "active_database": self.db_path.name, "config": self.config(), "version": "1.0", "jobs": self.jobs()}
+
+    def settings(self, data):
+        from .. import dashboard_service as ds
+
+        if not isinstance(data, dict) or not data:
+            raise DashboardError("Thiếu cấu hình cần lưu.")
+        if set(data) & {"api_id", "api_hash"}:
+            if set(data) != {"api_id", "api_hash"}:
+                raise DashboardError("Gửi riêng api_id và api_hash trong một lần.")
+            try:
+                identifier = int(data["api_id"])
+            except (TypeError, ValueError):
+                raise DashboardError("api_id phải là số nguyên Telegram cấp cho ứng dụng.") from None
+            if not 1 <= identifier <= 2_147_483_647:
+                raise DashboardError("api_id nằm ngoài khoảng Telegram cho phép.")
+            digest = str(data["api_hash"]).strip().lower()
+            if not re.fullmatch(r"[0-9a-f]{32}", digest):
+                raise DashboardError("api_hash phải là 32 ký tự hex (0-9, a-f).")
+            merged = {}
+            path = ds._api_config_path()
+            try:
+                if path.is_file() and not path.is_symlink():
+                    existing = json.loads(path.read_text(encoding="utf-8"))
+                    if isinstance(existing, dict):
+                        merged = {k: v for k, v in existing.items() if isinstance(k, str)}
+            except (OSError, ValueError):
+                merged = {}
+            merged.update({"api_id": identifier, "api_hash": digest})
+            ds._write_private_json(path, merged)
+            self._redactions.add(digest)
+            return {"config": self.config()}
+        jev = set(data) & {"jev_key", "clear_jev"}
+        vision_fields = set(data) & {"vision_key", "vision_model", "vision_provider", "vision_url", "clear_vision"}
+        if jev and vision_fields:
+            raise DashboardError("Gửi riêng cấu hình Jev hoặc thị giác trong mỗi lần.")
+        if jev:
+            if set(data) - {"jev_key", "clear_jev"} or len(data) != 1:
+                raise DashboardError("Chỉ gửi jev_key hoặc clear_jev.")
+            with self._lock:
+                if "jev_key" in data:
+                    key = _secret_key(data["jev_key"], "Jev key")
+                    if len(self._redactions) >= 40:
+                        raise DashboardError("Đã thay key nhiều lần; hãy khởi động lại dashboard.", "settings_limit", 409)
+                    self._jev_key = key
+                    self._redactions.add(key)
+                elif data["clear_jev"] is True:
+                    self._jev_key = None
+                else:
+                    raise DashboardError("clear_jev phải là true.")
+                self._save_secrets()
+            return {"config": self.config()}
+        if set(data) - vision_fields:
+            raise DashboardError("Chỉ nhận vision_key, vision_model, vision_provider, vision_url hoặc clear_vision.")
+        if "clear_vision" in data:
+            if set(data) != {"clear_vision"} or data["clear_vision"] is not True:
+                raise DashboardError("clear_vision phải là true và gửi riêng.")
+            with self._lock:
+                self._vision_key = None
+                self._vision_model = None
+                self._vision_provider = None
+                self._vision_url = None
+                self._save_secrets()
+            return {"config": self.config()}
+        # Validate the whole prospective configuration before changing anything.
+        with self._lock:
+            provider = _text(data["vision_provider"], "vision provider", 20, True) if "vision_provider" in data else self._vision_provider
+            provider = provider or (os.environ.get("VISION_PROVIDER") or "gemini")
+            if provider not in ("gemini", "openai"):
+                raise DashboardError("vision_provider chỉ nhận gemini hoặc openai.")
+            model = _vision_model_name(data["vision_model"]) if "vision_model" in data else self._vision_model
+            model = model or os.environ.get("VISION_MODEL")
+            url = _vision_endpoint(data["vision_url"]) if "vision_url" in data else self._vision_url
+            url = url or os.environ.get("VISION_API_URL")
+            key = _secret_key(data["vision_key"], "Khóa thị giác") if "vision_key" in data else None
+            key = key or self._vision_key or os.environ.get("GEMINI_API_KEY") or os.environ.get("VISION_API_KEY")
+            if provider == "gemini":
+                # Gemini uses its official endpoint; never keep a stale OpenAI-compatible URL.
+                url = None
+            if provider == "openai" and not url:
+                raise DashboardError("Với provider openai cần URL endpoint (loopback cho Qwen-VL cục bộ, hoặc HTTPS từ xa).")
+            remote = provider == "gemini" or bool(url and not _is_loopback_host(urlsplit(url).hostname))
+            ready = (bool(model) and bool(key)) if provider == "gemini" else bool(model and url) and (bool(key) or not remote)
+            if not ready:
+                raise DashboardError(
+                    "Cần đủ model và API key" + ("" if provider == "gemini" else " (endpoint từ xa cũng cần key)")
+                    + " để bật thị giác; nếu chưa có, hãy để trống và chọn bỏ qua thị giác.",
+                    "configuration", 409)
+            if key and len(self._redactions) >= 40:
+                raise DashboardError("Đã thay key nhiều lần; hãy khởi động lại dashboard.", "settings_limit", 409)
+            if "vision_provider" in data:
+                self._vision_provider = provider
+            if "vision_model" in data:
+                self._vision_model = model
+            self._vision_url = url
+            if key:
+                self._vision_key = key
+                self._redactions.add(key)
+            self._save_secrets()
+        return {"config": self.config()}
+
+    def _session(self, raw):
+        from .. import dashboard_service as ds
+
+        raw = _text(raw, "session", 100)
+        sessions = self.config()["sessions"]
+        if not raw:
+            # Prefer the CLI default, then the most recently used user session.
+            # Inspect only auth-key presence, never return or log key material.
+            candidates = []
+            for name in sessions:
+                if name == "tg_session" or name.startswith("tg_session_"):
+                    path = ds.SESSIONS_DIR / f"{name}.session"
+                    try:
+                        if path.is_file() and not path.is_symlink():
+                            candidates.append((name, path, path.stat().st_mtime_ns))
+                    except OSError:
+                        continue
+            candidates.sort(key=lambda item: (item[0] != "tg_session", -item[2], item[0]))
+            for name, path, _ in candidates:
+                try:
+                    with closing(sqlite3.connect(path.absolute().as_uri() + "?mode=ro", uri=True, timeout=1)) as conn:
+                        authenticated = conn.execute(
+                            "SELECT 1 FROM sessions WHERE auth_key IS NOT NULL AND length(auth_key)>0 LIMIT 1"
+                        ).fetchone()
+                    if authenticated:
+                        return name
+                except (sqlite3.Error, OSError):
+                    continue
+            raise DashboardError(
+                "Chưa có phiên Telegram đã đăng nhập. Chạy main.py api --login bằng CLI rồi thử lại.",
+                "session_required", 409)
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,100}", raw) or raw not in sessions:
+            raise DashboardError("Phiên Telegram không tồn tại; đăng nhập lại bằng CLI rồi thử lại.", "session_required", 409)
+        if not (raw == "tg_session" or raw.startswith("tg_session_")):
+            # Existing CLI prepends tg_session_ to arbitrary names.
+            raise DashboardError("Tên phiên chưa được CLI hỗ trợ trực tiếp; cần dùng phiên tg_session*.", "session_required", 409)
+        return raw
