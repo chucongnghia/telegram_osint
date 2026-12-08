@@ -1,3 +1,7 @@
+# Giao diện hiện tại (2026-12-08): Material skin
+
+Lớp CSS cuối `style.css` (khối "Material skin") phủ lên các skin cũ theo phong cách biểu mẫu Google / Material Design 3: nền tím nhạt `#f0ebf8`, màu chính `#673ab7`, card trắng bo 8px đổ bóng mức 1, thẻ tiêu đề trang có dải màu 10px phía trên, panel đang thao tác có vạch xanh `#4285f4` bên trái, ô nhập nền xám nhạt gạch chân (focus = gạch chân tím 2px), nút viên thuốc, menu bên dạng viên thuốc, tab gạch chân tím, chip bo 8px, snackbar tối góc dưới trái, hộp thoại bo 28px. Font vẫn là Inter (tự lưu trữ, CSP font-src 'self'). Xoá khối "Material skin" để quay về skin trước.
+
 software
 Deal: centred hero; blue-black-cornflower / Geist; pinned-chapters. Adaptation: this deliverable is the working application, not a marketing landing page. Use the client's Telegram-blue reference through Taste's brand generator (#f6f8fb / #ffffff / #192638 / #147bb7, muted corrected to #5e6d84), Geist + Geist Mono, soft radius. The actual workspace replaces the promotional centred hero; persistent sidebar, operational tables, forms and detail dialog are necessary application controls. No shaders, decorative scenes or scroll-pinned chapters: they obstruct the requested restrained dashboard.
 
