@@ -27,6 +27,19 @@ from .common import (
 
 class QueriesMixin:
     @staticmethod
+    def spread(conn, view, params):
+        from .. import propagation
+        allowed = {'since', 'until', 'min_count'} if view == 'graph' else {'since', 'until', 'min_sources', 'max_hamming', 'limit'}
+        if view not in ('graph', 'clusters') or set(params) - allowed:
+            raise DashboardError('Tham số lan truyền không hợp lệ.')
+        try:
+            args = {key: int(value) if key in ('min_count', 'min_sources', 'max_hamming', 'limit') else value
+                    for key, value in params.items()}
+            return (propagation.forward_graph if view == 'graph' else propagation.similar_clusters)(conn, **args)
+        except (ValueError, TypeError) as exc:
+            raise DashboardError(str(exc)) from None
+
+    @staticmethod
     def _tables(conn):
         return {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
 

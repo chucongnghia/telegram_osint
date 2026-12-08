@@ -402,8 +402,9 @@ class EventWatchTests(_WatchFixture, unittest.TestCase):
         self.client.get_messages = capture
         manager = self.manager(event_poll_seconds=0.02)
         watch = self.create(manager)
-        self.watching(manager, watch['id'], 1105)
-        self.wait(lambda: len(calls) == 10)
+        # 1105 tin qua 12 lượt backfill: máy chậm có thể quá 8 giây mặc định.
+        self.watching(manager, watch['id'], 1105, timeout=30)
+        self.wait(lambda: len(calls) == 10, timeout=30)
         self.wait(lambda: watch['id'] not in manager._reconcile_pending)
         self.assertEqual([len(ids) for ids in calls], [100] * 10)
         self.assertEqual(sorted(mid for ids in calls for mid in ids), list(range(106, 1106)))

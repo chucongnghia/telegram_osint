@@ -44,7 +44,7 @@ export async function caseAction(action, target) {
     const db = state.db, revision = state.drawerRevision;
     const data = await api('cases');
     if (db !== state.db || revision !== state.drawerRevision) return true;
-    openCaseDrawer(`<h2 id="case-dialog-title">Thêm vào hồ sơ</h2><form class="section-stack" data-form="case-pick" data-db="${esc(db)}" data-message-id="${esc(target.dataset.id)}">${field('case-existing', 'Hồ sơ hiện có', `<select name="case_id" id="case-existing">${selectOptions([['', 'Tạo hồ sơ mới'], ...list(data.items).map(row => [row.id, row.title])], '')}</select>`)}${field('case-pick-title', 'Tiêu đề hồ sơ mới (khi tạo mới)', textInput('case-pick-title', 'title', '', 'maxlength="200"'))}${field('case-item-note', 'Ghi chú mục', textArea('case-item-note', 'note', '', 2000))}${formErrorSlot()}<button class="btn btn--primary" type="submit">Thêm vào hồ sơ</button></form>`, target);
+    openCaseDrawer(`<h2 id="case-dialog-title">Thêm vào hồ sơ</h2><form class="section-stack" data-form="case-pick" data-db="${esc(db)}" data-message-id="${esc(target.dataset.id)}" data-message-ids="${esc(target.dataset.ids || '')}">${field('case-existing', 'Hồ sơ hiện có', `<select name="case_id" id="case-existing">${selectOptions([['', 'Tạo hồ sơ mới'], ...list(data.items).map(row => [row.id, row.title])], '')}</select>`)}${field('case-pick-title', 'Tiêu đề hồ sơ mới (khi tạo mới)', textInput('case-pick-title', 'title', '', 'maxlength="200"'))}${field('case-item-note', 'Ghi chú mục', textArea('case-item-note', 'note', '', 2000))}${formErrorSlot()}<button class="btn btn--primary" type="submit">Thêm vào hồ sơ</button></form>`, target);
   } else if (action === 'case-remove') {
     const db = state.db, id = state.params.get('id');
     await post(id, 'remove-item', { item_id: Number(target.dataset.itemId) });
@@ -85,7 +85,8 @@ export async function caseForm(form, values) {
         if (select) { select.innerHTML += `<option value="${esc(id)}">${esc(values.title)}</option>`; select.value = String(id); }
       }
       if (db !== state.db) return true;
-      await post(id, 'add-item', { message_row_id: Number(form.dataset.messageId), note: values.note || '' });
+      const ids = form.dataset.messageIds ? form.dataset.messageIds.split(',').map(Number) : null;
+      await post(id, 'add-item', { ...(ids ? { message_row_ids: ids } : { message_row_id: Number(form.dataset.messageId) }), note: values.note || '' });
     } else {
       const action = kind.slice(5);
       await post(id, action, action === 'update' ? { title: values.title, description: values.description } : action === 'status' ? { status: values.status } : { body: values.body });

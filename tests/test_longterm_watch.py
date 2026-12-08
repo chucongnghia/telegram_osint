@@ -147,10 +147,10 @@ class WatchTests(unittest.TestCase):
             time.sleep(0.005)
         self.fail(f"Timed out waiting for {description}")
 
-    def watching(self, manager, watch_id, count=None):
+    def watching(self, manager, watch_id, count=None, timeout=8):
         return self.wait(lambda: (row if row["status"] == "watching" and
                                  (count is None or row["collected_count"] == count) else None)
-                         if (row := self.snapshot(manager, watch_id)) else None, "watching/stored count")
+                         if (row := self.snapshot(manager, watch_id)) else None, "watching/stored count", timeout)
 
     def pause(self, manager, watch_id):
         manager.pause(watch_id, "collection")

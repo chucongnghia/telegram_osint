@@ -32,7 +32,7 @@ class CasesMixin:
             raise DashboardError('Tài khoản không đủ quyền.', 'forbidden', 403)
         actor = user['username'] if user else getpass.getuser()
         fields = {'create': ({'title'}, {'description'}), 'update': (set(), {'title', 'description'}),
-                  'status': ({'status'}, set()), 'add-item': (set(), {'message_row_id', 'entity_id', 'note'}),
+                  'status': ({'status'}, set()), 'add-item': (set(), {'message_row_id', 'message_row_ids', 'entity_id', 'note'}),
                   'remove-item': (set(), {'message_row_id', 'item_id'}), 'note': ({'body'}, set()),
                   'export': (set(), set())}
         required, optional = fields[action]
@@ -51,7 +51,12 @@ class CasesMixin:
                 elif action in ('update', 'status'):
                     result = db.update_case(case_id, **args, actor=actor)
                 elif action == 'add-item':
-                    result = db.add_case_item(case_id, **args, actor=actor)
+                    if 'message_row_ids' in args:
+                        if set(args) - {'message_row_ids', 'note'}:
+                            raise ValueError('Chỉ nhận message_row_ids và note khi thêm cả cụm')
+                        result = {'items': db.add_case_items(case_id, **args, actor=actor)}
+                    else:
+                        result = db.add_case_item(case_id, **args, actor=actor)
                 elif action == 'remove-item':
                     db.remove_case_item(case_id, **args, actor=actor)
                     result = {'id': case_id}

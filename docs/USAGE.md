@@ -7,11 +7,12 @@ luận pháp lý; người có thẩm quyền phải duyệt.
 
 > Bắt đầu nhanh tại [README](<../README.md>). Các lệnh dưới đây chạy từ thư mục gốc
 > project, qua [điểm vào chung](<../main.py>): `web`, `api`, `groups`, `search`,
-> `profile`, `db`, `classify`, `video`, `image`, `download`, `dashboard`, `watch`. Dùng [`python3 main.py COMMAND --help`](<../main.py>) để xem cờ.
+> `profile`, `db`, `classify`, `video`, `image`, `download`, `dashboard`, `watch`, `spread`. Dùng [`python3 main.py COMMAND --help`](<../main.py>) để xem cờ.
 > Không còn script CLI ở thư mục gốc; mã triển khai nằm trong [gói nguồn](<../src/telegram_demo/>).
 
 ## Mục lục
 
+- [Lan truyền giữa nguồn (spread)](#lan-truyền-giữa-nguồn-spread)
 - [Theo dõi dài hạn (watch)](#theo-dõi-dài-hạn-watch)
 - [Dashboard trình duyệt: `python3 main.py dashboard --open`](<DASHBOARD.md>)
 - [Phân tích video: FFmpeg → Whisper/thị giác → Jev](<VIDEO.md>)
@@ -29,6 +30,55 @@ luận pháp lý; người có thẩm quyền phải duyệt.
 - [Telegram API và đăng nhập](#hai-cách-thu-thập-chọn-1-hoặc-dùng-cả-hai)
 - [Phiên đăng nhập](#phiên-lưu-ở-đâu-và-phân-biệt-bot-với-tài-khoản-người-dùng)
 - [Tìm group kín](#tìm-group-kín-groups)
+
+## Lan truyền giữa nguồn (spread)
+
+`spread` phân tích **kênh/nhóm**, không lập hồ sơ người dùng và không cộng hoạt động
+của tác giả. Lệnh chỉ đọc database, không tự nâng cấp. Nâng cấp lên schema v11 bằng
+`python3 main.py db --db data/telegram.sqlite3 init` trước nếu cần.
+
+```bash
+python3 main.py spread --db data/telegram.sqlite3 graph --since 2026-12-01 --until 2026-12-08 --json
+python3 main.py spread --db data/telegram.sqlite3 clusters --since 2026-12-01 --until 2026-12-08 --min-sources 2 --max-hamming 3 --limit 50
+python3 main.py spread --db data/telegram.sqlite3 clusters --json  # mặc định 30 ngày gần nhất
+```
+
+Không có `--json`, lệnh in bảng tiếng Việt. `--since`/`--until` nhận ISO 8601;
+không có múi giờ thì hiểu là UTC. Hai mốc bao gồm thời điểm chỉ định; một ngày
+như `2026-12-08` là 00:00 UTC. Muốn hết ngày, dùng `2026-12-08T23:59:59.999Z`.
+Graph không giới hạn thời gian nếu bỏ cả hai mốc; `--min-count` lọc số lượt trên
+mỗi cạnh. Cụm mặc định cần ít nhất hai nguồn, tối đa 50 cụm (giới hạn 1–500).
+Nếu chỉ đặt `--until`, cửa sổ cụm mặc định bắt đầu 30 ngày trước mốc đó.
+
+Schema v11 thêm `message_forwards` và `message_fingerprints`, khóa theo tin SQLite,
+xóa theo cascade khi xóa tin/nguồn hoặc purge. Telethon và watch giữ peer nguồn
+`channel`/`chat` và ID bài gốc nếu có; chuyển tiếp từ người dùng chỉ giữ tên hiển
+thị như trước, **không giữ peer ID của người được chuyển tiếp**. Web không thêm
+metadata chuyển tiếp. Nguồn gốc chưa thu thập hiện bằng `channel:ID`/`chat:ID`;
+khi nguồn được thu thập sẽ dùng tên/username đã biết. Migration chỉ phục hồi metadata
+chuyển tiếp có trong record cũ; không suy đoán ID từ tên hiển thị.
+
+Fingerprint dùng `incitement.normalize`, bỏ dấu tiếng Việt, URL, @mention, token chỉ
+có chữ số và emoji, rồi gộp từ. Bỏ qua nội dung dưới 40 ký tự sau bước này. Exact
+SHA-256 nhận bản trùng sau chuẩn hóa; SimHash 64 bit dùng word 3-shingle và
+BLAKE2b 8 byte, lưu số nguyên có dấu trong SQLite. Migration backfill theo lô 1000
+tin, giữ nguyên text/search_text, record, lịch sử điểm và lượt duyệt. Đo migration
+100.000 tin tổng hợp khác nhau bằng `python3 tests/benchmark_propagation.py`; script
+chỉ tạo database thử trong `/tmp`, không dùng DB thu thập.
+
+Truy vấn gom exact trước rồi so ứng viên SimHash trong bốn band 16 bit; chỉ lấy
+ứng viên trong cửa sổ thời gian. Khoảng cách hỗ trợ 0–3 bit để bảo đảm bản gần nhau
+có ít nhất một band trùng. Cụm là thành phần liên thông: hai bản ở hai đầu có thể
+cách nhau hơn ngưỡng nếu nối qua các bản trung gian. Nội dung đại diện lấy từ tin
+sớm nhất; timeline chứa mọi lần xuất hiện. Thời gian lan truyền là phút từ lần đầu
+đến lần cuối ghi nhận, không chứng minh nguồn sáng tạo ban đầu. Cụm xếp theo
+`số nguồn × tỷ lệ tin cần duyệt`; cờ dùng cùng định nghĩa heuristic/Jev như hàng
+đợi Duyệt, không lấy tổng hoạt động của người đăng.
+
+**Giới hạn:** SimHash không phát hiện diễn đạt lại/paraphrase, có thể bỏ sót bản sửa
+nhiều hoặc ghép các mẫu thông báo giống nhau. Bỏ URL/số làm mất một số khác biệt.
+Thu thập không đầy đủ ảnh hưởng nguồn đầu tiên và thời gian lan truyền. Đây là
+**đầu mối cho người duyệt**, không phải bằng chứng về phối hợp hay chiến dịch.
 
 ## Theo dõi dài hạn (watch)
 
@@ -460,7 +510,7 @@ nhờ SHA256, không tạo bản run trùng và **không chấm lại điểm l�
 
 ### Hiểu dữ liệu đã lưu
 
-[`storage.py`](<../src/telegram_demo/storage.py>) quản lý `Database` schema v4; [`database.py`](<../src/telegram_demo/cli/database.py>) là CLI
+[`storage.py`](<../src/telegram_demo/storage.py>) quản lý `Database` schema v11; [`database.py`](<../src/telegram_demo/cli/database.py>) là CLI
 quản trị. Mỗi `run` giữ **snapshot JSON gốc bất biến**. Bảng `messages` là quan sát mới
 nhất, duy nhất theo `(entity_id, message_id)`; trạng thái cũ đầy đủ vẫn lấy được bằng
 `export RUN_ID`. Phân tích được giữ **theo từng run / message**, có nguồn gốc và phiên bản
@@ -507,7 +557,7 @@ Chạy qua dispatcher với tên lệnh ở cột mô tả.
 | [`demo_telegram.py`](<../src/telegram_demo/cli/demo_telegram.py>) | `web` — Backend **web**: đọc trang công khai `https://t.me/s/<kênh>` (và `https://t.me/<username>` cho `--user`). **Chỉ thư viện chuẩn** — không cần cài gì, không cần API key, không cần đăng nhập. |
 | [`demo_telegram_api.py`](<../src/telegram_demo/cli/demo_telegram_api.py>) | `api` — Backend **Telegram API (Telethon)**: group kín, tìm kiếm toàn cục, tra cứu username/ID, tìm chat theo từ khoá, tải media, OCR, chế độ bot, `--watch`. |
 | [`find_private_groups.py`](<../src/telegram_demo/cli/find_private_groups.py>) | `groups` — Tìm & đọc **group kín** qua link mời, chia 3 bước `--discover` / `--join` / `--crawl`. |
-| [`storage.py`](<../src/telegram_demo/storage.py>) | `Database` schema v4: snapshot run, thực thể / alias, message, phân tích và kết quả tra cứu. |
+| [`storage.py`](<../src/telegram_demo/storage.py>) | `Database` schema v11: snapshot run, thực thể / alias, message, phân tích và kết quả tra cứu. |
 | [`database.py`](<../src/telegram_demo/cli/database.py>) | `db` — CLI SQLite: init, import JSON, thống kê, truy vấn, export run và backup. |
 | [`classify_messages.py`](<../src/telegram_demo/cli/classify_messages.py>) | `classify` — CLI văn bản → Jev → SQLite: run / prepare / apply / results. |
 | [`text_classifier.py`](<../src/telegram_demo/text_classifier.py>) | Rubric có phiên bản, chọn ứng viên/cache, lưu bằng chứng và lịch sử phân loại. |

@@ -35,6 +35,7 @@ export const levelLabel = (level) => LEVEL_LABELS[level] || level || 'Chưa ch�
 export const VIEWS = Object.freeze({
   overview: ['Tổng quan', 'Dữ liệu Telegram, trong một góc nhìn.'],
   messages: ['Tin nhắn', 'Tìm nội dung kêu gọi/kích động hành vi phạm pháp và xem tín hiệu cần người duyệt.'],
+  spread: ['Lan truyền', 'Nội dung tương tự và chuyển tiếp giữa kênh/nhóm.'],
   cases: ['Hồ sơ', 'Hồ sơ vụ việc và gói bằng chứng có thể kiểm chứng.'],
   reviews: ['Duyệt', 'Đối chiếu bằng chứng và lưu đánh giá của người duyệt.'],
   sources: ['Nguồn dữ liệu', 'Các kênh và nhóm đã có trong cơ sở dữ liệu.'],
@@ -141,7 +142,7 @@ export function actionAllowed(action) { if (action?.startsWith('case-') && actio
 export function formAllowed(kind) {
   if (kind?.startsWith('case-')) return canReview();
   if (kind === 'review-save') return canReview();
-  return ['cases-filter', 'reviews-filter', 'messages-filter', 'profiles-filter', 'audit-filter'].includes(kind) || canAdmin();
+  return ['spread-filter', 'cases-filter', 'reviews-filter', 'messages-filter', 'profiles-filter', 'audit-filter'].includes(kind) || canAdmin();
 }
 export function applyPermissions(root = document) {
   root.querySelectorAll('[data-action]').forEach(node => { if (!actionAllowed(node.dataset.action)) { node.hidden = true; node.disabled = true; } });

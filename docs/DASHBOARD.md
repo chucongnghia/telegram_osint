@@ -209,6 +209,40 @@ node tests/test_dashboard_client.mjs
 
 Suite không gọi Telegram hay API mô hình thật, không ghi DB/session thật. Đánh giá giao diện và giới hạn bộ kiểm tra Taste được ghi riêng trong [DASHBOARD_QA](<DASHBOARD_QA.md>).
 
+## Lan truyền giữa kênh/nhóm
+
+Mở **Lan truyền** ở thanh bên (viewer trở lên). Chỉ tổng hợp theo nguồn kênh/nhóm,
+không cộng hoạt động của người đăng hoặc lập hồ sơ cá nhân. Bộ lọc dùng chung
+luồng kiểm tra trường yên lặng của dashboard; ngày được hiểu theo UTC, ngày kết
+thúc bao gồm hết ngày. Mặc định cụm lấy 30 ngày gần nhất.
+
+- **Cụm nội dung:** thẻ hiển thị trích đoạn đại diện, chip nguồn, lần đầu ghi nhận,
+  phút từ lần đầu đến lần cuối, điểm heuristic cao nhất và số tin cần duyệt. Bấm
+  **Xem dòng thời gian** để xem nguồn/thời gian từng tin và mở chi tiết tin đã lưu.
+  Reviewer/admin có **Thêm cả cụm vào hồ sơ**, dùng picker hồ sơ hiện có hoặc tạo
+  hồ sơ mới. Toàn bộ tin được thêm trong một giao dịch qua API add-item hiện có;
+  thử lại bỏ qua tin đã có, lỗi ID làm rollback cả lượt thêm.
+- **Chuyển tiếp:** mũi tên đi từ nguồn gốc đến nguồn đăng lại; cạnh dày hơn khi có
+  nhiều lượt hơn. Tooltip ghi số tin và tỷ lệ cần duyệt. Sơ đồ SVG chạy cục bộ,
+  không cần thư viện ngoài, giữ CSP `script-src 'self'`. Khi quá 50 nguồn, chỉ vẽ
+  50 nguồn có tổng lượt chuyển tiếp lớn nhất và hiện thông báo; bảng đầy đủ bên
+  dưới vẫn chứa mọi cạnh. Dùng tiêu đề cột để sắp xếp hoặc đọc bảng thay cho SVG.
+
+Các endpoint chỉ đọc: `GET /api/spread/graph` (`since`, `until`, `min_count`) và
+`GET /api/spread/clusters` (`since`, `until`, `min_sources`, `max_hamming`, `limit`),
+cùng tham số database `db`. Thời gian là ISO 8601; `min_sources` ít nhất 2,
+`max_hamming` từ 0–3, `limit` từ 1–500. Tham số sai hoặc không biết trả 400.
+Database chưa có bảng schema v11 trả danh sách rỗng và `supported:false`, không
+nâng cấp qua GET. Chạy `python3 main.py db --db data/telegram.sqlite3 init`, rồi
+mở lại trang; migration backfill fingerprint và giữ nguyên bằng chứng gốc.
+
+SimHash tìm bản gần trùng theo từ, **không phát hiện diễn đạt lại/paraphrase**.
+Các cụm nối qua bản sửa trung gian có thể có hai đầu khác nhau hơn ngưỡng; mẫu
+thông báo giống nhau cũng có thể bị gom chung. Thứ tự xuất hiện phụ thuộc phạm vi
+thu thập. Kết quả là **đầu mối để người duyệt đối chiếu, không phải bằng chứng về
+phối hợp**. Xem [USAGE — spread](USAGE.md#lan-truyền-giữa-nguồn-spread) để biết
+chuẩn hóa, banding và phạm vi dữ liệu chuyển tiếp.
+
 ## Duyệt tin
 
 Mở **Duyệt** ở thanh bên; badge là số tin chờ duyệt của database hiện tại.

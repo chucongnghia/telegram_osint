@@ -189,6 +189,37 @@ class CasesMixin:
                                                   'entity_id': entity_id}, actor)
         return dict(self.conn.execute('SELECT * FROM case_items WHERE id=?', (item_id,)).fetchone())
 
+    def add_case_items(self, case_id, message_row_ids, *, note='', actor):
+        """Atomically add a cluster; retries skip existing case members."""
+        from .storage import now
+        text(note, 'note', 2000)
+        actor_name(actor)
+        if not isinstance(message_row_ids, list) or not 1 <= len(message_row_ids) <= 10000:
+            raise ValueError('Cần từ 1 đến 10000 ID tin nhắn')
+        for mid in message_row_ids:
+            positive_id(mid)
+        ids = list(dict.fromkeys(message_row_ids))
+        with self.conn:
+            self.conn.execute('BEGIN IMMEDIATE')
+            self.get_case(case_id)
+            for mid in ids:
+                if not self.conn.execute('SELECT 1 FROM messages WHERE id=?', (mid,)).fetchone():
+                    raise LookupError('Không tìm thấy tin nhắn')
+            result = []
+            for mid in ids:
+                existing = self.conn.execute('SELECT * FROM case_items WHERE case_id=? AND message_row_id=?',
+                                             (case_id, mid)).fetchone()
+                if existing:
+                    result.append(dict(existing))
+                    continue
+                item_id = self.conn.execute("""INSERT INTO case_items
+                    (case_id,message_row_id,note,added_by,added_at) VALUES(?,?,?,?,?)""",
+                    (case_id, mid, note, actor, now())).lastrowid
+                self._case_event(case_id, 'item_added', {'item_id': item_id, 'message_row_id': mid,
+                                                      'entity_id': None}, actor)
+                result.append(dict(self.conn.execute('SELECT * FROM case_items WHERE id=?', (item_id,)).fetchone()))
+        return result
+
     def remove_case_item(self, case_id, *, message_row_id=None, item_id=None, actor):
         actor_name(actor)
         if (message_row_id is None) == (item_id is None):

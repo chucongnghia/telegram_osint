@@ -333,19 +333,11 @@ def _peer_type(entity) -> str:
 
 
 def to_record(msg, entity) -> dict:
+    from ..propagation import forward_fields
     text = clean_text(msg.message or "")
     edited = as_utc(getattr(msg, "edit_date", None))
     has_media, kinds, _ = media_kind(msg)
-    fwd_name = ""
-    if getattr(msg, "forward", None) is not None:
-        fwd = msg.forward
-        chat = getattr(fwd, "chat", None)
-        # Bản cũ viết `A or B and C or "nguồn ẩn"`: do thứ tự ưu tiên của `and/or`
-        # nên MỌI forward không có from_name đều thành "nguồn ẩn". Viết tường minh:
-        fwd_name = (getattr(fwd, "from_name", None)
-                    or getattr(chat, "title", None)
-                    or getattr(chat, "username", None)
-                    or "nguồn ẩn")
+    forwarded = forward_fields(msg)
     username = getattr(entity, "username", None) or ""
     title = getattr(entity, "title", None) or username or str(getattr(entity, "id", ""))
     author = getattr(msg, "post_author", None) or ""
@@ -366,6 +358,7 @@ def to_record(msg, entity) -> dict:
                                    if getattr(entity, "broadcast", False) else "group")
     return {
         **identity,
+        **forwarded,
         "message_id": str(msg.id),
         "url": f"https://t.me/{username}/{msg.id}" if username else "",
         "channel": username or str(getattr(entity, "id", "")),
@@ -378,7 +371,7 @@ def to_record(msg, entity) -> dict:
         "forwards": getattr(msg, "forwards", 0) or 0,
         "replies": (getattr(msg.replies, "replies", 0) if getattr(msg, "replies", None) else 0),
         "author": author,
-        "forwarded_from": fwd_name or None,
+        "forwarded_from": forwarded.get("forwarded_from"),
         "has_media": has_media,
         "media_types": kinds,
         "media_count": len(kinds),

@@ -24,6 +24,7 @@ ROUTE_ROLES = (
     ("GET", r"/", "viewer"),
     ("GET", r"/(?:index\.html|style\.css|logo\.svg|favicon\.ico|app\.js|shell\.js|entrance\.js|js/[^?]+|assets/[^?]+)", "viewer"),
     ("GET", r"/api/(?:bootstrap|me|watches|jobs|media|message-media|overview|reviews|message|messages|sources|search-results|runs|profiles|images|videos)", "viewer"),
+    ("GET", r"/api/spread/(?:graph|clusters)", "viewer"),
     ("GET", r"/api/jobs/[a-f0-9]{32}", "viewer"),
     ("GET", r"/api/messages/[1-9][0-9]{0,12}", "viewer"),
     ("GET", r"/api/(?:audit|users)", "admin"),
@@ -255,6 +256,8 @@ class HttpMixin:
                             if q:
                                 raise DashboardError('Chi tiết hồ sơ không nhận bộ lọc.')
                             result = app.cases_read(conn, int(route.rsplit('/', 1)[1]))
+                        elif route in ('/api/spread/graph', '/api/spread/clusters'):
+                            result = app.spread(conn, route.rsplit('/', 1)[1], q)
                         elif route == "/api/overview":
                             result = app.overview(conn)
                         elif route == '/api/reviews':

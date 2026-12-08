@@ -163,6 +163,7 @@ const context = vm.createContext({
 // Remove module declaration keywords only in the isolated copy. Production source is unchanged.
 vm.runInContext(source.replace(/^export (?=(?:async )?function|const|let|class)/gm, '') + `
   globalThis.clientTest = {
+    renderSpread, clusterMarkup, spreadTimeline, graphMarkup, spreadAction, spreadForm,
     renderCases, caseItemMarkup, caseAction, caseForm,
     renderReviews, reviewCards, reviewForm, openReview, saveReview, handleReviewKeydown, rememberReviewer, reviewerName,
     accountsEnabled, canAdmin, canReview, actionAllowed, formAllowed, applyPermissions, adminSection, renderIdentity, logout, openPasswordDialog, accountForm,
@@ -2559,3 +2560,69 @@ console.log('PASS Telegram edit/delete badges, escaped versions, stale reviews a
   client.state.bootstrap = savedBootstrap; client.state.view = savedView; client.state.params = savedParams;
 }
 console.log('PASS cases list/detail, escaped notes/tombstones, status filters, reviewer roles, export SHA256/download, picker creation and stale database forms');
+
+
+// Source propagation: both views, hostile evidence, viewer access, and batch case adds.
+client.state.bootstrap = { ...fixtures.bootstrap, accounts_enabled: true };
+client.state.me = { role: 'viewer', username: 'reader' };
+client.state.db = 'fixture.db';
+client.state.view = 'spread';
+client.state.params = new URLSearchParams({ since: '2026-12-01', until: '2026-12-03T23:59:59.999Z' });
+const cluster = {
+  id: 1, representative_text: hostile + ' content '.repeat(100), source_count: 2, message_count: 2,
+  sources: [{ id: 1, label: hostile }, { id: 2, label: 'Second source' }],
+  first_appearance: { source: { id: 1, label: hostile }, posted_at: '2026-12-01T00:00:00Z' },
+  time_to_spread_minutes: 90, flagged_count: 1, max_heuristic_score: 80,
+  timeline: [{ source: { id: 1, label: hostile }, posted_at: '2026-12-01T00:00:00Z', message_id: '11', message_row_id: 1 },
+    { source: { id: 2, label: 'Second source' }, posted_at: '2026-12-01T01:30:00Z', message_id: '12', message_row_id: 2 }],
+};
+const spreadGraph = { supported: true, nodes: [{ id: 'a', label: hostile }, { id: 'b', label: 'Second source' }], edges: [
+  { origin: 'a', target: 'b', count: 2, flagged_share: .5, first_at: '2026-12-01', last_at: '2026-12-02' },
+  { origin: 'b', target: 'a', count: 7, flagged_share: 0, first_at: '2026-12-01', last_at: '2026-12-02' },
+] };
+fixtures.spread = { ...spreadGraph, clusters: [cluster] };
+fixtures.cases = { items: [{ id: 1, title: 'Existing case' }] };
+let spreadHtml = await client.renderSpread();
+assert(spreadHtml.includes('data-action="spread-cluster"') && spreadHtml.includes('2 nguồn'), 'cluster cards expose timelines and source counts');
+assert(spreadHtml.includes('value="2026-12-03"'), 'inclusive end date remains valid in the date input');
+assert(!spreadHtml.includes(hostile) && spreadHtml.includes('&lt;script'), 'cluster evidence and chips are escaped');
+assert(!spreadHtml.includes(' content '.repeat(100)), 'representative card text is truncated');
+assert(spreadHtml.includes('class="muted"') && spreadHtml.includes('chưa chứng minh phối hợp'), 'essential limitations remain visible');
+assert(client.formAllowed('spread-filter'), 'viewer can use propagation filters');
+assert(shell.includes('data-view="spread"') && shell.includes('Lan truyền'), 'propagation navigation is registered');
+assert(!client.spreadTimeline(cluster).includes('data-action="case-pick"'), 'viewer has message details but no batch case action');
+await client.spreadAction('spread-cluster', { dataset: { id: '1' } });
+assert(nodes.get('#drawer-content').innerHTML.includes('data-action="message"'), 'timeline links open each saved message detail');
+assert(!nodes.get('#drawer-content').innerHTML.includes(hostile), 'timeline evidence is escaped');
+client.state.params.set('view', 'graph');
+spreadHtml = await client.renderSpread();
+assert(spreadHtml.includes('<svg') && spreadHtml.includes('marker-end="url(#spread-arrow)"'), 'graph renders directed SVG without external dependencies');
+assert(spreadHtml.includes('<caption>') && spreadHtml.includes('data-action="spread-sort"'), 'graph has a sortable accessible table');
+assert(!spreadHtml.includes(hostile), 'graph titles and fallback labels are escaped');
+await client.spreadAction('spread-sort', { dataset: { key: 'count' } });
+const ascendingGraph = nodes.get('#spread-results').innerHTML;
+assert(ascendingGraph.includes('aria-sort="ascending"') && ascendingGraph.indexOf('<td>2</td>') < ascendingGraph.indexOf('<td>7</td>'), 'edge table sorts by count');
+const manyNodes = Array.from({ length: 55 }, (_, i) => ({ id: String(i), label: `Source ${i}` }));
+const largeGraph = client.graphMarkup({ nodes: manyNodes, edges: manyNodes.slice(1).map(n => ({ origin: '0', target: n.id, count: 1, flagged_share: 0 })) });
+assert.equal((largeGraph.match(/<circle /g) || []).length, 50, 'SVG is bounded to 50 sources');
+assert(largeGraph.includes('50/55') && (largeGraph.match(/<tr>/g) || []).length === 55, 'visible top-source note accompanies complete edge fallback');
+fixtures.spread = { supported: false, clusters: [], nodes: [], edges: [] };
+assert((await client.renderSpread()).includes('chưa hỗ trợ'), 'old schema is explained without a write');
+fixtures.spread = { supported: true, clusters: [], nodes: [], edges: [] };
+assert((await client.renderSpread()).includes('Chưa có chuyển tiếp'), 'empty forward graph renders clearly');
+client.state.params = new URLSearchParams();
+assert((await client.renderSpread()).includes('Chưa có cụm'), 'empty cluster results render clearly');
+client.state.me = { role: 'reviewer', username: 'analyst' };
+assert(client.spreadTimeline(cluster).includes('data-ids="1,2"'), 'reviewer can add all timeline messages');
+await client.caseAction('case-pick', { dataset: { ids: '1,2' } });
+assert(nodes.get('#drawer-content').innerHTML.includes('data-message-ids="1,2"'), 'existing case picker retains multiple message IDs');
+const clusterCaseForm = element();
+clusterCaseForm.dataset = { form: 'case-pick', db: 'fixture.db', messageIds: '1,2' };
+await client.caseForm(clusterCaseForm, { case_id: '1', note: '' });
+const clusterAdd = requests.findLast(request => request.url.pathname === '/api/cases/1/add-item');
+assert.deepEqual(JSON.parse(clusterAdd.options.body).message_row_ids, [1, 2], 'one case API request adds the cluster atomically');
+client.state.db = 'other.db';
+const beforeStaleSpread = nodes.get('#drawer-content').innerHTML;
+await client.spreadAction('spread-cluster', { dataset: { id: '1' } });
+assert.equal(nodes.get('#drawer-content').innerHTML, beforeStaleSpread, 'stale database actions do not reuse cluster evidence');
+console.log('PASS source propagation clusters/graph, escaped text, timeline links, sortable SVG fallback, top-50 limit, viewer filters, old schema and atomic case batch');

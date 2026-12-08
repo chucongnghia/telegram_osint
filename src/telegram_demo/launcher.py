@@ -18,6 +18,7 @@ COMMANDS = {
     "groups": ("find_private_groups", "Khám phá, tham gia và đọc nhóm kín"),
     "search": ("keyword_usernames", "Tìm username theo từ khoá"),
     "profile": ("username_info", "Tra hồ sơ theo username"),
+    "spread": ("spread", "Lan truyền giữa các kênh/nhóm"),
     "case": ("cases", "Hồ sơ vụ việc và gói bằng chứng có thể kiểm chứng"),
     "db": ("database", "Quản lý SQLite và nhập/xuất JSON"),
     "classify": ("classify_messages", "Phân loại văn bản bằng Jev và lưu SQLite"),
@@ -29,7 +30,7 @@ COMMANDS = {
     "eval": ("evaluate", "Đánh giá heuristic ngoại tuyến bằng dữ liệu gán nhãn"),
 }
 # Only historical top-level scripts have legacy aliases; users/alerts are new commands.
-LEGACY_ALIASES = {module + ".py": command for command, (module, _) in COMMANDS.items() if command not in {"users", "alerts", "case"}}
+LEGACY_ALIASES = {module + ".py": command for command, (module, _) in COMMANDS.items() if command not in {"users", "alerts", "case", "spread"}}
 
 
 def main(argv=None) -> int:

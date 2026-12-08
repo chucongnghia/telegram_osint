@@ -1155,6 +1155,8 @@ class WatchManager:
                   "pipeline_status": {"collected": True, "downloaded": False}}
         # Tin theo dõi cũng phải có điểm heuristic như tin thu thập qua CLI,
         # nếu không bảng Tin nhắn hiện "Chưa chấm" dù quy tắc chạy cục bộ.
+        from .propagation import forward_fields
+        record.update(forward_fields(message))
         record["analysis"] = analyze(record)
         return record
 

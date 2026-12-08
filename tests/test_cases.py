@@ -65,7 +65,7 @@ class CaseTests(unittest.TestCase):
         for _ in range(2):
             self.db = Database(self.path)
             self.assertEqual(self.db.conn.execute('PRAGMA user_version').fetchone()[0], SCHEMA_VERSION)
-            self.assertEqual(SCHEMA_VERSION, 10)
+            self.assertEqual(SCHEMA_VERSION, 11)
             for table, rows in before.items():
                 self.assertEqual([tuple(r) for r in self.db.conn.execute(f'SELECT * FROM {table}')], rows)
             self.assertEqual(self.db.list_cases(), [])
@@ -429,6 +429,23 @@ class CaseDashboardTests(unittest.TestCase):
         code, _, raw = self.request('POST', route, {'db': self.path.name, **body}, role)
         self.assertEqual(code, expected, raw)
         return json.loads(raw)
+
+    def test_add_cluster_atomic_retry_and_roles(self):
+        with Database(self.path) as db:
+            db.save_payload({'posts': [post(18)]})
+        cid = self.mutate('/api/cases', {'title': 'Cụm lan truyền'})['id']
+        route = f'/api/cases/{cid}/add-item'
+        self.mutate(route, {'message_row_ids': [1, 2]}, role='viewer', expected=403)
+        self.mutate(route, {'message_row_ids': [1, 999]}, expected=404)
+        code, _, raw = self.request('GET', f'/api/cases/{cid}', role='viewer')
+        self.assertEqual(json.loads(raw)['items'], [])
+        for _ in range(2):
+            result = self.mutate(route, {'message_row_ids': [1, 2, 1]})
+            self.assertEqual(len(result['items']), 2)
+        self.mutate(route, {'message_row_ids': [1], 'entity_id': 1}, expected=400)
+        self.mutate(route, {'message_row_ids': [True]}, expected=400)
+        code, _, raw = self.request('GET', f'/api/cases/{cid}', role='viewer')
+        self.assertEqual(len(json.loads(raw)['items']), 2)
 
     def test_routes_roles_audit_and_private_download(self):
         self.assertEqual(minimum_role('GET', '/api/cases'), 'viewer')
