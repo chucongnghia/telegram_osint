@@ -224,6 +224,13 @@ class DashboardApp(JobsMixin, JobBuilderMixin, MediaMixin, QueriesMixin, Account
         self._dummy_password_hash = hash_password(secrets.token_urlsafe(32))
         self._open_store()
         self._load_secrets()
+        # Explicitly enabled alerts need the engine even when no watches exist.
+        from .alerts import load_config
+        try:
+            if load_config(_secrets_path())["enabled"]:
+                self._watch_call("start")
+        except (OSError, ValueError):
+            pass
 
 
 def serve_dashboard(db_path=DEFAULT_DB, port=8765, open_browser=False, host="127.0.0.1", share_key=None, *, show_key=False):

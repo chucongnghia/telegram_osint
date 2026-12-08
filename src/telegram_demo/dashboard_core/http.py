@@ -324,7 +324,13 @@ class HttpMixin:
                 except (ValueError, UnicodeError, RecursionError):
                     raise DashboardError("JSON không hợp lệ.") from None
                 if route == "/api/settings":
-                    self._audited_reply(app.settings(data), "settings_change", "", {"keys": sorted(data)})
+                    self._audited_reply(app.settings(data),
+                                        "alert_config_change" if isinstance(data, dict) and set(data) == {"alerts"} else "settings_change",
+                                        "", {"keys": sorted(data["alerts"]) if isinstance(data, dict) and isinstance(data.get("alerts"), dict) else sorted(data)})
+                elif route == "/api/alerts/test":
+                    if data != {}:
+                        raise DashboardError("Cảnh báo thử không nhận tham số.")
+                    self._audited_reply(app.alert_test(), "alert_test")
                 elif route == "/api/watches":
                     result = app.create_watch(data)
                     self._audited_reply(result, "watch_create", result["watch"]["id"])

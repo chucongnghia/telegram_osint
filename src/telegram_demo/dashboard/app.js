@@ -345,6 +345,13 @@ async function handleAction(event) {
       toast('Máy chủ đã tiếp nhận yêu cầu dừng. Đang kiểm tra trạng thái tiến trình.');
       await loadView({ quiet: true }); schedulePoll(); return;
     }
+    if (action === 'alert-test') {
+      target.disabled = true;
+      const result = await api('alerts/test', { method: 'POST', db: false, body: {} });
+      target.disabled = false;
+      toast(result.sent ? 'Đã gửi cảnh báo thử.' : result.failed ? 'Gửi thất bại; xem alerts status để biết mã lỗi.' : 'Chưa gửi: kiểm tra cấu hình, giới hạn hoặc dispatcher đang chạy.', Boolean(result.failed));
+      return;
+    }
     if (action === 'clear-key') {
       if (!window.confirm('Xóa khóa Jev của phiên dashboard hiện tại? Cấu hình môi trường máy chủ, nếu có, do máy chủ quyết định.')) return;
       await api('settings', { method: 'POST', db: false, body: { clear_jev: true } });

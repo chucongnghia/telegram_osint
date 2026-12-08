@@ -13,6 +13,7 @@ sys.pycache_prefix = str(PROJECT_ROOT / ".cache" / "python")
 COMMANDS = {
     "web": ("demo_telegram", "Thu thập Telegram công khai, không cần API"),
     "api": ("demo_telegram_api", "Thu thập/đăng nhập bằng Telegram API"),
+    "alerts": ("alerts", "Cảnh báo tin mới cần duyệt qua Telegram/email"),
     "watch": ("watch", "Theo dõi dài hạn, dùng chung trạng thái với dashboard"),
     "groups": ("find_private_groups", "Khám phá, tham gia và đọc nhóm kín"),
     "search": ("keyword_usernames", "Tìm username theo từ khoá"),
@@ -26,8 +27,8 @@ COMMANDS = {
     "users": ("users", "Quản lý tài khoản, phân quyền và nhật ký dashboard"),
     "eval": ("evaluate", "Đánh giá heuristic ngoại tuyến bằng dữ liệu gán nhãn"),
 }
-# Only historical top-level scripts have legacy aliases; users is a new command.
-LEGACY_ALIASES = {module + ".py": command for command, (module, _) in COMMANDS.items() if command != "users"}
+# Only historical top-level scripts have legacy aliases; users/alerts are new commands.
+LEGACY_ALIASES = {module + ".py": command for command, (module, _) in COMMANDS.items() if command not in {"users", "alerts"}}
 
 
 def main(argv=None) -> int:

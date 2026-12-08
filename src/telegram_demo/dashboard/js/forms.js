@@ -184,7 +184,21 @@ export async function submitForm(event) {
   const status = $('[data-form-status]', form);
   if (status) status.textContent = 'Đang gửi yêu cầu…';
   try {
-    if (kind === 'settings') {
+    if (kind === 'alerts') {
+      const body = { ...params };
+      for (const key of ['enabled', 'telegram_enabled', 'email_enabled', 'include_snippet']) body[key] = params[key] === true;
+      for (const key of ['min_score', 'cooldown_seconds', 'hourly_cap', 'smtp_port']) body[key] = Number(params[key]);
+      for (const key of ['chat_ids', 'recipients']) body[key] = String(params[key] || '').split(',').map(x => x.trim()).filter(Boolean);
+      body.source_ids = String(params.source_ids || '').split(',').map(x => x.trim()).filter(Boolean).map(Number);
+      for (const key of ['bot_token', 'smtp_password']) {
+        const input = $(`[name="${key}"]`, form);
+        if (input) input.value = '';
+        if (!body[key]) delete body[key];
+        delete params[key];
+      }
+      await api('settings', { method: 'POST', db: false, body: { alerts: body } });
+      await bootstrap(); await loadView(); toast('Đã lưu cấu hình cảnh báo.');
+    } else if (kind === 'settings') {
       await api('settings', { method: 'POST', db: false, body: { jev_key: params.jev_key } });
       params.jev_key = '';
       await bootstrap();

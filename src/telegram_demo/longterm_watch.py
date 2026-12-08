@@ -144,9 +144,11 @@ class WatchManager:
 
     def __init__(self, store_path, *, connection_factory=None, poll_seconds=3, event_poll_seconds=30,
                  auto_resume: bool = False, backoff=None, run_workers: bool = True,
-                 database_name: str | None = None):
+                 database_name: str | None = None, alert_databases=None, alert_config_path=None):
         # Management clients only mutate durable intent. They neither recover
         # interrupted rows nor claim the lease/start a Telegram connection.
+        self._alert_config_path = alert_config_path
+        self._alert_databases = alert_databases
         self._run_workers = run_workers
         self._database_name = database_name
         self._poll_seconds = float(poll_seconds)
@@ -485,9 +487,36 @@ class WatchManager:
             return not self._closed and row is not None and row["desired"] and row["status"] != "pausing"
 
     def _thread_main(self):
+        # This thread exists only while we own the watch lease. Alert delivery
+        # has its own lease so a standalone dispatcher can take precedence.
+        alert_stop = threading.Event()
+
+        def alert_loop():
+            from . import alerts, paths
+            while not alert_stop.is_set():
+                try:
+                    if self._alert_databases is not None:
+                        databases = list(self._alert_databases() if callable(self._alert_databases) else self._alert_databases)
+                    else:
+                        with self._lock:
+                            databases = [Path(row[0]) for row in self._store.execute(
+                                "SELECT DISTINCT database_path FROM longterm_watches WHERE 1=1"
+                                + self._scope_sql(), self._scope_args())]
+                        databases += [p for p in alerts.collection_paths(paths.DATA_DIR)
+                                      if p != self.store_path and
+                                      (self._database_name is None or p.name == self._database_name)]
+                    alerts.runner_scan(self.store_path, list(dict.fromkeys(databases)), self._alert_config_path)
+                except (OSError, ValueError, sqlite3.Error):
+                    pass  # Only constant error codes are stored by the dispatcher.
+                alert_stop.wait(30)
+
+        alert_thread = threading.Thread(target=alert_loop, name="telegram-alerts", daemon=True)
+        alert_thread.start()
         try:
             asyncio.run(self._run())
         finally:
+            alert_stop.set()
+            alert_thread.join()
             with self._lock:
                 self._release_runner_lock()
 

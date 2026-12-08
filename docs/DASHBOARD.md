@@ -169,7 +169,7 @@ Tùy chọn **Thu cả group thảo luận của kênh** (bật mặc định) k
 
 ## Phạm vi và giới hạn
 
-- Dashboard làm việc trên dữ liệu công khai đã thu thập hoặc tác vụ do bạn chủ động chạy; không tự báo cáo, không gửi cảnh báo và không kết luận thay cơ quan có thẩm quyền.
+- Dashboard làm việc trên dữ liệu công khai đã thu thập hoặc tác vụ do bạn chủ động chạy; không tự báo cáo hay kết luận thay cơ quan có thẩm quyền; cảnh báo chỉ gửi khi admin chủ động cấu hình và bật.
 - Mức “Rủi ro cao”/“Cần xem xét” chỉ là tín hiệu hỗ trợ rà soát; mọi kết quả có `requires_review` và cần người có thẩm quyền duyệt trước khi dùng.
 - Phê bình hợp pháp (`criticism`) khác với kêu gọi hành động; nội dung tường thuật/cảnh báo bị hạ điểm và gắn `context="reporting"`, nên đọc `evidence`/`context` thay vì chỉ nhìn điểm.
 - Lịch sử phân loại và nhật ký tác vụ được lưu để audit; chạy lại tạo bản ghi mới thay vì ghi đè kết quả cũ.
@@ -249,3 +249,30 @@ Lệnh lấy phiếu mới nhất của từng cặp (tin, người duyệt), b�
 thiếu cờ hoặc có văn bản đã thay đổi. Các phiếu trong hàng đợi có thiên lệch
 chọn mẫu và người duyệt đã thấy kết quả máy; xem [EVALUATION.md](EVALUATION.md)
 để biết bộ lọc và cách đọc kết quả.
+
+## Cài đặt Cảnh báo
+
+Admin mở **Cài đặt → Cảnh báo**, bật công tắc tổng và chọn Telegram/email.
+Nhập chat ID hoặc email nhận (phân cách dấu phẩy), bot token hoặc thông số SMTP
+(STARTTLS/SSL), điểm tối thiểu, thời gian gom theo nguồn, giới hạn mỗi giờ và
+ID nguồn nếu cần lọc. Mặc định: 60 điểm, gom 600 giây, 30 thông báo/giờ, mọi
+nguồn của các DB thu thập đang chọn, không kèm nội dung tin. Nhãn Jev cần duyệt
+vẫn có thể cảnh báo khi điểm thấp. Nút **Lưu cảnh báo** dùng luồng lưu cài đặt
+hiện có; **Gửi cảnh báo thử** gửi metadata thử tới các kênh đã cấu hình.
+Viewer/reviewer không có quyền sửa hoặc gửi thử.
+
+Bot token/mật khẩu lưu trong `json_folder/dashboard_secrets.json` (plaintext,
+0600), không trả lại cho trình duyệt; ô trống giữ bí mật đã lưu. Audit chỉ ghi
+`alert_config_change` với danh sách tên khóa và `alert_test`, không ghi giá trị.
+Cấu hình bật cảnh báo khởi động engine ngay cả khi chưa có lượt theo dõi.
+Engine giữ watch lock quét khoảng 30 giây/lần, dùng thêm sidecar alerts lock để
+phối hợp với CLI standalone.
+
+Lần quét đầu khởi tạo mốc hiện tại, không gửi lịch sử trước mốc. Chỉ xét tin
+chờ duyệt và thỏa điều kiện cảnh báo; dedup, gom tin và retry giữ qua lần khởi
+động lại trong `data/dashboard.sqlite3`. Các cảnh báo chỉ gửi nguồn, link,
+thời gian, điểm/mức, nhóm và nhãn; bật **Kèm tối đa 120 ký tự nội dung** mới gửi
+trích đoạn. Metadata vẫn rời máy tới Telegram/nhà cung cấp email bên thứ ba;
+khuyến nghị chat/nhóm riêng tư và danh sách người nhận hạn chế.
+Xem [Cảnh báo trong USAGE](USAGE.md#cảnh-báo) để dùng CLI, đặt lại mốc, kiểm tra
+mã lỗi và các giới hạn giao nhận.

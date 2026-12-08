@@ -135,7 +135,7 @@ export function panel(title, subtitle, content, action = '') {
 export function accountsEnabled() { return state.bootstrap?.accounts_enabled === true; }
 export function canAdmin() { return !accountsEnabled() || state.me?.role === 'admin'; }
 export function canReview() { return !accountsEnabled() || ['admin', 'reviewer'].includes(state.me?.role); }
-const ADMIN_ACTIONS = new Set(['collect', 'watch-create', 'watch-pause', 'watch-resume', 'watch-delete', 'collect-analyze', 'collect-find-groups', 'collect-add-manual', 'collect-add', 'collect-selected', 'source-collect', 'delete-source', 'delete-message', 'batch-delete', 'batch-classify', 'batch-analyze-image', 'batch-analyze-video', 'classify-message', 'extract-message-part', 'classify-message-part', 'cancel-job', 'clear-key', 'clear-vision', 'backup']);
+const ADMIN_ACTIONS = new Set(['alert-test', 'collect', 'watch-create', 'watch-pause', 'watch-resume', 'watch-delete', 'collect-analyze', 'collect-find-groups', 'collect-add-manual', 'collect-add', 'collect-selected', 'source-collect', 'delete-source', 'delete-message', 'batch-delete', 'batch-classify', 'batch-analyze-image', 'batch-analyze-video', 'classify-message', 'extract-message-part', 'classify-message-part', 'cancel-job', 'clear-key', 'clear-vision', 'backup']);
 export function actionAllowed(action) { return !ADMIN_ACTIONS.has(action) || canAdmin(); }
 export function formAllowed(kind) {
   if (kind === 'review-save') return canReview();

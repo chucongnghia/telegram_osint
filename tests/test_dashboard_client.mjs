@@ -167,7 +167,7 @@ vm.runInContext(source.replace(/^export (?=(?:async )?function|const|let|class)/
     accountsEnabled, canAdmin, canReview, actionAllowed, formAllowed, applyPermissions, adminSection, renderIdentity, logout, openPasswordDialog, accountForm,
     state, api, showPageError, renderOverview, renderMessages, renderSources,
     renderCollection, renderProfiles, renderVideo, renderImage, mediaSeconds, mediaTimestamp, mediaStageNote, imageDetails, videoDetails, videoEvidence, confirmJob, renderJobs,
-    renderSettings, externalUrl, mediaUrl, safeMediaUrl, labelBadge, messageRows, messageParts, messagePartsDetail, messageTable,
+    renderSettings, alertSettingsPanel, externalUrl, mediaUrl, safeMediaUrl, labelBadge, messageRows, messageParts, messagePartsDetail, messageTable,
     jobDetail, jobParamsShort, jobsMarkup, submitForm, schedulePoll, stopPoll, sourceDisplay, messageSourceSelect,
     syncFormOptions, syncVisionForm, handleAction, sourceCollectHandle, sourceCollectLimit, sourceCollectParams, sourcesRows,
     needsClassification, classifyMessageParams,
@@ -825,6 +825,35 @@ assert.equal(requests.length, postsBeforeTelegramInvalid, 'cancelled telegram sa
 assert.equal(cancelHashInput.value, '', 'api_hash is cleared even when confirmation is cancelled');
 confirmed = true;
 console.log('PASS telegram api settings POST body, validation, confirmation, and cleared password');
+
+// Alert settings: exact typed body, no job submission, secrets cleared, test POST.
+const alertTokenInput = element(), alertPasswordInput = element();
+alertTokenInput.value = '123:CLIENT_SECRET'; alertPasswordInput.value = 'SMTP_CLIENT_SECRET';
+const alertForm = form('alerts', [
+  ['chat_ids', '1, -1002'], ['recipients', 'a@example.com, b@example.com'], ['source_ids', '2, 3'],
+  ['min_score', '60'], ['cooldown_seconds', '600'], ['hourly_cap', '30'],
+  ['smtp_host', 'smtp.example.com'], ['smtp_port', '587'], ['smtp_user', 'alice'], ['smtp_from', 'a@example.com'],
+  ['smtp_security', 'starttls'], ['bot_token', alertTokenInput.value], ['smtp_password', alertPasswordInput.value],
+], { '[name="bot_token"]': alertTokenInput, '[name="smtp_password"]': alertPasswordInput });
+const beforeAlertPosts = requests.length;
+await submit(alertForm);
+const alertPosts = requests.slice(beforeAlertPosts).filter(r => r.options.method === 'POST');
+assert.equal(alertPosts.length, 1);
+assert.equal(alertPosts[0].url.pathname, '/api/settings');
+const alertBody = JSON.parse(alertPosts[0].options.body).alerts;
+assert.equal(alertBody.min_score, 60); assert.equal(alertBody.cooldown_seconds, 600);
+assert.equal(alertBody.hourly_cap, 30); assert.equal(alertBody.smtp_port, 587);
+assert.deepEqual(alertBody.chat_ids, ['1', '-1002']);
+assert.deepEqual(alertBody.recipients, ['a@example.com', 'b@example.com']);
+assert.deepEqual(alertBody.source_ids, [2, 3]);
+assert.equal(alertBody.include_snippet, false); assert.equal(alertBody.enabled, false);
+assert.equal(alertTokenInput.value, ''); assert.equal(alertPasswordInput.value, '');
+const alertTestTarget = { dataset: { action: 'alert-test' }, disabled: false, tagName: 'BUTTON' };
+alertTestTarget.closest = selector => selector === '[data-action]' ? alertTestTarget : null;
+await client.handleAction({ target: alertTestTarget });
+const alertTestPost = requests.findLast(r => r.options.method === 'POST' && r.url.pathname === '/api/alerts/test');
+assert(alertTestPost); assert.deepEqual(JSON.parse(alertTestPost.options.body), {});
+console.log('PASS alert settings typed POST, default content minimization, cleared secrets and test action');
 
 // Collection flow: search sources by keyword, select them, then collect each source.
 client.state.bootstrap.config = { ...baseVisionConfig, api_configured: true, api_id: 123456789 };
@@ -2295,8 +2324,9 @@ for (const role of ['viewer', 'reviewer', 'admin']) {
   client.state.me = { username: hostile, role };
   assert.equal(client.canAdmin(), role === 'admin');
   assert.equal(client.canReview(), role !== 'viewer');
-  for (const action of ['delete-message', 'delete-source', 'watch-create', 'watch-pause', 'watch-resume', 'watch-delete', 'backup', 'batch-classify', 'collect', 'cancel-job']) assert.equal(client.actionAllowed(action), role === 'admin', action);
-  for (const kind of ['settings', 'vision', 'telegram-api', 'collect', 'image_analyze', 'lookup', 'watch-create']) assert.equal(client.formAllowed(kind), role === 'admin', kind);
+  assert.equal(client.alertSettingsPanel({}).includes('data-form="alerts"'), role === 'admin');
+  for (const action of ['alert-test', 'delete-message', 'delete-source', 'watch-create', 'watch-pause', 'watch-resume', 'watch-delete', 'backup', 'batch-classify', 'collect', 'cancel-job']) assert.equal(client.actionAllowed(action), role === 'admin', action);
+  for (const kind of ['alerts', 'settings', 'vision', 'telegram-api', 'collect', 'image_analyze', 'lookup', 'watch-create']) assert.equal(client.formAllowed(kind), role === 'admin', kind);
   assert.equal(client.formAllowed('review-save'), role !== 'viewer');
   assert(client.formAllowed('messages-filter'));
   const actionNode = { dataset: { action: 'delete-message' } };

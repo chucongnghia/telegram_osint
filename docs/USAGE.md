@@ -1051,3 +1051,79 @@ Hỗ trợ cả link mời mới (`t.me/+hash`) và cũ (`t.me/joinchat/hash`).
 
 - [Tổng quan và bắt đầu nhanh](<../README.md>).
 - [Điểm vào CLI chung](<../main.py>) và [các đường dẫn mặc định](<../src/telegram_demo/paths.py>).
+
+## Cảnh báo
+
+Cảnh báo chủ động mặc định **tắt**. Bật tại **Cài đặt → Cảnh báo** (admin),
+hoặc dùng CLI. Hai kênh độc lập: Telegram Bot API (bot token, một hay nhiều
+chat ID) và email SMTP (STARTTLS hoặc SSL; không hỗ trợ SMTP không mã hoá).
+Không cần thêm thư viện Python.
+
+```sh
+python3 main.py alerts config set telegram_enabled true
+python3 main.py alerts config set chat_ids '["-1001234567890"]'
+python3 main.py alerts config set-secret bot_token
+python3 main.py alerts config set min_score 60
+python3 main.py alerts config set enabled true
+python3 main.py alerts run --db data/telegram.sqlite3 --once
+python3 main.py alerts run --db data/telegram.sqlite3 --db data/other.sqlite3
+python3 main.py alerts status
+python3 main.py alerts test
+```
+
+`config set-secret bot_token|smtp_password` hỏi bằng `getpass`, không đưa bí mật
+vào argv. `config show` và `status` chỉ trả cấu hình không bí mật, trạng thái đã
+đặt khóa, mốc đọc và mã lỗi gửi. Các khóa SMTP: `email_enabled`, `smtp_host`,
+`smtp_port` (587 mặc định), `smtp_security` (`starttls` hoặc `ssl`), `smtp_user`,
+`smtp_from`, `recipients` (mảng JSON). Ví dụ:
+
+```sh
+python3 main.py alerts config set smtp_host smtp.example.com
+python3 main.py alerts config set smtp_from alerts@example.com
+python3 main.py alerts config set recipients '["reviewer@example.com"]'
+python3 main.py alerts config set-secret smtp_password
+python3 main.py alerts config set email_enabled true
+```
+
+Cấu hình nằm trong khối `alerts` của `json_folder/dashboard_secrets.json`
+(plaintext, mode 0600, git-ignored), giữ nguyên cấu hình Jev/thị giác.
+Bot token và mật khẩu SMTP không được trả về trình duyệt, status hay audit.
+Chuỗi rỗng qua CLI xóa bí mật đã lưu; ô bí mật trống trong dashboard giữ giá trị cũ.
+
+Mỗi database khởi tạo mốc ở ID tin mới nhất trong lần quét đầu khi bật cảnh báo:
+**không gửi backlog đã có trước mốc**. Mặc định xét mọi nguồn của database đã chọn,
+kể cả nguồn không có lượt theo dõi dài hạn. `run` không có `--db` chọn các DB
+thu thập trong `data/`; thêm `--db` nhiều lần để giới hạn. Có thể chủ động đặt
+lại mốc bằng `python3 main.py alerts init-cursor --db data/telegram.sqlite3`.
+Mốc theo thời điểm thu thập, nên tin cũ trên Telegram nhưng mới thu về sau mốc
+vẫn được xét. Jev/phân tích bổ sung sau đó vẫn được xét cho các tin sau mốc.
+
+Điều kiện dùng đúng hàng đợi **Duyệt → Chờ duyệt**: chưa có phiếu duyệt, có
+heuristic `is_flagged` hoặc nhãn Jev mới nhất thuộc `FLAGGED_LABELS`. Sau đó cần
+điểm heuristic ≥ `min_score` (60 mặc định), hoặc nhãn Jev thuộc `FLAGGED_LABELS`
+bất kể điểm. `call_to_protest` không tự thuộc nhóm cần gắn cờ.
+`source_ids` là mảng ID nguồn nội bộ, mặc định `[]` = tất cả.
+
+Nội dung mặc định chỉ có nguồn, link t.me (hoặc `#message ID`), thời gian đăng,
+điểm/mức, tên nhóm tiếng Việt, nhãn Jev nếu có, và gợi ý **mở tab Duyệt**.
+Không gửi văn bản tin; `include_snippet=true` mới thêm tối đa 120 ký tự.
+Dữ liệu tối thiểu này vẫn được gửi tới **Telegram/nhà cung cấp email bên thứ ba**;
+nên dùng chat/nhóm riêng tư và giới hạn người nhận.
+
+`cooldown_seconds=600` gom các tin tiếp theo cùng nguồn thành một thông báo
+“N tin mới cần xem tại nguồn” sau khoảng chờ. `hourly_cap=30` giới hạn số thông
+báo logic trong cửa sổ 60 phút, chung mọi database; một thông báo được gửi tới
+mọi đích đã bật. Phần vượt giới hạn được giữ bền và gộp thành một tổng kết khi
+có chỗ trống. Retry chỉ gửi lại những đích thất bại, backoff 30/60/120/240 giây,
+tối đa 5 lần thử; lỗi chỉ lưu mã `delivery_failed`/`delivery_interrupted`.
+
+Trạng thái, queue, dedup `(database, message_row_id)` và nhật ký nằm trong
+`data/dashboard.sqlite3` (0600), tách khỏi DB thu thập chỉ được mở read-only.
+`watch run` và engine dashboard đang giữ watch lock chạy dispatcher khoảng
+30 giây/lần. Standalone `alerts run` dùng khóa riêng
+`data/dashboard.sqlite3.alerts-lock`; chỉ một dispatcher gửi tại một thời điểm.
+Ctrl+C/SIGTERM dừng vòng lặp. Đừng xóa file khóa khi runner đang hoạt động.
+Nhà cung cấp không có khóa idempotency: nếu tiến trình chết sau khi nhà cung cấp
+nhận tin nhưng trước khi lưu receipt, một lần retry có thể gửi trùng.
+`alerts test` gửi thông báo thử ngay cả khi công tắc tổng đang tắt, vẫn theo giới
+hạn giờ; không gửi nội dung tin thật.

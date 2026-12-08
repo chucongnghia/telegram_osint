@@ -148,7 +148,8 @@ def main(argv=None, *, connection_factory=None, snapshot_seconds=2) -> int:
             session = watch_session(paths.SESSIONS_DIR, args.session)
         manager = WatchManager(paths.DATA_DIR / "dashboard.sqlite3",
                                auto_resume=args.command == "run", run_workers=args.command == "run",
-                               database_name=database_name, connection_factory=connection_factory)
+                               database_name=database_name, connection_factory=connection_factory,
+                               alert_databases=[database])
         if args.command == "run":
             return _run(manager, database_name, snapshot_seconds=snapshot_seconds)
         if args.command == "add":

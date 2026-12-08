@@ -39,7 +39,9 @@ class WatchesMixin:
                     raise RuntimeError("closed")
                 if self._watches is None:
                     from ..longterm_watch import WatchManager
-                    self._watches = WatchManager(ds.DATA_DIR / "dashboard.sqlite3", auto_resume=True)
+                    self._watches = WatchManager(ds.DATA_DIR / "dashboard.sqlite3", auto_resume=True,
+                                                 alert_databases=lambda: self.databases().values(),
+                                                 alert_config_path=ds._secrets_path())
                 manager = self._watches
             return getattr(manager, operation)(*args)
         except LookupError:

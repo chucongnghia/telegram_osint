@@ -35,6 +35,10 @@ class SettingsMixin:
             self._jev_key = _secret_key(data.get("jev_key"), "jev")
         except DashboardError:
             pass
+        alert_data = data.get("alerts", {})
+        if isinstance(alert_data, dict):
+            self._redactions.update(value for key in ("bot_token", "smtp_password")
+                                    if isinstance((value := alert_data.get(key)), str) and value)
         vision = data.get("vision")
         if not isinstance(vision, dict):
             return
@@ -65,7 +69,14 @@ class SettingsMixin:
         """
         from .. import dashboard_service as ds
 
-        payload = {}
+        # Preserve alert configuration written by CLI or another dashboard.
+        try:
+            existing = json.loads(ds._secrets_path().read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            existing = {}
+        except (OSError, ValueError, UnicodeError):
+            raise DashboardError("Không đọc được file cấu hình cục bộ.") from None
+        payload = {"alerts": existing["alerts"]} if isinstance(existing, dict) and "alerts" in existing else {}
         if self._jev_key:
             payload["jev_key"] = self._jev_key
         vision = {"provider": self._vision_provider, "model": self._vision_model,
@@ -135,7 +146,12 @@ class SettingsMixin:
             whisper = any((ds.PROJECT_ROOT / ".venv-video" / "lib").glob("python*/site-packages/faster_whisper/__init__.py"))
         vision = self._vision()
         api_id, _ = ds._api_credentials()
-        return {"jev_configured": bool(self._jev_key or os.environ.get("TYPESAFE_API_KEY")),
+        from ..alerts import load_config, public_config
+        try:
+            alert_config = public_config(load_config(ds._secrets_path()))
+        except (OSError, ValueError, UnicodeError):
+            alert_config = {"configuration_error": True}
+        return {"alerts": alert_config, "jev_configured": bool(self._jev_key or os.environ.get("TYPESAFE_API_KEY")),
                 "vision_configured": vision["ready"],
                 "vision_provider": vision["provider"],
                 "vision_model": vision["model"],
@@ -154,6 +170,17 @@ class SettingsMixin:
 
         if not isinstance(data, dict) or not data:
             raise DashboardError("Thiếu cấu hình cần lưu.")
+        if set(data) == {"alerts"}:
+            from ..alerts import save_config
+            try:
+                with self._lock:
+                    config = save_config(data["alerts"], ds._secrets_path())
+                    self._redactions.update(config[k] for k in ("bot_token", "smtp_password") if config.get(k))
+                if config["enabled"]:
+                    self._watch_call("start")
+            except (ValueError, OSError):
+                raise DashboardError("Cấu hình cảnh báo không hợp lệ hoặc không ghi được file.") from None
+            return {"config": self.config()}
         if set(data) & {"api_id", "api_hash"}:
             if set(data) != {"api_id", "api_hash"}:
                 raise DashboardError("Gửi riêng api_id và api_hash trong một lần.")
@@ -247,6 +274,19 @@ class SettingsMixin:
                 self._redactions.add(key)
             self._save_secrets()
         return {"config": self.config()}
+
+    def alert_test(self):
+        from .. import alerts, dashboard_service as ds
+        dispatcher = None
+        try:
+            dispatcher = alerts.AlertDispatcher(ds.DATA_DIR / "dashboard.sqlite3",
+                                                alerts.load_config(ds._secrets_path()))
+            return dispatcher.test()
+        except (OSError, ValueError):
+            raise DashboardError("Chưa thể gửi cảnh báo thử.", "alert_unavailable", 409) from None
+        finally:
+            if dispatcher is not None:
+                dispatcher.close()
 
     def _session(self, raw):
         from .. import dashboard_service as ds
