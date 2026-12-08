@@ -12,8 +12,8 @@ from pathlib import Path
 
 from ..analyzer import json_path, resolve_json
 from ..paths import DATA_DIR, JSON_DIR
-from ..private_io import unlink_private_file, write_private_json
-from ..retention import BACKUP_FILE_PATTERN, JOB_JSON_PATTERN, backup_plan, job_file_plan
+from ..private_io import write_private_json
+from ..retention import BACKUP_FILE_PATTERN, JOB_JSON_PATTERN, backup_plan, job_file_plan, prune_files
 from ..storage import SCHEMA_VERSION, Database, add_storage_arguments
 
 
@@ -59,10 +59,11 @@ def prune_data(args):
     for directory, pattern, files in plans:
         # Replan immediately before unlinking: protect newly started jobs and
         # backups whose age/rank/identity changed since the printed plan.
-        current = (job_file_plan(JSON_DIR, DATA_DIR, args.older_than or 0) if pattern is JOB_JSON_PATTERN
-                   else backup_plan(DATA_DIR, args.db, args.keep))
-        deleted = sum(unlink_private_file(directory, name, pattern, expected=info)
-                      for name, info in files.items() if name in current)
+        def replan():
+            current = (job_file_plan(JSON_DIR, DATA_DIR, args.older_than or 0) if pattern is JOB_JSON_PATTERN
+                       else backup_plan(DATA_DIR, args.db, args.keep))
+            return {name: info for name, info in files.items() if name in current}
+        deleted = prune_files(directory, pattern, replan)
         print(f"[i] Đã xóa {deleted} file trong {directory}")
     if args.vacuum:
         with Database(args.db) as db:
@@ -100,7 +101,17 @@ def main(argv=None) -> int:
     export.add_argument("run_id", type=positive)
     export.add_argument("--out", required=True, help="tên trần → json_folder/")
     backup = commands.add_parser("backup", help="backup nhất quán bằng SQLite backup API")
-    backup.add_argument("target", help="file backup mới, không ghi đè")
+    backup.add_argument("target", nargs="?", help="file backup mới, không ghi đè")
+    backup.add_argument("--encrypt", action="store_true")
+    backup.add_argument("--all", metavar="DIR", help="sao lưu cả collection và dashboard vào DIR")
+    backup.add_argument("--passphrase-file", metavar="FILE")
+    restore = commands.add_parser("restore", help="khôi phục sao lưu mã hóa vào file mới")
+    restore.add_argument("file")
+    restore.add_argument("target")
+    restore.add_argument("--passphrase-file", metavar="FILE")
+    verify = commands.add_parser("verify-backup", help="xác minh sao lưu mã hóa, không ghi plaintext")
+    verify.add_argument("file")
+    verify.add_argument("--passphrase-file", metavar="FILE")
     source = commands.add_parser("delete-source", help="xóa một nguồn và toàn bộ tin nhắn của nó")
     who = source.add_mutually_exclusive_group(required=True)
     who.add_argument("--username", help="username hoặc @username đã lưu")
@@ -114,7 +125,7 @@ def main(argv=None) -> int:
     prune.add_argument("--job-files", action="store_true", help="dọn JSON tác vụ dashboard cũ, bỏ qua tác vụ đang chạy và file mới 10 phút")
     prune.add_argument("--older-than", type=nonnegative, help="tuổi file JSON theo ngày (mặc định 0)")
     prune.add_argument("--messages-older-than", type=nonnegative, help="xóa tin có ngày Telegram cũ hơn số ngày này")
-    prune.add_argument("--backups", action="store_true", help="dọn *backup*.sqlite3 trong data/ cùng WAL/SHM")
+    prune.add_argument("--backups", action="store_true", help="dọn *backup*.sqlite3 và .sqlite3.enc trong data/ cùng WAL/SHM")
     prune.add_argument("--keep", type=nonnegative, help="số backup mới nhất cần giữ (bắt buộc với --backups)")
     prune.add_argument("--yes", action="store_true", help="xác nhận xóa thật; không có cờ này chỉ xem trước")
     for command in (source, message, prune):
@@ -122,6 +133,38 @@ def main(argv=None) -> int:
     args = parser.parse_args(argv)
     if args.no_db:
         parser.error("database.py quản lý SQLite nên không nhận --no-db")
+    if args.command in ("restore", "verify-backup") or args.command == "backup" and (args.encrypt or args.all):
+        from ..backups import create_encrypted_backup, restore_encrypted_backup, verify_encrypted_backup, passphrase, _aes
+        try:
+            _aes()  # Fail clearly before asking for a secret if the optional extra is absent.
+            if args.command == "backup":
+                if args.all and (args.target or not args.encrypt):
+                    parser.error("--all DIR cần --encrypt và không nhận TARGET")
+                secret = passphrase(args.passphrase_file, confirm=True)
+                if args.all:
+                    stamp = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
+                    for source_db in dict.fromkeys((Path(args.db), DATA_DIR / 'dashboard.sqlite3')):
+                        target = Path(args.all) / f'{source_db.stem}-backup-{stamp}.sqlite3.enc'
+                        create_encrypted_backup(source_db, target, secret)
+                        print(f'[i] Đã sao lưu mã hóa → {target}')
+                else:
+                    target = Path(args.target or f'data/backup-{datetime.now(timezone.utc):%Y%m%dT%H%M%S%fZ}.sqlite3.enc')
+                    if not target.name.endswith('.sqlite3.enc'):
+                        target = Path(str(target) + ('.enc' if target.suffix == '.sqlite3' else '.sqlite3.enc'))
+                    create_encrypted_backup(args.db, target, secret)
+                    print(f'[i] Đã sao lưu mã hóa → {target}')
+            elif args.command == 'restore':
+                restore_encrypted_backup(args.file, args.target, passphrase(args.passphrase_file))
+                print('[i] Đã khôi phục và kiểm tra integrity_check.')
+            else:
+                verify_encrypted_backup(args.file, passphrase(args.passphrase_file))
+                print('[i] Sao lưu mã hóa hợp lệ.')
+            return 0
+        except (ValueError, OSError, sqlite3.Error, EOFError) as exc:
+            print(f'[!] Sao lưu mã hóa: {exc}', file=sys.stderr)
+            return 2
+    if args.command == 'backup' and (not args.target or args.passphrase_file):
+        parser.error('backup cần TARGET; --passphrase-file cần --encrypt')
     if args.command == "prune":
         if not (args.job_files or args.backups or args.messages_older_than is not None):
             parser.error("prune cần --job-files, --messages-older-than hoặc --backups")

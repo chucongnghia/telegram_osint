@@ -188,10 +188,11 @@ class WatchManager:
                  auto_resume: bool = False, backoff=None, run_workers: bool = True,
                  database_name: str | None = None, alert_databases=None, alert_config_path=None,
                  reconcile_seconds=6 * 3600, reconcile_days=7, ocr_per_tick=10,
-                 jev_key_provider=None, clock=None):
+                 jev_key_provider=None, clock=None, maintenance_db_path=None):
         # Management clients only mutate durable intent. They neither recover
         # interrupted rows nor claim the lease/start a Telegram connection.
         self._alert_config_path = alert_config_path
+        self._maintenance_db_path = maintenance_db_path
         if type(ocr_per_tick) is not int or not 1 <= ocr_per_tick <= 100:
             raise ValueError("ocr_per_tick must be an integer from 1 to 100")
         self._ocr_per_tick = ocr_per_tick
@@ -226,6 +227,7 @@ class WatchManager:
         with self._store:
             columns = {row["name"] for row in self._store.execute("PRAGMA table_info(longterm_watches)")}
             for name, definition in (("last_reconciled_at", "TEXT"), ("retry_count", "INTEGER"),
+                                     ("last_tick_at", "TEXT"), ("interval_seconds", "REAL"),
                                      ("auto_resume", "INTEGER NOT NULL DEFAULT 0"),
                                      ("options_json", "TEXT NOT NULL DEFAULT '{}'")):
                 if name not in columns:
@@ -295,6 +297,8 @@ class WatchManager:
             os.close(fd)
             raise
         self._runner_fd = fd
+        os.ftruncate(fd, 0)
+        os.write(fd, str(os.getpid()).encode())
         return True
 
     def _scope_sql(self):
@@ -593,9 +597,19 @@ class WatchManager:
 
         alert_thread = threading.Thread(target=alert_loop, name="telegram-alerts", daemon=True)
         alert_thread.start()
+        from .maintenance import MaintenanceWorker
+        # CLI passes its selected DB, dashboards use their active collection.
+        maintenance_worker = None
         try:
+            database = self._maintenance_db_path
+            if database is None:
+                databases = self._alert_databases() if callable(self._alert_databases) else self._alert_databases
+                database = next(iter(databases or ()), paths.DATA_DIR / 'telegram.sqlite3')
+            maintenance_worker = MaintenanceWorker(self.store_path, database)
             asyncio.run(self._run())
         finally:
+            if maintenance_worker is not None:
+                maintenance_worker.close()
             alert_stop.set()
             alert_thread.join()
             with self._lock:
@@ -740,6 +754,7 @@ class WatchManager:
                             self._event_pending.discard(watch_id)
                             interval = (self._event_poll_seconds if self._event_handler is not None
                                         else self._poll_seconds)
+                            self._update(watch_id, interval_seconds=interval)
                             self._due[watch_id] = time.monotonic() + (0 if immediate else interval)
                     except asyncio.CancelledError:
                         pass
@@ -861,6 +876,8 @@ class WatchManager:
         watch_id = row["id"]
         if not self._running(watch_id):
             return False
+        self._update(watch_id, last_tick_at=self._clock().isoformat(),
+                     interval_seconds=self._event_poll_seconds if self._event_handler is not None else self._poll_seconds)
         row = self._preflight(row)
         phase = "watching" if row["phase"] == "watching" else "backfill"
         self._update(watch_id, status="queued" if row["error"] == "network_retry" else phase, phase=phase)

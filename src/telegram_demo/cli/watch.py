@@ -158,6 +158,7 @@ def main(argv=None, *, connection_factory=None, snapshot_seconds=2) -> int:
         manager = WatchManager(paths.DATA_DIR / "dashboard.sqlite3",
                                auto_resume=args.command == "run", run_workers=args.command == "run",
                                database_name=database_name, connection_factory=connection_factory,
+                               maintenance_db_path=database,
                                alert_databases=[database])
         if args.command == "run":
             return _run(manager, database_name, snapshot_seconds=snapshot_seconds)

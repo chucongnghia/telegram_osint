@@ -322,6 +322,45 @@ thiếu cờ hoặc có văn bản đã thay đổi. Các phiếu trong hàng đ
 chọn mẫu và người duyệt đã thấy kết quả máy; xem [EVALUATION.md](EVALUATION.md)
 để biết bộ lọc và cách đọc kết quả.
 
+## Tình trạng hệ thống
+
+Admin mở **Công cụ → Tình trạng hệ thống** để xem các kiểm tra với badge
+**Tốt / Cảnh báo / Lỗi** và nút **Làm mới**. Tổng trạng thái lấy mức nặng nhất.
+Mỗi mục có số liệu kiểm tra: kích thước collection/WAL/kho dashboard/media,
+dung lượng phân vùng, schema và migration đang chờ, số tin/nguồn/chờ duyệt,
+watch đang chạy/tạm dừng/lỗi (mã lỗi, tuổi tick), cấu hình và lần gửi cảnh báo,
+trạng thái có khóa Jev (chỉ có/không), tuổi và kết quả backup, bảo trì gần nhất,
+tác vụ chưa kết thúc, khóa watch/alerts/maintenance với PID nếu đọc được,
+phiên bản ứng dụng/Python/SQLite. Kiểm tra không nâng cấp database, không gọi
+Telegram hoặc mô hình và không trả giá trị bí mật.
+
+Bảng **Bảo trì định kỳ** cho admin xem/sửa chính sách; ô ngày để trống là tắt.
+Mặc định tắt dọn dữ liệu và backup, chu kỳ backup 24 giờ, giữ 7 file. Dọn tin
+tối thiểu 7 ngày. File mật khẩu là đường dẫn trên máy chủ, phải có quyền 0600
+hoặc chặt hơn; có thể dùng `TGO_BACKUP_PASSPHRASE` của tiến trình thay thế.
+Không nhập mật khẩu vào form. Thiếu mật khẩu bỏ qua backup với mã
+`backup_no_passphrase`. **Mất mật khẩu là mất bản sao lưu.**
+
+**Chạy ngay** hỏi xác nhận rồi chạy các thao tác đang bật; có thể xóa dữ liệu
+quá hạn và không thể hoàn tác. Thao tác dùng chung mã retention với CLI, giữ
+file của tác vụ đang chạy và nguồn được watch tham chiếu. Hồ sơ/tombstone xử lý
+như prune thủ công. Phần dưới hiển thị 20 nhật ký bảo trì gần nhất, chỉ số đếm
+và mã lỗi. Sửa chính sách ghi audit `maintenance_policy_change` (chỉ tên khóa);
+chạy ngay ghi `maintenance_run`.
+
+API admin: `GET /api/health`, `GET /api/maintenance`,
+`POST /api/maintenance/policy` (các khóa chính sách được sửa),
+`POST /api/maintenance/run` (body `{}`). POST cần token CSRF như các thao tác
+khác. Viewer/reviewer không có mục nav và không được gọi các API này.
+`GET /healthz` chỉ trả `{"ok":true}` hoặc `{"ok":false}` (false cho cảnh báo/lỗi),
+không kèm số đếm. Khi server bind loopback (`127.0.0.1`, `::1`, `localhost`),
+endpoint này không cần đăng nhập; khi bind LAN phải vượt qua xác thực và quyền
+viewer. Chế độ cục bộ chưa bật tài khoản vẫn có quyền admin như dashboard cũ.
+
+Xem [USAGE — Bảo trì định kỳ](USAGE.md#bảo-trì-định-kỳ) về chính sách, cron,
+khóa phối hợp và mã thoát `health`; [Sao lưu mã hóa](USAGE.md#sao-lưu-mã-hóa)
+về tạo/xác minh/khôi phục. Các bản sao lưu DB không bao gồm media hoặc credential.
+
 ## Cài đặt Cảnh báo
 
 Admin mở **Cài đặt → Cảnh báo**, bật công tắc tổng và chọn Telegram/email.

@@ -21,6 +21,9 @@ from .accounts import ROLES, verify_password
 # One authorization table for all HTTP routes. Unlisted routes require admin.
 # HEAD has exactly the same permission as GET.
 ROUTE_ROLES = (
+    ("GET", r"/healthz", "viewer"),
+    ("GET", r"/api/(?:health|maintenance)", "admin"),
+    ("POST", r"/api/maintenance/(?:policy|run)", "admin"),
     ("GET", r"/", "viewer"),
     ("GET", r"/(?:index\.html|style\.css|logo\.svg|favicon\.ico|app\.js|shell\.js|entrance\.js|js/[^?]+|assets/[^?]+)", "viewer"),
     ("GET", r"/api/(?:bootstrap|me|watches|jobs|media|message-media|overview|trends|reviews|message|messages|sources|search-results|runs|profiles|images|videos)", "viewer"),
@@ -194,7 +197,16 @@ class HttpMixin:
                 self._guard()
                 route, q = self._query()
                 self._authorize(route)
-                if route == "/api/me":
+                if route in ('/api/health', '/healthz'):
+                    if q:
+                        raise DashboardError('Tình trạng hệ thống không nhận tham số.')
+                    result = app.health()
+                    self._reply({'ok': result['status'] == 'ok'} if route == '/healthz' else result)
+                elif route == '/api/maintenance':
+                    if q:
+                        raise DashboardError('Bảo trì không nhận tham số.')
+                    self._reply(app.maintenance())
+                elif route == "/api/me":
                     user = getattr(self, "dashboard_user", None) or {}
                     self._reply({"username": user.get("username"), "role": user.get("role", "admin"),
                                  "accounts_enabled": app.accounts_enabled})
@@ -362,7 +374,14 @@ class HttpMixin:
                     data = json.loads(raw, object_pairs_hook=pairs, parse_constant=lambda _: (_ for _ in ()).throw(ValueError()))
                 except (ValueError, UnicodeError, RecursionError):
                     raise DashboardError("JSON không hợp lệ.") from None
-                if route == '/api/cases':
+                if route == '/api/maintenance/policy':
+                    self._audited_reply(app.maintenance(data), 'maintenance_policy_change',
+                                        detail={'keys': sorted(data)})
+                elif route == '/api/maintenance/run':
+                    if data != {}:
+                        raise DashboardError('Chạy bảo trì không nhận tham số.')
+                    self._audited_reply(app.maintenance(run=True), 'maintenance_run')
+                elif route == '/api/cases':
                     self._reply(app.case_mutation(None, 'create', data, self))
                 elif re.fullmatch(r'/api/cases/[1-9][0-9]*/(?:update|status|add-item|remove-item|note|export)', route):
                     self._reply(app.case_mutation(int(route.split('/')[3]), route.rsplit('/', 1)[1], data, self))
@@ -436,7 +455,7 @@ class HttpMixin:
                     self.dashboard_user = app._accounts.session(self._cookie("dashboard_session"))
                     if self.dashboard_user:
                         return True
-                    if self.command in ("GET", "HEAD") and not route.startswith("/api/"):
+                    if self.command in ("GET", "HEAD") and not route.startswith("/api/") and route != '/healthz':
                         self._headers(302, "text/plain", 0, {"Location": "/login"})
                     else:
                         self._reply({"error": "Cần đăng nhập.", "code": "unauthorized"}, 401)
@@ -553,7 +572,12 @@ class HttpMixin:
 
             def do_GET(self):
                 def get():
-                    if app.accounts_enabled and urlsplit(self.path).path == "/login":
+                    if host in ('127.0.0.1', '::1', 'localhost') and urlsplit(self.path).path == '/healthz':
+                        self._guard()
+                        if urlsplit(self.path).query:
+                            raise DashboardError('healthz không nhận tham số.')
+                        self._reply({'ok': app.health()['status'] == 'ok'})
+                    elif app.accounts_enabled and urlsplit(self.path).path == "/login":
                         self._guard()
                         status, page = _login_page(200, accounts=True)
                         self._headers(status, "text/html; charset=utf-8", len(page))

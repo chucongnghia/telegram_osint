@@ -223,6 +223,8 @@ class AlertDispatcher:
             os.close(fd)
             raise
         self._lease = fd
+        os.ftruncate(fd, 0)
+        os.write(fd, str(os.getpid()).encode())
         return True
 
     def close(self):

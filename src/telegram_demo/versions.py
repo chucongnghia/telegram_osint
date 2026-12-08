@@ -7,6 +7,9 @@ from pathlib import Path
 
 from . import incitement
 
+APP_VERSION = '0.1.0'
+DASHBOARD_VERSION = '1.0'
+
 
 def compute_analyzer_version(
     paths: Iterable[str | Path] = (

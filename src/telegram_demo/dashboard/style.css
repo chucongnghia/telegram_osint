@@ -1063,3 +1063,10 @@ body { letter-spacing: 0; }
 .trends-key-flagged { color: var(--md-danger); }
 .trends-legend, .trends-terms { display: flex; flex-wrap: wrap; gap: 12px; }
 .trends-terms .btn { white-space: normal; min-height: 44px; max-width: 100%; overflow-wrap: anywhere; flex-wrap: wrap; }
+.health-check { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; padding: 18px 0; border-bottom: 1px solid var(--md-outline); }
+.health-check > div { min-width: 0; flex: 1; }
+.health-check p { margin: 6px 0; }
+.health-check details { color: var(--md-muted); font-size: 13px; }
+.health-check summary { cursor: pointer; min-height: 32px; display: list-item; padding-block: 8px; }
+.health-detail { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 340px; overflow: auto; }
+.health-page code { overflow-wrap: anywhere; }

@@ -21,6 +21,25 @@ from .common import (
 
 
 class SettingsMixin:
+    def health(self):
+        from .. import dashboard_service as ds
+        from ..health import collect_health
+        return collect_health(self.db_path, ds.DATA_DIR / 'dashboard.sqlite3', data_dir=ds.DATA_DIR,
+                              media_dirs=[ds.MEDIA_DIR], config_path=ds._secrets_path(),
+                              jev_configured=bool(self._jev_key or os.environ.get('TYPESAFE_API_KEY')))
+
+    def maintenance(self, changes=None, *, run=False):
+        from .. import maintenance, dashboard_service as ds
+        store = ds.DATA_DIR / 'dashboard.sqlite3'
+        if run:
+            return maintenance.run_due(store, self.db_path, force=True)
+        if changes is not None:
+            try:
+                return maintenance.configure(store, changes)
+            except ValueError as exc:
+                raise DashboardError(str(exc)) from None
+        return maintenance.status(store)
+
     def _load_secrets(self):
         """Restore keys saved by `settings`; a malformed file is ignored, never deleted."""
         from .. import dashboard_service as ds

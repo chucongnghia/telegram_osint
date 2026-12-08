@@ -11,6 +11,8 @@ from .paths import PROJECT_ROOT
 sys.pycache_prefix = str(PROJECT_ROOT / ".cache" / "python")
 
 COMMANDS = {
+    "maintenance": ("maintenance", "Bảo trì định kỳ và chính sách lưu trữ"),
+    "health": ("health", "Tình trạng hệ thống, mã thoát dùng cho giám sát"),
     "web": ("demo_telegram", "Thu thập Telegram công khai, không cần API"),
     "api": ("demo_telegram_api", "Thu thập/đăng nhập bằng Telegram API"),
     "alerts": ("alerts", "Cảnh báo tin mới cần duyệt qua Telegram/email"),
@@ -31,7 +33,7 @@ COMMANDS = {
     "eval": ("evaluate", "Đánh giá heuristic ngoại tuyến bằng dữ liệu gán nhãn"),
 }
 # Only historical top-level scripts have legacy aliases; users/alerts are new commands.
-LEGACY_ALIASES = {module + ".py": command for command, (module, _) in COMMANDS.items() if command not in {"users", "alerts", "case", "spread", "report"}}
+LEGACY_ALIASES = {module + ".py": command for command, (module, _) in COMMANDS.items() if command not in {"users", "alerts", "case", "spread", "report", "health", "maintenance"}}
 
 
 def main(argv=None) -> int:

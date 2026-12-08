@@ -78,6 +78,7 @@ class DashboardLauncherTests(unittest.TestCase):
             for open_browser in (False, True):
                 with self.subTest(share_key=share_key, open_browser=open_browser), \
                         patch.object(ds, "DashboardApp") as application, \
+                        patch('telegram_demo.maintenance.MaintenanceWorker') as maintenance_worker, \
                         patch.object(ds, "lan_addresses", return_value={"192.168.1.2", "192.168.1.3"}), \
                         patch.object(ds, "is_wsl", return_value=True), \
                         patch.object(ds.webbrowser, "open") as browser, \
@@ -104,6 +105,7 @@ class DashboardLauncherTests(unittest.TestCase):
                         browser.assert_not_called()
                     server.serve_forever.assert_called_once_with(poll_interval=0.3)
                     server.server_close.assert_called_once_with()
+                    maintenance_worker.return_value.close.assert_called_once_with()
 
     def test_server_failure_is_nonzero(self):
         with patch("telegram_demo.dashboard_service.serve_dashboard", side_effect=OSError("Address already in use")):

@@ -13,11 +13,19 @@ import stat
 import tempfile
 import time
 
-from .private_io import private_directory, private_regular_files
+from .private_io import private_directory, private_regular_files, unlink_private_file
 
 JOB_JSON_PATTERN = re.compile(r"dashboard_([0-9a-f]{32})\.json")
-BACKUP_PATTERN = re.compile(r"[^/]*backup[^/]*\.sqlite3")
-BACKUP_FILE_PATTERN = re.compile(r"[^/]*backup[^/]*\.sqlite3(?:-wal|-shm)?")
+BACKUP_PATTERN = re.compile(r"[^/]*backup[^/]*\.sqlite3(?:\.enc)?")
+BACKUP_FILE_PATTERN = re.compile(r"[^/]*backup[^/]*\.sqlite3(?:\.enc|-wal|-shm)?")
+
+
+def prune_files(directory, pattern, plan):
+    """Replan at deletion time and retain the original scan identity."""
+    files = plan()
+    current = plan()
+    return sum(unlink_private_file(directory, name, pattern, expected=info)
+               for name, info in files.items() if name in current)
 
 
 @contextmanager

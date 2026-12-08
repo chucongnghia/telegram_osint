@@ -21,6 +21,8 @@ luận pháp lý; người có thẩm quyền phải duyệt.
 - [Phân loại văn bản bằng Jev](#bản-đầu-tin-nhắn-văn-bản--jev--sqlite)
   - [Opt-in Jev trong collector: cờ, ngân sách và watch](#opt-in-jev-ngay-trong-lệnh-thu-thập)
 - [SQLite: lưu trữ, truy vấn và sao lưu](#lưu-trữ-sqlite-triển-khai-và-tra-cứu)
+- [Sao lưu mã hóa](#sao-lưu-mã-hóa)
+- [Bảo trì định kỳ và health](#bảo-trì-định-kỳ)
 - [Bố cục mã và dữ liệu](#file)
 - [Quy ước đường dẫn JSON](#quy-ước-file-json)
 - [Cài đặt](#cài-đặt)
@@ -588,6 +590,107 @@ Python hệ thống chạy 79 test thành công, bỏ qua 1 test cần Telethon.
 ngoại. Import lại không nhân đôi dữ liệu. Bản sao lưu ban đầu được giữ cục bộ tại
 [`initial-import-backup.sqlite3`](<../data/initial-import-backup.sqlite3>).
 
+## Sao lưu mã hóa
+
+Dùng `.venv-api/bin/python` đã có `cryptography`, hoặc cài extra
+`telegram-demo[backup]`. Không có `--encrypt`, lệnh `db backup TARGET` vẫn tạo
+SQLite dạng rõ như trước. Đích luôn phải là file mới; không ghi đè.
+
+```sh
+.venv-api/bin/python main.py db backup data/backup-20261208.sqlite3.enc --encrypt
+.venv-api/bin/python main.py db verify-backup data/backup-20261208.sqlite3.enc
+.venv-api/bin/python main.py db restore data/backup-20261208.sqlite3.enc data/restored.sqlite3
+# Sao lưu cả DB thu thập đang chọn và kho dashboard, tên kèm thời gian UTC:
+.venv-api/bin/python main.py db --db data/telegram.sqlite3 backup --all data/backups --encrypt
+```
+
+Khi tạo bản mã hóa, không chỉ định tên thì tên mặc định là
+`data/backup-<UTCstamp>.sqlite3.enc`; tên chưa có đuôi được thêm `.sqlite3.enc`.
+Mật khẩu lấy từ `--passphrase-file FILE` (ưu tiên nếu chỉ định), sau đó từ biến
+môi trường `TGO_BACKUP_PASSPHRASE`, hoặc lời nhắc `getpass` không hiện ký tự.
+Tạo sao lưu tương tác yêu cầu nhập lại để xác nhận. Không có tùy chọn truyền
+mật khẩu trực tiếp trong argv. File mật khẩu phải là file thường, không là
+symlink, quyền `0600` hoặc chặt hơn (ví dụ `0400`), không cấp quyền cho nhóm/người
+khác. Dùng trình soạn thảo riêng để tạo file, rồi `chmod 600 FILE`; tránh ghi
+mật khẩu vào lệnh shell hoặc lịch sử terminal. `verify-backup` và `restore` cũng
+nhận `--passphrase-file FILE`.
+
+**Mất mật khẩu là mất bản sao lưu; không có khóa dự phòng hoặc cách đặt lại.**
+Cất mật khẩu tách khỏi bản sao lưu và thử khôi phục định kỳ. Bản sao gồm SQLite,
+không kèm media, phiên Telegram hay file credential. `--all` gồm hai DB nhưng
+không phải giao dịch nguyên tử xuyên cả hai DB; từng DB có snapshot nhất quán.
+
+Định dạng `TGOBK1` dùng AES-256-GCM theo chunk 1 MiB, scrypt (`N=32768`, `r=8`,
+`p=1`, salt ngẫu nhiên), xác thực cả header, thứ tự chunk và dấu kết thúc.
+Snapshot qua SQLite backup API gồm cả các giao dịch đã commit trong WAL. File
+đầu ra và plaintext tạm có quyền `0600`; plaintext nằm cạnh đầu ra và được
+ghi đè/xóa best-effort khi kết thúc, kể cả khi lỗi. Filesystem CoW/SSD hoặc
+snapshot hệ thống có thể giữ block cũ. `verify-backup` chỉ giải mã từng chunk để
+băm, không ghi plaintext ra đĩa. `restore` kiểm tra SHA256 và
+`PRAGMA integrity_check`, chỉ công bố file mới sau khi kiểm tra thành công.
+
+`db prune --backups --keep N` nhận cả `*backup*.sqlite3.enc` trong `data/`, luôn
+bảo vệ DB đang dùng. Dọn thư mục `data/backups` của lịch tự động theo chính sách
+bên dưới; lệnh prune thủ công không quét đệ quy.
+
+## Bảo trì định kỳ
+
+Chính sách lưu trong `data/dashboard.sqlite3`, mặc định mọi thao tác đều tắt:
+
+| Khóa | Mặc định | Ý nghĩa |
+|---|---|---|
+| `prune_job_files_days` | `null` | Dọn JSON dashboard quá số ngày này; `null` tắt |
+| `prune_messages_days` | `null` | Dọn tin theo ngày Telegram; tối thiểu 7 ngày, `null` tắt |
+| `backup_enabled` | `false` | Bật sao lưu mã hóa cả collection được chọn và kho dashboard |
+| `backup_interval_hours` | `24` | Khoảng cách giữa các lần thử sao lưu |
+| `backup_keep` | `7` | Tổng số file sao lưu mới nhất giữ trong thư mục chính sách (hai file mỗi lượt) |
+| `backup_dir` | `data/backups` | Đường dẫn tương đối phải trong data dự án; ngoài data phải tuyệt đối và không cho mọi người ghi |
+| `backup_passphrase_file` | `null` | File mật khẩu riêng trên máy chủ, hoặc dùng biến môi trường |
+
+Thư mục sao lưu mới tạo có quyền `0700`; đường dẫn qua symlink bị từ chối.
+Lịch chỉ sao lưu khi có mật khẩu, không hỏi tương tác. Thiếu mật khẩu ghi mã
+`backup_no_passphrase` rồi bỏ qua; file sai quyền hoặc lỗi khác ghi
+`backup_failed`. Không ghi mật khẩu/nội dung tin vào nhật ký bảo trì, chỉ số đếm
+và mã lỗi; giữ 500 dòng mới nhất, dashboard hiển thị 20 dòng.
+
+```sh
+python3 main.py maintenance status
+python3 main.py maintenance config prune_job_files_days 30
+python3 main.py maintenance config prune_messages_days 180
+python3 main.py maintenance config backup_passphrase_file /secure/tgo-backup-passphrase
+python3 main.py maintenance config backup_enabled true
+python3 main.py maintenance config backup_keep 14
+.venv-api/bin/python main.py maintenance run
+.venv-api/bin/python main.py maintenance run --now
+python3 main.py maintenance config prune_messages_days null  # tắt dọn tin
+python3 main.py health
+python3 main.py health --json
+```
+
+Dashboard server và `watch run` kiểm tra mỗi 10 phút trong thread riêng; khóa
+`dashboard.sqlite3.maintenance-lock` ngăn hai tiến trình chạy đồng thời. Dọn tin
+và file tối đa một lượt mỗi 24 giờ; backup theo chu kỳ đã chọn. `--now` bỏ qua
+chu kỳ nhưng chỉ chạy thao tác đã bật; không bỏ qua khóa hay yêu cầu mật khẩu.
+Mỗi tiến trình dùng collection đã chọn bằng `--db`; với nhiều collection, dùng
+cron riêng hoặc chọn DB cần bảo trì, không coi đây là lịch dọn tất cả collection.
+Nguồn đang được theo dõi (kể cả tạm dừng) và file của tác vụ đang chạy giữ các
+bảo vệ của prune thủ công; tin quá hạn vẫn được xóa, chỉ nguồn còn được watch
+tham chiếu được giữ. Hồ sơ vụ việc không ngăn purge: mục đã mất nội dung trở
+thành tombstone như khi dùng `db prune --messages-older-than ... --yes`.
+
+Cron ví dụ (file mật khẩu đã cấu hình trong chính sách; không chứa bí mật trong
+crontab). Không cần bật dashboard/watch khi dùng cron:
+
+```cron
+*/10 * * * * cd /srv/telegram-demo && .venv-api/bin/python main.py maintenance run
+```
+
+`maintenance run` thoát 0 khi thành công/không đến hạn, 1 khi có thao tác lỗi
+hoặc tiến trình khác giữ khóa, 2 khi không đọc/ghi được chính sách. `health`
+thoát **0 tốt, 1 cảnh báo, 2 lỗi**, không nâng cấp schema hay gọi Telegram/Jev.
+Ngưỡng cảnh báo: đĩa trống dưới 5 GiB hoặc 10%; watch không tick quá 3 lần chu
+kỳ; backup bật nhưng chưa có bản thành công hoặc bản gần nhất quá 2 lần chu kỳ.
+
 ## File
 
 Các liên kết dưới đây trỏ tới mã triển khai, **không phải lệnh gọi trực tiếp**.
@@ -923,7 +1026,7 @@ python3 main.py db --db data/telegram.sqlite3 prune --job-files --messages-older
 
 - `--job-files`: chỉ file thường có tên đúng `dashboard_<32 ký tự hex thường>.json` trực tiếp trong `json_folder/`. Mặc định `--older-than 0`; luôn bỏ qua file sửa trong 10 phút gần nhất và tác vụ chưa kết thúc của dashboard đang chạy. Khi dashboard đã dừng, trạng thái cũ còn ghi là đang chạy không ngăn dọn file. Không theo symlink, không đụng `dashboard_secrets.json`, `tg_api.json` hay JSON xuất khác.
 - `--messages-older-than DAYS`: dùng ngày đăng Telegram (`messages.posted_at`), mốc tính theo UTC, không dùng ngày thu thập. Tin đúng tại mốc, không có ngày hoặc ngày không đọc được được giữ. Xóa theo batch trong một transaction, gồm phiên bản cũ, heuristic/Jev, phân tích/phân loại ảnh-video, liên kết run, FTS, nội dung tin trong snapshot và file media/artifact thuộc dự án. Chỉ xóa nguồn trống không còn tham chiếu; giữ nguồn có lịch sử bí danh/gộp, hồ sơ/nhóm/kết quả tìm kiếm và mọi lượt theo dõi dài hạn, kể cả lượt đã dừng để có thể tiếp tục. Run được giữ sau khi bỏ tin quá hạn khỏi payload; hồ sơ và dữ liệu audit không có thời hạn xóa tự động. Muốn quên hẳn một nguồn, dùng `delete-source` và quản lý lượt theo dõi riêng.
-- `--backups --keep N`: giữ N file `*backup*.sqlite3` mới nhất trong `data/` theo thời gian sửa, dọn file cũ hơn cùng `-wal`/`-shm` của chúng. `N=0` dọn hết backup đủ điều kiện; luôn bảo vệ DB đang chọn bằng `--db` cùng WAL/SHM của nó, kể cả tên có chữ `backup`. Không đụng DB khác, symlink hoặc WAL/SHM không có file backup chính. Với `db backup TARGET`, nên đặt tên `data/backup-YYYYMMDD.sqlite3` để thuộc phạm vi dọn này; tên/đường dẫn khác cần quản lý riêng.
+- `--backups --keep N`: giữ N file `*backup*.sqlite3` hoặc `*backup*.sqlite3.enc` mới nhất trong `data/` theo thời gian sửa, dọn file cũ hơn cùng `-wal`/`-shm` của chúng. `N=0` dọn hết backup đủ điều kiện; luôn bảo vệ DB đang chọn bằng `--db` cùng WAL/SHM của nó, kể cả tên có chữ `backup`. Không đụng DB khác, symlink hoặc WAL/SHM không có file backup chính. Với `db backup TARGET`, nên đặt tên `data/backup-YYYYMMDD.sqlite3` để thuộc phạm vi dọn này; tên/đường dẫn khác cần quản lý riêng.
 - `--vacuum`: chỉ chạy sau khi áp dụng `--yes`, dùng để thu gọn SQLite; có thể chậm với DB lớn. Lệnh không tạo lịch chạy tự động.
 
 Khuyến nghị đặt lịch định kỳ `python3 main.py db prune --messages-older-than 180 --yes`, đồng thời giữ khoảng 3 backup theo nhu cầu vận hành. Chạy bản xem trước để kiểm tra phạm vi trước khi đặt lịch. Backup và bản xuất độc lập cũng chứa dữ liệu cũ nên cần lịch dọn riêng tương ứng.

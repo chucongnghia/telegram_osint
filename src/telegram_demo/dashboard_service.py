@@ -238,6 +238,8 @@ def serve_dashboard(db_path=DEFAULT_DB, port=8765, open_browser=False, host="127
     """Run the dashboard; loopback by default, LAN only with an explicit share key."""
     app = DashboardApp(db_path, share_key=share_key)
     server = app.create_server(port, host)
+    from .maintenance import MaintenanceWorker
+    maintenance_worker = MaintenanceWorker(DATA_DIR / 'dashboard.sqlite3', app.db_path)
     url = f"http://127.0.0.1:{server.server_port}"
     if app.accounts_enabled is True:
         print(f"Dashboard: {url}")
@@ -264,4 +266,5 @@ def serve_dashboard(db_path=DEFAULT_DB, port=8765, open_browser=False, host="127
     except KeyboardInterrupt:
         pass
     finally:
+        maintenance_worker.close()
         server.server_close()

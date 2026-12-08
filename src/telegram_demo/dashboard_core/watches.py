@@ -55,6 +55,7 @@ class WatchesMixin:
                 if self._watches is None:
                     from ..longterm_watch import WatchManager
                     self._watches = WatchManager(ds.DATA_DIR / "dashboard.sqlite3", auto_resume=True,
+                                                 maintenance_db_path=self.db_path,
                                                  alert_databases=lambda: self.databases().values(),
                                                  alert_config_path=ds._secrets_path(),
                                                  jev_key_provider=lambda: self._jev_key or os.environ.get("TYPESAFE_API_KEY"))

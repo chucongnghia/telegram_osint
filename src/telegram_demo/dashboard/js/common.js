@@ -45,6 +45,7 @@ export const VIEWS = Object.freeze({
   profiles: ['Hồ sơ công khai', 'Tra cứu hồ sơ đã lưu hoặc gửi một lần tra cứu mới.'],
   jobs: ['Tác vụ', 'Trạng thái thực thi và nhật ký từ tiến trình cục bộ.'],
   settings: ['Cài đặt', 'Kết nối mô hình và quản lý dữ liệu cục bộ.'],
+  health: ['Tình trạng hệ thống', 'Kiểm tra vận hành, sao lưu và bảo trì định kỳ.'],
 });
 export const JOB_NAMES = {
   collect: 'Thu thập tin nhắn', watch: 'Theo dõi nguồn', classify: 'Phân loại tin nhắn',
@@ -138,13 +139,14 @@ export function accountsEnabled() { return state.bootstrap?.accounts_enabled ===
 export function canAdmin() { return !accountsEnabled() || state.me?.role === 'admin'; }
 export function canReview() { return !accountsEnabled() || ['admin', 'reviewer'].includes(state.me?.role); }
 const ADMIN_ACTIONS = new Set(['alert-test', 'collect', 'watch-create', 'watch-pause', 'watch-resume', 'watch-delete', 'collect-analyze', 'collect-find-groups', 'collect-add-manual', 'collect-add', 'collect-selected', 'source-collect', 'delete-source', 'delete-message', 'batch-delete', 'batch-classify', 'batch-analyze-image', 'batch-analyze-video', 'classify-message', 'extract-message-part', 'classify-message-part', 'cancel-job', 'clear-key', 'clear-vision', 'backup']);
-export function actionAllowed(action) { if (action?.startsWith('case-') && action !== 'case-open') return canReview(); return !ADMIN_ACTIONS.has(action) || canAdmin(); }
+export function actionAllowed(action) { if (['health', 'health-refresh', 'maintenance-run'].includes(action)) return canAdmin(); if (action?.startsWith('case-') && action !== 'case-open') return canReview(); return !ADMIN_ACTIONS.has(action) || canAdmin(); }
 export function formAllowed(kind) {
   if (kind?.startsWith('case-')) return canReview();
   if (kind === 'review-save') return canReview();
   return ['trends-filter', 'spread-filter', 'cases-filter', 'reviews-filter', 'messages-filter', 'profiles-filter', 'audit-filter'].includes(kind) || canAdmin();
 }
 export function applyPermissions(root = document) {
+  root.querySelectorAll('[data-admin-only]').forEach(node => { node.hidden = !canAdmin(); });
   root.querySelectorAll('[data-action]').forEach(node => { if (!actionAllowed(node.dataset.action)) { node.hidden = true; node.disabled = true; } });
   root.querySelectorAll('form[data-form]').forEach(form => {
     if (!formAllowed(form.dataset.form)) form.querySelectorAll('input, select, textarea, button').forEach(node => { node.disabled = true; });

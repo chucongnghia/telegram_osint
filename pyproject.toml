@@ -12,6 +12,7 @@ dependencies = []
 
 [project.optional-dependencies]
 api = ["telethon"]
+backup = ["cryptography"]
 # Keep these pins in sync with config/requirements-video.txt.
 video = ["faster-whisper==1.2.1", "av==16.0.1"]
 dev = ["ruff"]

@@ -1,4 +1,5 @@
 import { spreadForm } from './spread.js';
+import { maintenanceForm } from './health.js';
 import { caseForm } from './cases.js';
 import { accountForm } from './accounts.js';
 import { formAllowed } from './common.js';
@@ -27,6 +28,7 @@ export async function submitForm(event) {
   const kind = form.dataset.form;
   if (!formAllowed(kind)) { toast('Tài khoản không đủ quyền.', true); return; }
   const params = values(form);
+  if (await maintenanceForm(form, params)) return;
   if (kind === 'trends-filter') {
     await navigate('overview', { days: params.days, bucket: params.bucket }); return;
   }

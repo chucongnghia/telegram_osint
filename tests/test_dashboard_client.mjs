@@ -164,6 +164,7 @@ const context = vm.createContext({
 // Remove module declaration keywords only in the isolated copy. Production source is unchanged.
 vm.runInContext(source.replace(/^export (?=(?:async )?function|const|let|class)/gm, '') + `
   globalThis.clientTest = {
+    renderHealth, maintenanceForm, healthAction,
     renderSpread, clusterMarkup, spreadTimeline, graphMarkup, spreadAction, spreadForm,
     renderCases, caseItemMarkup, caseAction, caseForm,
     renderReviews, reviewCards, reviewForm, openReview, saveReview, handleReviewKeydown, rememberReviewer, reviewerName,
@@ -2659,3 +2660,56 @@ console.log('PASS source propagation clusters/graph, escaped text, timeline link
   client.state.db = saved.db; client.state.me = saved.me;
 }
 console.log('PASS trends SVG, zero states, accessible tables, escaping, search chips and viewer window/bucket submission');
+
+// Health is admin-only, escapes operational data, and posts policy through the shared form path.
+{
+  const saved = { fetch: context.fetch, me: client.state.me, view: client.state.view, bootstrap: client.state.bootstrap, hash: location.hash };
+  client.state.bootstrap = { ...client.state.bootstrap, accounts_enabled: true };
+  client.state.me = { role: 'admin', username: 'admin' };
+  client.state.view = 'health'; location.hash = '#health';
+  const health = { at: '2026-12-08T12:00:00Z', status: 'warn', checks: [
+    { name: 'disk', status: 'warn', message: hostile, detail: { free_bytes: 100 } },
+    { name: 'watches', status: 'error', message: 'Lượt theo dõi có lỗi', detail: { error_code: hostile } },
+  ] };
+  const policy = { prune_job_files_days: null, prune_messages_days: 30, backup_enabled: true, backup_interval_hours: 24, backup_keep: 7, backup_dir: '/data/backups', backup_passphrase_file: '/data/secret' };
+  const maintenance = { policy, state: { last_run_at: '2026-12-08T11:00:00Z', last_result: 'backup_no_passphrase' }, log: [{ at: 'now', action: hostile, ok: false, detail: { code: hostile } }] };
+  const healthRequests = [];
+  context.fetch = async (url, options = {}) => {
+    const path = new URL(url).pathname;
+    healthRequests.push({ url: new URL(url), options });
+    const payload = path === '/api/health' ? health : path === '/api/maintenance' ? maintenance
+      : path === '/api/maintenance/run' ? { locked: false, actions: [] } : {};
+    return { ok: true, status: 200, json: async () => payload };
+  };
+  let html = await client.renderHealth();
+  assert(shell.includes('data-view="health" data-admin-only hidden'), 'health nav starts hidden until role is known');
+  assert(html.includes('Tình trạng hệ thống') && html.includes('Bảo trì định kỳ') && html.includes('Nhật ký bảo trì'));
+  assert(!html.includes(hostile) && html.includes('&lt;script'), 'health messages, codes and logs escape hostile text');
+  assert(html.includes('name="backup_enabled" checked'), 'backup checkbox retains its configured state');
+  assert(html.includes('name="prune_messages_days" value="30"') && html.includes('min="7"'));
+  assert(html.includes('backup_no_passphrase') && html.includes('Mất mật khẩu'));
+  assert(!/on(?:click|submit)=|<script|class="hint"/.test(html), 'essential instructions remain visible and CSP-safe');
+  assert(healthRequests.every(req => !req.url.searchParams.has('db')), 'health/policy do not accept a browser-selected DB path');
+  const policyForm = form('maintenance-policy', [
+    ['prune_job_files_days', ''], ['prune_messages_days', '30'], ['backup_interval_hours', '48'],
+    ['backup_keep', '7'], ['backup_dir', '/data/backups'], ['backup_passphrase_file', ''],
+  ]);
+  await client.submitForm({ target: policyForm, preventDefault() {} });
+  const save = healthRequests.find(req => req.url.pathname === '/api/maintenance/policy');
+  assert(save && save.options.headers['X-Dashboard-Token'], 'policy submission uses shared CSRF authentication');
+  assert.deepEqual(JSON.parse(save.options.body), { prune_job_files_days: null, prune_messages_days: 30, backup_enabled: false, backup_interval_hours: 48, backup_keep: 7, backup_dir: '/data/backups', backup_passphrase_file: null });
+  const runButton = element();
+  const previousConfirmed = confirmed; confirmed = true;
+  await client.healthAction('maintenance-run', runButton);
+  confirmed = previousConfirmed;
+  assert(healthRequests.some(req => req.url.pathname === '/api/maintenance/run' && req.options.body === '{}'));
+  assert.equal(runButton.disabled, false);
+  client.state.me = { role: 'viewer', username: 'reader' };
+  const before = healthRequests.length;
+  html = await client.renderHealth();
+  assert(html.includes('không đủ quyền') && healthRequests.length === before, 'viewer never requests private health data');
+  assert(!client.actionAllowed('health') && !client.actionAllowed('maintenance-run') && !client.formAllowed('maintenance-policy'));
+  context.fetch = saved.fetch; client.state.me = saved.me; client.state.view = saved.view;
+  client.state.bootstrap = saved.bootstrap; location.hash = saved.hash;
+}
+console.log('PASS admin health checks, escaped logs, visible policy instructions, typed shared forms, CSRF and maintenance actions');
