@@ -142,7 +142,7 @@ export function actionAllowed(action) { if (action?.startsWith('case-') && actio
 export function formAllowed(kind) {
   if (kind?.startsWith('case-')) return canReview();
   if (kind === 'review-save') return canReview();
-  return ['spread-filter', 'cases-filter', 'reviews-filter', 'messages-filter', 'profiles-filter', 'audit-filter'].includes(kind) || canAdmin();
+  return ['trends-filter', 'spread-filter', 'cases-filter', 'reviews-filter', 'messages-filter', 'profiles-filter', 'audit-filter'].includes(kind) || canAdmin();
 }
 export function applyPermissions(root = document) {
   root.querySelectorAll('[data-action]').forEach(node => { if (!actionAllowed(node.dataset.action)) { node.hidden = true; node.disabled = true; } });

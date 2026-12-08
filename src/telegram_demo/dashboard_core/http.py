@@ -23,7 +23,7 @@ from .accounts import ROLES, verify_password
 ROUTE_ROLES = (
     ("GET", r"/", "viewer"),
     ("GET", r"/(?:index\.html|style\.css|logo\.svg|favicon\.ico|app\.js|shell\.js|entrance\.js|js/[^?]+|assets/[^?]+)", "viewer"),
-    ("GET", r"/api/(?:bootstrap|me|watches|jobs|media|message-media|overview|reviews|message|messages|sources|search-results|runs|profiles|images|videos)", "viewer"),
+    ("GET", r"/api/(?:bootstrap|me|watches|jobs|media|message-media|overview|trends|reviews|message|messages|sources|search-results|runs|profiles|images|videos)", "viewer"),
     ("GET", r"/api/spread/(?:graph|clusters)", "viewer"),
     ("GET", r"/api/jobs/[a-f0-9]{32}", "viewer"),
     ("GET", r"/api/messages/[1-9][0-9]{0,12}", "viewer"),
@@ -260,6 +260,10 @@ class HttpMixin:
                             result = app.spread(conn, route.rsplit('/', 1)[1], q)
                         elif route == "/api/overview":
                             result = app.overview(conn)
+                        elif route == '/api/trends':
+                            # All aggregates see one snapshot while watch writes.
+                            conn.execute('BEGIN')
+                            result = app.trends(conn, q)
                         elif route == '/api/reviews':
                             if set(q) - {'status', 'source', 'min_score', 'order', 'limit', 'offset'}:
                                 raise DashboardError('Tham số hàng đợi duyệt không hợp lệ.')

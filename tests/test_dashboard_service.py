@@ -712,10 +712,14 @@ class DashboardTest(unittest.TestCase):
         with self.app.read_db() as conn:
             overview = self.app.overview(conn)
         self.assertEqual(overview["labels"], [])
-        self.assertEqual((overview["counts"]["classified"], overview["counts"]["flagged"]), (0, 0))
+        # Label distribution excludes stale inputs; the review queue still uses
+        # the latest Jev label when deciding whether the message needs review.
+        self.assertEqual((overview["counts"]["classified"], overview["counts"]["flagged"]), (0, 1))
+        self.assertEqual(overview['counts']['flagged_jev'], 1)
         for source in overview["sources"]:
             self.assertEqual(source["labels"], [])
-            self.assertEqual((source["classified_count"], source["flagged_count"]), (0, 0))
+            self.assertEqual(source['classified_count'], 0)
+        self.assertEqual(sum(source['flagged_count'] for source in overview['sources']), 1)
 
     def test_overview_source_distribution_query_count_does_not_grow_with_sources(self):
         def overview_query_count():

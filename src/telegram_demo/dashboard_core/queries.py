@@ -9,7 +9,6 @@ import unicodedata
 from datetime import date, timedelta
 
 from ..analyzer import analysis_category_vi
-from ..incitement import FLAGGED_LABELS, LABELS_VI, THRESHOLD_SUSPICIOUS
 from ..message_parts import attach_message_parts
 from ..storage import search_text
 from .. import reviews
@@ -26,6 +25,18 @@ from .common import (
 
 
 class QueriesMixin:
+    @staticmethod
+    def trends(conn, params):
+        from .. import trends
+        if set(params) - {'since', 'until', 'days', 'bucket', 'source', 'min_support', 'limit'}:
+            raise DashboardError('Tham số xu hướng không hợp lệ.')
+        try:
+            args = {key: int(value) if key in ('days', 'source', 'min_support', 'limit') else value
+                    for key, value in params.items()}
+            return trends.query(conn, **args)
+        except (ValueError, TypeError, OverflowError) as exc:
+            raise DashboardError(str(exc)) from None
+
     @staticmethod
     def spread(conn, view, params):
         from .. import propagation
@@ -290,16 +301,21 @@ class QueriesMixin:
                 'reviews': history, 'reviews_supported': available}
 
     def sources(self, conn):
-        # storage saves the Vietnamese analysis category in analyses.category.
-        categories = tuple(LABELS_VI[label] for label in sorted(FLAGGED_LABELS))
-        placeholders = ",".join("?" for _ in categories)
-        return [dict(r) for r in conn.execute(f"""SELECT e.id,e.username,e.title,e.kind,e.namespace,COUNT(m.id) AS message_count,
-            COALESCE(SUM(CASE WHEN a.score>=? AND a.category IN ({placeholders}) THEN 1 ELSE 0 END),0) AS flagged
-            FROM entities e LEFT JOIN messages m ON m.entity_id=e.id
-            LEFT JOIN analyses a ON a.message_id=m.id AND a.run_id=(SELECT MAX(a2.run_id) FROM analyses a2 WHERE a2.message_id=m.id)
+        joins, classified = reviews._joins(conn)
+        fields, args = [], []
+        for name, (sql, values) in (('flagged', reviews._flagged(classified)),
+                                  ('flagged_heuristic', reviews._heuristic_flagged()),
+                                  ('flagged_jev', reviews._jev_flagged(classified))):
+            fields.append(f'COALESCE(SUM(CASE WHEN {sql} THEN 1 ELSE 0 END),0) AS {name}')
+            args.extend(values)
+        # Keep collected sources with zero messages as well as message sources.
+        aggregates = 'SELECT m.entity_id,COUNT(*) AS message_count,' + ','.join(fields) + joins + ' GROUP BY m.entity_id'
+        return [dict(r) for r in conn.execute(f'''SELECT e.id,e.username,e.title,e.kind,e.namespace,
+            COALESCE(s.message_count,0) AS message_count,COALESCE(s.flagged,0) AS flagged,
+            COALESCE(s.flagged_heuristic,0) AS flagged_heuristic,COALESCE(s.flagged_jev,0) AS flagged_jev
+            FROM entities e LEFT JOIN ({aggregates}) s ON s.entity_id=e.id
             WHERE {_COLLECTED_SOURCE_SQL}
-            GROUP BY e.id ORDER BY message_count DESC,e.id DESC LIMIT 500""",
-            (THRESHOLD_SUSPICIOUS, *categories))]
+            ORDER BY message_count DESC,e.id DESC LIMIT 500''', args)]
 
     def runs(self, conn, limit=200):
         return [dict(r) for r in conn.execute("""SELECT r.id,r.created_at,r.tool,r.source,r.backend,COUNT(rm.message_id) AS total
@@ -323,12 +339,12 @@ class QueriesMixin:
             for row in conn.execute("SELECT m.entity_id,c.label,COUNT(*) AS count" + current + " GROUP BY m.entity_id,c.label ORDER BY count DESC,c.label"):
                 source_labels.setdefault(row["entity_id"], []).append({"label": row["label"], "count": row["count"]})
         counts["classified"] = sum(r["count"] for r in labels)
-        counts["flagged"] = sum(r["count"] for r in labels if r["label"] in FLAGGED_LABELS)
+        counts.update(reviews.flagged_counts(conn))
         sources = self.sources(conn)
         for source in sources:
             source["labels"] = source_labels.get(source["id"], [])
             source["classified_count"] = sum(r["count"] for r in source["labels"])
-            source["flagged_count"] = sum(r["count"] for r in source["labels"] if r["label"] in FLAGGED_LABELS)
+            source["flagged_count"] = source['flagged']
         counts["image_analyses"] = conn.execute("SELECT COUNT(*) FROM image_analyses").fetchone()[0] if "image_analyses" in tables else 0
         counts["video_analyses"] = conn.execute("SELECT COUNT(*) FROM video_analyses").fetchone()[0] if "video_analyses" in tables else 0
         daily_rows = conn.execute("SELECT date(COALESCE(posted_at,collected_at)) AS day,COUNT(*) AS count FROM messages WHERE date(COALESCE(posted_at,collected_at)) IS NOT NULL GROUP BY day ORDER BY day DESC LIMIT 14").fetchall()

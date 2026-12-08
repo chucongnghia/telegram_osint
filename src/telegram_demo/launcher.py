@@ -14,6 +14,7 @@ COMMANDS = {
     "web": ("demo_telegram", "Thu thập Telegram công khai, không cần API"),
     "api": ("demo_telegram_api", "Thu thập/đăng nhập bằng Telegram API"),
     "alerts": ("alerts", "Cảnh báo tin mới cần duyệt qua Telegram/email"),
+    "report": ("report", "Báo cáo định kỳ tuần/tháng (chỉ số liệu tổng hợp)"),
     "watch": ("watch", "Theo dõi dài hạn, dùng chung trạng thái với dashboard"),
     "groups": ("find_private_groups", "Khám phá, tham gia và đọc nhóm kín"),
     "search": ("keyword_usernames", "Tìm username theo từ khoá"),
@@ -30,7 +31,7 @@ COMMANDS = {
     "eval": ("evaluate", "Đánh giá heuristic ngoại tuyến bằng dữ liệu gán nhãn"),
 }
 # Only historical top-level scripts have legacy aliases; users/alerts are new commands.
-LEGACY_ALIASES = {module + ".py": command for command, (module, _) in COMMANDS.items() if command not in {"users", "alerts", "case", "spread"}}
+LEGACY_ALIASES = {module + ".py": command for command, (module, _) in COMMANDS.items() if command not in {"users", "alerts", "case", "spread", "report"}}
 
 
 def main(argv=None) -> int:

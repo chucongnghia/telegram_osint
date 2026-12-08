@@ -2,6 +2,7 @@ import { adminSection } from './accounts.js';
 import { $, $$, LABELS, SOURCE_KINDS, canAdmin, badge, button, check, empty, esc, field, formEnd, icon, info, list, number, panel, selectOptions, state, textInput } from './common.js';
 import { api } from './api.js';
 import { messageTable } from './messages.js';
+import { renderTrends } from './trends.js';
 
 // The chart uses current Jev labels only. Missing, stale and failed results are not labels.
 const LABEL_COLORS = Object.freeze(['#c44e52', '#d97a36', '#b58a17', '#a94f70', '#487fa8', '#31827c', '#7a8793']);
@@ -89,7 +90,7 @@ function sourceDisplay(value) {
 }
 export async function renderOverview(signal) {
   const revision = state.revision, db = state.db;
-  const data = await api('overview', { signal });
+  const [data, trendsPanel] = await Promise.all([api('overview', { signal }), renderTrends(signal)]);
   if (signal?.aborted || revision !== state.revision || db !== state.db) return '';
   if (state.overviewDb !== db) state.overviewSource = '';
   state.overview = data; state.overviewDb = db;
@@ -99,12 +100,12 @@ export async function renderOverview(signal) {
     ['Tổng tin nhắn', counts.messages, 'Đã lưu trong SQLite', 'message'],
     ['Nguồn dữ liệu', counts.entities, 'Kênh, nhóm và hồ sơ đã lưu', 'sources'],
     ['Kết quả Jev', counts.classified, 'Kết quả phân loại đã ghi nhận', 'scan'],
-    ['Cần xem xét', counts.flagged, 'Tín hiệu cần người duyệt · không phải kết luận pháp lý', 'alert'],
+    ['Cần xem xét', counts.flagged, `Heuristic: ${number(counts.flagged_heuristic)} · Jev mới nhất: ${number(counts.flagged_jev)} · có thể trùng nhau`, 'alert'],
   ].map(([label, value, meta, name]) => `<article class="stat-card"><div class="stat-label">${esc(label)}<span class="stat-icon">${icon(name)}</span></div><div class="stat-value">${number(value)}</div><div class="stat-meta">${esc(meta)}</div></article>`).join('');
   const sourcePanel = panel('Nguồn nổi bật', '', `<div class="overview-table-note">8 nguồn có nhiều tin nhất · chọn một nguồn để xem biểu đồ</div>${overviewSourceTable(data)}`, button('Tất cả nguồn', 'overview-source', `data-source-id="" aria-pressed="${!state.overviewSource}"`));
   const chartControls = `<div class="overview-chart-switch" role="group" aria-label="Dạng biểu đồ"><button type="button" data-action="overview-chart" data-chart="bar" aria-pressed="${state.overviewChart === 'bar'}">Biểu đồ cột</button><button type="button" data-action="overview-chart" data-chart="pie" aria-pressed="${state.overviewChart === 'pie'}">Biểu đồ tròn</button></div>`;
   const chartPanel = panel('Phân bố nhãn Jev', '', `<div id="overview-chart-content">${overviewChartMarkup(data)}</div>`, chartControls);
-  return `<div class="section-stack overview-page"><div class="stats-grid">${stats}</div><div id="overview-workspace" class="overview-workspace">${sourcePanel}${chartPanel}</div>${panel('Tin nhắn gần đây', 'Nhãn Jev và điểm heuristic được hiển thị độc lập.', messageTable((data.recent_messages || []).slice(0, 5)), button('Xem tin nhắn', 'messages'))}</div>`;
+  return `<div class="section-stack overview-page"><div class="stats-grid">${stats}</div><div id="overview-workspace" class="overview-workspace">${sourcePanel}${chartPanel}</div>${trendsPanel}${panel('Tin nhắn gần đây', 'Nhãn Jev và điểm heuristic được hiển thị độc lập.', messageTable((data.recent_messages || []).slice(0, 5)), button('Xem tin nhắn', 'messages'))}</div>`;
 }
 export async function renderProfiles(signal) {
   const query = state.params.get('query') || '';

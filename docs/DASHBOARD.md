@@ -19,6 +19,42 @@ python3 main.py dashboard --db data/jev-demo.sqlite3 --port 8766
 
 Server mặc định chỉ lắng nghe `127.0.0.1`. Đây là ứng dụng riêng ở cổng 8765, không thay thế giao diện DeepSeek Harness ở cổng 3080. Dừng server bằng Ctrl+C; các tác vụ con do server tạo cũng được dừng. Đóng tab trình duyệt **không** dừng server.
 
+## Xu hướng
+
+Tổng quan có mục **Xu hướng** cho cả viewer: hai đường SVG biểu diễn số tin
+thu thập và số tin cần xem xét. Mặc định 30 ngày gồm hôm nay (UTC); chọn 7/30/90
+ngày và gộp ngày/tuần, bấm **Xem xu hướng**. Tuần bắt đầu thứ Hai, hai đầu cửa
+sổ có thể là tuần chưa đủ. Mục **Xem số liệu theo kỳ** chứa bảng tương đương
+biểu đồ. Bảng nguồn xếp theo mức tăng tuyệt đối số tin cần xem xét so với kỳ
+trước cùng độ dài; không hiển thị nguồn không tăng. Chip từ/cụm từ hiển thị số
+tin và mức tăng; chọn để mở tìm kiếm tin nhắn với cụm đó.
+
+Thẻ **Cần xem xét** và biểu đồ dùng cùng định nghĩa với hàng đợi **Duyệt**:
+heuristic ≥25 và thuộc nhóm cờ, **HOẶC** nhãn Jev mới nhất thuộc nhóm cờ.
+Thẻ tính cả tin đã duyệt; hai số thành phần heuristic/Jev có thể trùng nhau.
+Theo quy tắc hàng đợi, nhãn Jev mới nhất vẫn tham gia cờ khi văn bản đã sửa;
+biểu đồ phân bố Jev riêng chỉ tính lần thành công khớp văn bản hiện tại.
+Tín hiệu máy cần người rà soát, không phải kết luận pháp lý.
+
+`GET /api/trends?days=30&bucket=day` là route viewer chỉ đọc. Tham số:
+`days` 1–366 (mặc định 30), `since`/`until` ngày hoặc ISO 8601 (UTC nếu thiếu
+múi giờ), `bucket=day|week`, `source` ID nguồn dương, `min_support` 2–10000
+(mặc định 3), `limit` 1–50 (mặc định 10). Cửa sổ `[since, until)` tối đa 366 ngày;
+`until` mặc định 00:00 UTC ngày mai, thiếu `since` thì lùi `days`.
+Tham số lạ/sai trả 400. JSON chứa `totals`, `buckets`, `sources`,
+`rising_sources`, `rising_terms`; các thống kê có collected, flagged,
+flagged_heuristic/flagged_jev, high_risk, mean_score/max_score, jev_labels,
+review_outcomes, reviewed/confirmed_rate, deleted/edited. Không trả nội dung tin.
+
+Trục thời gian dùng thời điểm thu thập, dự phòng thời điểm đăng. Điểm, nhãn,
+lượt duyệt là kết quả mới nhất hiện tại trong nhóm tin của kỳ, không tái dựng
+lịch sử quyết định; tỷ lệ confirmed / tất cả tin đã duyệt là đại diện precision.
+Các ngày không có tin được điền 0. Schema cũ thiếu cột sửa/xóa thì tính 0.
+Từ/cụm từ tăng dùng số tin chứa token/bigram (không đếm lặp trong một tin),
+chuẩn hóa Unicode/chữ thường, loại URL, mention, số, username đã biết, token
+chứa chữ số/gạch dưới và từ chức năng tiếng Việt. Chỉ lấy mức tăng dương đủ
+ngưỡng support. Dữ liệu thu thập không đầy đủ có thể làm thay đổi thứ hạng.
+
 ## Tài khoản và phân quyền
 
 Tạo admin đầu tiên bằng CLI (nhập mật khẩu hai lần, tối thiểu 10 ký tự):

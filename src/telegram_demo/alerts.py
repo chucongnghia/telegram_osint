@@ -366,6 +366,23 @@ class AlertDispatcher:
                 conn.execute('UPDATE alert_state SET cursor_message_id=? WHERE db_name=?', (newest, db_name))
             return {'queued': accepted, **self._deliver(conn, now)}
 
+    def send_summary(self, text):
+        """Deliver an explicitly requested report through the same lease/outbox/cap."""
+        if not self.config['enabled'] or not self._targets():
+            return {'configured': False}
+        if not self.acquire():
+            return {'locked': True}
+        now = self.clock()
+        parts = [text[offset:offset + 3500] for offset in range(0, len(text), 3500)]
+        with closing(self._connect()) as conn:
+            with conn:
+                used = conn.execute('SELECT COUNT(*) FROM alert_batches WHERE created_at>?', (now - 3600,)).fetchone()[0]
+                if used + len(parts) > self.config['hourly_cap']:
+                    return {'capped': True}
+                for part in parts:
+                    self._batch(conn, '__report__', None, part, now)
+            return self._deliver(conn, now)
+
     def test(self):
         if not self.acquire():
             return {'locked': True}

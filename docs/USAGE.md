@@ -80,6 +80,53 @@ nhiều hoặc ghép các mẫu thông báo giống nhau. Bỏ URL/số làm m�
 Thu thập không đầy đủ ảnh hưởng nguồn đầu tiên và thời gian lan truyền. Đây là
 **đầu mối cho người duyệt**, không phải bằng chứng về phối hợp hay chiến dịch.
 
+## Báo cáo định kỳ
+
+```bash
+python3 main.py report --db data/telegram.sqlite3 --period week --out reports/tuan.md
+python3 main.py report --db data/telegram.sqlite3 --period month --end 2026-12-01 --out reports/thang.html
+python3 main.py report --db data/telegram.sqlite3 --period week --format md --send
+```
+
+`--end YYYY-MM-DD` là mốc kết thúc **không bao gồm**, UTC; mặc định hôm nay
+(chỉ tính các ngày đã hoàn thành). `week` lùi 7 ngày; `month` lùi một tháng lịch,
+chặn ngày cuối tháng nếu cần. Ví dụ `--period month --end 2026-12-01` lấy tháng 11.
+Không có `--out` thì in ra stdout. Định dạng suy từ đuôi `.md`/`.html`, hoặc đặt
+`--format md|html`. File được thay thế nguyên tử với quyền **0600**; HTML tự chứa
+CSS, không có script. Database thu thập chỉ đọc, không nâng cấp schema cũ.
+
+Báo cáo gồm tổng tin, cờ cần xem xét, nguy cơ cao (điểm ≥60), điểm trung bình/cao
+nhất, phân bố Jev, kết quả duyệt và tỷ lệ xác nhận trong số tin đã duyệt,
+nguồn tăng và từ/cụm từ tăng so với cửa sổ trước **cùng độ dài**. Chỉ có số đếm,
+thống kê và tần suất từ/cụm từ; không trích nội dung tin, ghi chú, danh tính người
+duyệt hoặc dữ liệu cá nhân. Nguồn dùng ID nội bộ, bỏ nguồn loại user/bot.
+Nếu schema có hồ sơ, tính hồ sơ mở mới và hồ sơ có sự kiện đóng trong kỳ;
+nếu kho `data/dashboard.sqlite3` có watch, bổ sung số trạng thái hiện tại
+(không khởi động watch, không xuất lỗi nguyên văn hay tin cuối).
+
+Thời gian thống kê là `collected_at`, dự phòng `posted_at`. Các chỉ số dùng
+phân tích và lượt duyệt **mới nhất hiện tại** cho nhóm tin thu thập trong kỳ;
+không phải ảnh chụp quyết định tại thời điểm kết thúc kỳ. Tỷ lệ xác nhận =
+confirmed / tất cả tin có lượt duyệt mới nhất (bao gồm needs_more_info,
+escalated, dismissed); chưa duyệt thì không có tỷ lệ. Đây là đại diện precision,
+không phải độ chính xác trên mọi tin. Thiếu cột sửa/xóa tính 0; chưa có điểm
+không tham gia trung bình. Từ/cụm từ tính số tin chứa chúng, cần ≥3 tin, bỏ từ
+chức năng tiếng Việt, URL, @mention, số, token định danh và username đã biết.
+
+`--send` chỉ gửi khi alerts đã bật và có người nhận email/Telegram hợp lệ
+theo cấu hình `alerts config`. Luôn gửi bản Markdown, kể cả xuất HTML;
+dùng lại transport, outbox, khóa dispatcher, giới hạn giờ và retry của alerts.
+Yêu cầu/kết quả gửi được ghi audit (`report_send_requested`, `report_send`);
+không có `--send` thì không gửi mạng và không ghi kho trạng thái. Không bật
+`include_snippet` cho báo cáo: tùy chọn này chỉ áp dụng cho cảnh báo tin.
+Lỗi gửi/khóa/giới hạn giờ trả mã thoát 1, file báo cáo đã tạo vẫn được giữ.
+
+Ví dụ cron 08:00 thứ Hai theo múi giờ máy chủ (ngày báo cáo vẫn theo UTC):
+
+```cron
+0 8 * * 1 cd /home/kali/recon/demo && /usr/bin/python3 main.py report --db data/telegram.sqlite3 --period week --out reports/tuan.md >> /tmp/telegram-report.log 2>&1
+```
+
 ## Theo dõi dài hạn (watch)
 
 `python3 main.py watch` dùng cùng WatchManager và kho trạng thái

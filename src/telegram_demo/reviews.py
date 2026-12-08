@@ -79,13 +79,18 @@ def _joins(conn):
     joins = """ FROM messages m
         LEFT JOIN analyses a ON a.message_id=m.id AND a.run_id=(
             SELECT MAX(a2.run_id) FROM analyses a2 WHERE a2.message_id=m.id)"""
+    columns = {row[1] for row in conn.execute('PRAGMA table_info(analyses)')}
+    if not columns:
+        joins = ' FROM messages m LEFT JOIN (SELECT NULL AS score,NULL AS category,NULL AS analysis_json) a ON 0'
+    elif 'analysis_json' not in columns:
+        joins = joins.replace('LEFT JOIN analyses a', 'LEFT JOIN (SELECT *,NULL AS analysis_json FROM analyses) a')
     if 'message_classifications' in tables:
         joins += """ LEFT JOIN message_classifications c ON c.id=(
             SELECT MAX(c2.id) FROM message_classifications c2 WHERE c2.message_row_id=m.id)"""
     return joins, 'message_classifications' in tables
 
 
-def _flagged(has_classifications):
+def _heuristic_flagged():
     # Prefer the canonical analysis keys, as analyzer.analysis_category does.
     # Older snapshots may have only a display name in analyses.category.
     labels = sorted(label for label in incitement.LABELS
@@ -97,10 +102,37 @@ def _flagged(has_classifications):
         ELSE a.category END"""
     sql = '(a.score>=? AND (' + category + ') IN (' + ','.join('?' for _ in categories) + '))'
     args = [incitement.THRESHOLD_SUSPICIOUS, *categories]
-    if has_classifications:
-        sql = '(' + sql + ' OR c.label IN (' + ','.join('?' for _ in labels) + '))'
-        args.extend(labels)
     return sql, args
+
+
+def _jev_flagged(has_classifications):
+    labels = sorted(incitement.FLAGGED_LABELS)
+    return (('c.label IN (' + ','.join('?' for _ in labels) + ')', labels)
+            if has_classifications else ('0', []))
+
+
+def _flagged(has_classifications):
+    heuristic, args = _heuristic_flagged()
+    jev, labels = _jev_flagged(has_classifications)
+    return f'({heuristic} OR {jev})', args + labels
+
+
+def flagged_counts(conn):
+    """Same latest machine decisions as the queue, including reviewed messages.
+
+    Breakdowns overlap: a message can be flagged by both heuristic and Jev.
+    As in the queue, the latest Jev label is used regardless of input staleness.
+    """
+    joins, has_classifications = _joins(conn)
+    expressions, args = [], []
+    for name, (sql, values) in (
+            ('flagged', _flagged(has_classifications)),
+            ('flagged_heuristic', _heuristic_flagged()),
+            ('flagged_jev', _jev_flagged(has_classifications))):
+        expressions.append(f'COALESCE(SUM(CASE WHEN {sql} THEN 1 ELSE 0 END),0) AS {name}')
+        args.extend(values)
+    row = conn.execute('SELECT ' + ','.join(expressions) + joins, args).fetchone()
+    return dict(zip(('flagged', 'flagged_heuristic', 'flagged_jev'), row))
 
 
 def queue_query(conn, *, status='pending', entity_id=None, min_score=None):

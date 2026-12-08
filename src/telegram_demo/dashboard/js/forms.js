@@ -27,6 +27,9 @@ export async function submitForm(event) {
   const kind = form.dataset.form;
   if (!formAllowed(kind)) { toast('Tài khoản không đủ quyền.', true); return; }
   const params = values(form);
+  if (kind === 'trends-filter') {
+    await navigate('overview', { days: params.days, bucket: params.bucket }); return;
+  }
   if (await accountForm(form, params)) return;
   if (await caseForm(form, params)) return;
   if (await spreadForm(form, params)) return;

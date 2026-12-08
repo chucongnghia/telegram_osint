@@ -1052,3 +1052,14 @@ body { letter-spacing: 0; }
 .spread-edges > path:hover { stroke: var(--md-primary); opacity: 1; }
 .spread-edge-table caption { text-align: left; padding: 16px 0; color: var(--md-ink); }
 .spread-edge-table td { overflow-wrap: anywhere; }
+/* Trends reuse the Material palette and the overview's dependency-free SVG. */
+.trends-chart { width: 100%; min-width: 560px; max-height: 360px; font: 12px system-ui, sans-serif; color: var(--md-ink); }
+.trends-chart text { fill: currentColor; }
+.trends-chart polyline { fill: none; stroke-width: 2.5; stroke-linejoin: round; }
+.trends-collected { stroke: var(--md-primary); fill: var(--md-primary); }
+.trends-flagged { stroke: var(--md-danger); fill: var(--md-danger); }
+.trends-chart polyline.trends-flagged { stroke-dasharray: 6 3; }
+.trends-key-collected { color: var(--md-primary); }
+.trends-key-flagged { color: var(--md-danger); }
+.trends-legend, .trends-terms { display: flex; flex-wrap: wrap; gap: 12px; }
+.trends-terms .btn { white-space: normal; min-height: 44px; max-width: 100%; overflow-wrap: anywhere; flex-wrap: wrap; }

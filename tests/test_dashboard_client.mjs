@@ -86,6 +86,7 @@ const message = {
   classification_model: hostile, score: 29, level: 'High-risk', url: 'javascript:alert(1)',
 };
 const fixtures = {
+  trends: { since: '2026-11-01', until: '2026-12-01', buckets: [], rising_sources: [], rising_terms: [], min_support: 3 },
   reviews: { items: [], total: 0, all_total: 3, offset: 0, review_stats: { pending: 0 }, reviews_supported: true },
   bootstrap: {
     token: 'fixture-dashboard-token', databases: [{ name: 'fixture.db', label: hostile }],
@@ -173,7 +174,7 @@ vm.runInContext(source.replace(/^export (?=(?:async )?function|const|let|class)/
     jobDetail, jobParamsShort, jobsMarkup, submitForm, schedulePoll, stopPoll, sourceDisplay, messageSourceSelect,
     syncFormOptions, syncVisionForm, handleAction, sourceCollectHandle, sourceCollectLimit, sourceCollectParams, sourcesRows,
     needsClassification, classifyMessageParams,
-    overviewLabelValues, labelBarChart, labelPieChart, overviewChartMarkup, overviewSourceTable, updateOverviewChart,
+    overviewLabelValues, labelBarChart, labelPieChart, overviewChartMarkup, overviewSourceTable, updateOverviewChart, trendsMarkup, renderTrends,
     addCollectSources, applyCollectLimit, collectFields, collectLimit, sourceKindLabel, startSelectedCollection,
     collectRangeParams, collectRangeLabel, collectSourcesPanel,
     telegramApiPanel, telegramApiStatus, loadSourceResults, jobResultTarget, firstChannel,
@@ -2626,3 +2627,35 @@ const beforeStaleSpread = nodes.get('#drawer-content').innerHTML;
 await client.spreadAction('spread-cluster', { dataset: { id: '1' } });
 assert.equal(nodes.get('#drawer-content').innerHTML, beforeStaleSpread, 'stale database actions do not reuse cluster evidence');
 console.log('PASS source propagation clusters/graph, escaped text, timeline links, sortable SVG fallback, top-50 limit, viewer filters, old schema and atomic case batch');
+
+// Overview trends: viewer filters, CSP-safe SVG, accessible figures and search links.
+{
+  const saved = { trends: fixtures.trends, view: client.state.view, params: client.state.params, db: client.state.db, me: client.state.me };
+  client.state.view = 'overview'; client.state.db = 'fixture.db';
+  client.state.me = { role: 'viewer', username: 'reader' };
+  client.state.params = new URLSearchParams('days=90&bucket=week');
+  fixtures.trends = { since: '2026-09-10', until: '2026-12-09', min_support: 3,
+    buckets: [{ day: '2026-12-07', collected: 10, flagged: 4 }, { day: '2026-12-08', collected: 0, flagged: 0 }],
+    rising_sources: [{ source: 1, title: hostile, previous_flagged: 1, flagged: 4, growth: 3 }],
+    rising_terms: [{ term: hostile, current: 3, previous: 0, growth: 3 }, { term: 'tấn công', current: 4, previous: 1, growth: 3 }] };
+  const html = await client.renderOverview();
+  assert(html.includes('Xu hướng') && html.includes('data-form="trends-filter"'));
+  assert(html.includes('value="90" selected') && html.includes('value="week" selected'));
+  assert(html.includes('trends-chart') && html.includes('<polyline') && html.includes('Xem số liệu theo kỳ'));
+  assert(!html.includes(hostile) && html.includes('&lt;script'), 'terms, source titles and tooltips escape hostile data');
+  const markup = client.trendsMarkup(fixtures.trends);
+  assert(!/on(?:click|load)=|style=|<script/.test(markup), 'new charts require no inline handlers, CSS or script');
+  assert(markup.includes('#messages?query=' + encodeURIComponent('tấn công')), 'terms link to message search');
+  assert(markup.includes('trends-desc') && markup.includes('<caption>') && markup.includes('<th scope="row">2026-12-07'));
+  assert(requests.some(req => req.url.pathname === '/api/trends' && req.url.searchParams.get('days') === '90' && req.url.searchParams.get('bucket') === 'week'));
+  assert(client.formAllowed('trends-filter'), 'viewer can select trend windows');
+  const trendForm = form('trends-filter', [['days', '7'], ['bucket', 'day']]);
+  await client.submitForm({ target: trendForm, preventDefault() {} });
+  assert.equal(location.hash, '#overview?days=7&bucket=day');
+  const emptyTrends = client.trendsMarkup({ buckets: [{ day: '2026-12-08', collected: 0, flagged: 0 }] });
+  assert(!/NaN|Infinity/.test(emptyTrends) && emptyTrends.includes('Chưa có nguồn tăng'));
+  assert(emptyTrends.includes('Chưa có từ/cụm từ tăng'));
+  fixtures.trends = saved.trends; client.state.view = saved.view; client.state.params = saved.params;
+  client.state.db = saved.db; client.state.me = saved.me;
+}
+console.log('PASS trends SVG, zero states, accessible tables, escaping, search chips and viewer window/bucket submission');
