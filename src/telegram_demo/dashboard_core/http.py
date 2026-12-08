@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import ipaddress
+import hashlib
 import json
 import mimetypes
 import os
@@ -14,6 +15,31 @@ from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from .common import CSP, DashboardError, MAX_BODY, MEDIA_TYPES, VIDEO_TYPES, _integer
+from .accounts import ROLES, verify_password
+
+
+# One authorization table for all HTTP routes. Unlisted routes require admin.
+# HEAD has exactly the same permission as GET.
+ROUTE_ROLES = (
+    ("GET", r"/", "viewer"),
+    ("GET", r"/(?:index\.html|style\.css|logo\.svg|favicon\.ico|app\.js|shell\.js|entrance\.js|js/[^?]+|assets/[^?]+)", "viewer"),
+    ("GET", r"/api/(?:bootstrap|me|watches|jobs|media|message-media|overview|reviews|message|messages|sources|search-results|runs|profiles|images|videos)", "viewer"),
+    ("GET", r"/api/jobs/[a-f0-9]{32}", "viewer"),
+    ("GET", r"/api/messages/[1-9][0-9]{0,12}", "viewer"),
+    ("GET", r"/api/(?:audit|users)", "admin"),
+    ("POST", r"/logout", "viewer"),
+    ("POST", r"/api/review", "reviewer"),
+    ("POST", r"/api/(?:settings|watches|jobs|delete-source|delete-message|users)", "admin"),
+    ("POST", r"/api/watches/[a-f0-9]{32}/(?:pause|resume|delete)", "admin"),
+    ("POST", r"/api/jobs/[a-f0-9]{32}/cancel", "admin"),
+    ("POST", r"/api/users/[1-9][0-9]*/(?:set-role|disable|enable|reset-password)", "admin"),
+)
+
+
+def minimum_role(method, route):
+    method = "GET" if method == "HEAD" else method
+    return next((role for verb, pattern, role in ROUTE_ROLES
+                 if method == verb and re.fullmatch(pattern, route)), "admin")
 
 
 class HttpMixin:
@@ -72,7 +98,7 @@ class HttpMixin:
                 # literal is accepted, while a domain name still needs the allowlist.
                 if value not in hosts and not (app._share_key and ip_literal):
                     raise DashboardError("Host không thuộc dashboard.", "forbidden_host", 403)
-                if self.path.startswith("/api"):
+                if self.path.startswith("/api") or urlsplit(self.path).path in ("/login", "/logout"):
                     origins = self.headers.get_all("Origin", [])
                     if len(origins) > 1 or origins and origins[0].lower() not in {"http://" + host for host in hosts}:
                         raise DashboardError("Origin không được phép.", "forbidden_origin", 403)
@@ -82,6 +108,23 @@ class HttpMixin:
                         tokens = self.headers.get_all("X-Dashboard-Token", [])
                         if len(tokens) != 1 or not secrets.compare_digest(tokens[0], self.server.dashboard_token):
                             raise DashboardError("Thiếu token dashboard hợp lệ.", "csrf", 403)
+
+            def _authorize(self, route):
+                if app.accounts_enabled:
+                    user = getattr(self, "dashboard_user", None)
+                    if not user:
+                        raise DashboardError("Cần đăng nhập.", "unauthorized", 401)
+                    if ROLES[user["role"]] < ROLES[minimum_role(self.command, route)]:
+                        raise DashboardError("Tài khoản không đủ quyền.", "forbidden", 403)
+
+            def _cookie(self, name):
+                values = [part.strip().partition("=")[2] for part in self.headers.get("Cookie", "").split(";")
+                          if part.strip().partition("=")[0] == name]
+                return values[0] if len(values) == 1 else ""
+
+            def _audited_reply(self, result, action, target="", detail=None):
+                app._audit(self, action, target, detail)
+                self._reply(result)
 
             def _query(self):
                 if len(self.path) > 4096:
@@ -99,6 +142,9 @@ class HttpMixin:
                     raise DashboardError("Cần path media tương đối.")
                 path = app.media_path(query["path"])
                 with path.open("rb") as stream:
+                    # Raw media paths may contain private names; use an opaque ID.
+                    app._audit(self, "media_access", hashlib.sha256(query["path"].encode()).hexdigest(),
+                               {"kind": "video" if path.suffix.lower() in VIDEO_TYPES else "image"})
                     size = os.fstat(stream.fileno()).st_size
                     start, end, status, extra = 0, size - 1, 200, {}
                     if path.suffix.lower() in VIDEO_TYPES:
@@ -135,7 +181,21 @@ class HttpMixin:
             def _get(self):
                 self._guard()
                 route, q = self._query()
-                if route == "/api/bootstrap":
+                self._authorize(route)
+                if route == "/api/me":
+                    user = getattr(self, "dashboard_user", None) or {}
+                    self._reply({"username": user.get("username"), "role": user.get("role", "admin"),
+                                 "accounts_enabled": app.accounts_enabled})
+                elif route == "/api/users":
+                    if q:
+                        raise DashboardError("Danh sách tài khoản không nhận tham số.")
+                    self._reply({"items": app._accounts.users()})
+                elif route == "/api/audit":
+                    if set(q) - {"limit", "offset", "username", "action"}:
+                        raise DashboardError("Tham số audit không hợp lệ.")
+                    self._reply({"items": app._accounts.audit_rows(int(q.get("limit", 100)), int(q.get("offset", 0)),
+                                                                  q.get("username"), q.get("action"))})
+                elif route == "/api/bootstrap":
                     self._reply(app.bootstrap(self.server.dashboard_token))
                 elif route == "/api/watches":
                     if set(q) != {"db"}:
@@ -152,7 +212,7 @@ class HttpMixin:
                         raise DashboardError("Cần ID tin nhắn hợp lệ và kind image/video nếu chọn phần.")
                     with app.read_db(q.get("db")) as conn:
                         result = app.message_media(conn, int(q["id"]), kind=q.get("kind"))
-                    self._reply(result)
+                    self._audited_reply(result, "media_access", q["id"], {"kind": result["kind"]})
                 elif route.startswith("/api/"):
                     with app.read_db(q.pop("db", None)) as conn:
                         if route == "/api/overview":
@@ -172,6 +232,7 @@ class HttpMixin:
                             if set(q) != {'id'} or not re.fullmatch(r'[1-9][0-9]{0,12}', q.get('id', '')):
                                 raise DashboardError('Cần ID tin nhắn hợp lệ.')
                             result = app.message_detail(conn, int(q['id']))
+                            app._audit(self, "message_view", q['id'])
                         elif route == "/api/messages":
                             if q.pop("ids_only", "") == "1":
                                 result = app.message_ids(conn, q.get("query", ""), q.get("label", ""), q.get("level", ""), q.get("username", ""), q.get("ids", ""), q.get("source", ""), kind=q.get("kind", ""))
@@ -183,6 +244,7 @@ class HttpMixin:
                                 result = app.messages(conn, q.get("query", ""), q.get("label", ""), q.get("level", ""), limit, offset, q.get("username", ""), q.get("ids", ""), q.get("source", ""), q.get("kind", ""))
                         elif re.fullmatch(r"/api/messages/[1-9][0-9]{0,12}", route):
                             result = app.message_detail(conn, int(route.rsplit("/", 1)[1]))
+                            app._audit(self, "message_view", route.rsplit("/", 1)[1])
                         elif route == "/api/sources":
                             items = app.sources(conn)
                             result = {"items": items, "total": conn.execute("SELECT COUNT(*) FROM entities").fetchone()[0]}
@@ -229,6 +291,13 @@ class HttpMixin:
             def _post(self):
                 self._guard(mutation=True)
                 route, q = self._query()
+                self._authorize(route)
+                if route == "/logout":
+                    app._accounts.logout(self._cookie("dashboard_session"))
+                    app._audit(self, "logout")
+                    self._headers(200, "application/json", 2, {"Set-Cookie": "dashboard_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0"})
+                    self.wfile.write(b"{}")
+                    return
                 if q or self.headers.get("Transfer-Encoding") or self.headers.get_content_type() != "application/json":
                     raise DashboardError("Cần JSON, không nhận query hoặc transfer encoding.")
                 lengths = self.headers.get_all("Content-Length", [])
@@ -247,23 +316,45 @@ class HttpMixin:
                 except (ValueError, UnicodeError, RecursionError):
                     raise DashboardError("JSON không hợp lệ.") from None
                 if route == "/api/settings":
-                    self._reply(app.settings(data))
+                    self._audited_reply(app.settings(data), "settings_change", "", {"keys": sorted(data)})
                 elif route == "/api/watches":
-                    self._reply(app.create_watch(data))
+                    result = app.create_watch(data)
+                    self._audited_reply(result, "watch_create", result["watch"]["id"])
                 elif re.fullmatch(r"/api/watches/[a-f0-9]{32}/(?:pause|resume|delete)", route):
-                    self._reply(app.change_watch(route.split("/")[3], route.rsplit("/", 1)[1], data))
+                    watch_id, action = route.split("/")[3], route.rsplit("/", 1)[1]
+                    self._audited_reply(app.change_watch(watch_id, action, data), "watch_" + action, watch_id)
                 elif route == "/api/jobs":
-                    self._reply({"job": app.submit(data)}, 200)
+                    job = app.submit(data)
+                    detail = {"kind": job["kind"], "db": job["params"]["db"]}
+                    app._audit(self, "job_submit", job["id"], detail)
+                    if job["kind"] in ("db_backup", "db_export"):
+                        app._audit(self, "backup" if job["kind"] == "db_backup" else "export", job["id"], detail)
+                    self._reply({"job": job})
                 elif route == "/api/delete-source":
-                    self._reply(app.delete_source(data))
+                    self._audited_reply(app.delete_source(data), "delete_source", data["entity_id"])
                 elif route == "/api/delete-message":
-                    self._reply(app.delete_message(data))
+                    self._audited_reply(app.delete_message(data), "delete_message", data["id"])
                 elif route == '/api/review':
-                    self._reply(app.add_review(data, request=self))
+                    self._audited_reply(app.add_review(data, request=self), "review", data["message_id"], {"status": data["status"]})
+                elif route == "/api/users":
+                    if not isinstance(data, dict) or set(data) != {"username", "password", "role"}:
+                        raise DashboardError("Tạo tài khoản cần username, password, role.")
+                    self._reply({"user": app._accounts.add(data["username"], data["password"], data["role"],
+                                actor=getattr(self, "dashboard_user", None), client=self.client_address[0])})
+                elif re.fullmatch(r"/api/users/[1-9][0-9]*/(?:set-role|disable|enable|reset-password)", route):
+                    user_id, action = int(route.split("/")[3]), route.rsplit("/", 1)[1]
+                    field = {"set-role": "role", "reset-password": "password"}.get(action)
+                    if not isinstance(data, dict) or set(data) != ({field} if field else set()):
+                        raise DashboardError("Thông tin thay đổi tài khoản không hợp lệ.")
+                    user = next((u for u in app._accounts.users() if u["id"] == user_id), None)
+                    if not user:
+                        raise DashboardError("Không tìm thấy tài khoản.", "not_found", 404)
+                    self._reply({"user": app._accounts.change(user["username"], action, data.get(field),
+                                actor=getattr(self, "dashboard_user", None), client=self.client_address[0])})
                 elif re.fullmatch(r"/api/jobs/[a-f0-9]{32}/cancel", route):
                     if data != {}:
                         raise DashboardError("Huỷ tác vụ nhận object rỗng.")
-                    self._reply(app.cancel(route.split("/")[3]))
+                    self._audited_reply(app.cancel(route.split("/")[3]), "job_cancel", route.split("/")[3])
                 else:
                     raise DashboardError("Không tìm thấy API.", "not_found", 404)
 
@@ -279,6 +370,19 @@ class HttpMixin:
                     self._reply({"error": "Không xử lý được yêu cầu; dữ liệu hoặc đường dẫn không hợp lệ.", "code": "invalid_input"}, 400)
 
             def _share_gate(self):
+                if app.accounts_enabled:
+                    self._guard()
+                    self.dashboard_user = app._accounts.session(self._cookie("dashboard_session"))
+                    if self.dashboard_user:
+                        return True
+                    if urlsplit(self.path).path.startswith("/api/"):
+                        self._reply({"error": "Cần đăng nhập.", "code": "unauthorized"}, 401)
+                    else:
+                        status, body = _login_page(401, accounts=True)
+                        self._headers(status, "text/html; charset=utf-8", len(body))
+                        if self.command != "HEAD":
+                            self.wfile.write(body)
+                    return False
                 if app._share_key is None or ds.loopback_client(self.client_address[0]):
                     return True
                 decision = app._access(self)
@@ -291,6 +395,8 @@ class HttpMixin:
                 return False
 
             def _login(self):
+                if app.accounts_enabled:
+                    return self._account_login()
                 parsed = urlsplit(self.path)
                 if parsed.path != "/login":
                     return self._share_gate() and self._run(self._post)
@@ -316,6 +422,8 @@ class HttpMixin:
                     else:
                         app._login_failures.setdefault(address, []).append(time.monotonic())
                         status = 401
+                self.dashboard_user = {"username": "unknown", "role": ""}
+                app._audit(self, "login_ok" if status == 302 else "login_failed")
                 if status == 429:
                     body = "Quá nhiều lần thử; chờ vài phút rồi thử lại.".encode()
                     self._headers(429, "text/plain; charset=utf-8", len(body))
@@ -333,23 +441,80 @@ class HttpMixin:
                 self._headers(status, "text/html; charset=utf-8", len(page))
                 self.wfile.write(page)
 
+            def _account_login(self):
+                self._guard()
+                route, q = self._query()
+                if route != "/login" or q or self.headers.get("Transfer-Encoding") or self.headers.get_content_type() != "application/x-www-form-urlencoded":
+                    raise DashboardError("Cần form đăng nhập hợp lệ.")
+                lengths = self.headers.get_all("Content-Length", [])
+                if len(lengths) != 1 or not lengths[0].isdigit() or not 0 < int(lengths[0]) <= 2048:
+                    raise DashboardError("Form đăng nhập quá lớn hoặc không hợp lệ.")
+                form = parse_qs(self.rfile.read(int(lengths[0])).decode("utf-8", "replace"), keep_blank_values=True, max_num_fields=4)
+                if set(form) != {"username", "password"} or any(len(v) != 1 for v in form.values()):
+                    raise DashboardError("Cần username và password.")
+                username, password = form["username"][0], form["password"][0]
+                address, normalized = self.client_address[0], username.lower()
+                with app._login_lock:
+                    allowed = app._allow_login_attempt(address)
+                    now = ds.time.monotonic()
+                    for name, failures in list(app._username_login_failures.items()):
+                        failures = [at for at in failures if now - at < 600]
+                        if failures:
+                            app._username_login_failures[name] = failures
+                        else:
+                            del app._username_login_failures[name]
+                    allowed = allowed and len(app._username_login_failures.get(normalized, [])) < 10
+                    user = app._accounts.user(username)
+                    status = 429 if not allowed else 401
+                    token = None
+                    if allowed:
+                        # A dummy scrypt also runs for unknown users; errors stay generic.
+                        encoded = user["password_hash"] if user else app._dummy_password_hash
+                        valid = verify_password(password, encoded)
+                        if valid and user and not user["disabled"]:
+                            try:
+                                token = app._accounts.new_session(user)
+                            except DashboardError:
+                                pass  # A concurrent disable/reset invalidated the credentials.
+                        if token:
+                            app._login_failures.pop(address, None)
+                            app._username_login_failures.pop(normalized, None)
+                            status = 302
+                        else:
+                            app._login_failures.setdefault(address, []).append(now)
+                            app._username_login_failures.setdefault(normalized, []).append(now)
+                    self.dashboard_user = {"username": user["username"], "role": user["role"]} if user else {"username": "unknown", "role": ""}
+                    app._audit(self, "login_ok" if token else "login_failed")
+                if token:
+                    self._headers(302, "text/plain", 0, {"Location": "/", "Set-Cookie":
+                                  f"dashboard_session={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=604800"})
+                else:
+                    status, page = _login_page(status, accounts=True)
+                    self._headers(status, "text/html; charset=utf-8", len(page))
+                    self.wfile.write(page)
+
             def do_GET(self):
-                if not self._share_gate():
-                    return
-                self._run(self._get)
+                def get():
+                    if app.accounts_enabled and urlsplit(self.path).path == "/login":
+                        self._guard()
+                        status, page = _login_page(200, accounts=True)
+                        self._headers(status, "text/html; charset=utf-8", len(page))
+                        if self.command != "HEAD":
+                            self.wfile.write(page)
+                    elif self._share_gate():
+                        self._get()
+                self._run(get)
 
             def do_HEAD(self):
-                if not self._share_gate():
-                    return
-                self._run(self._get)
+                self.do_GET()
 
             def do_POST(self):
+                if app.accounts_enabled and urlsplit(self.path).path == "/login":
+                    return self._run(self._account_login)
                 if (app._share_key is not None and not ds.loopback_client(self.client_address[0])
                         and urlsplit(self.path).path == "/login"):
                     return self._login()
-                if not self._share_gate():
-                    return
-                self._run(self._post)
+                self._run(lambda: self._share_gate() and self._post())
 
             def do_OPTIONS(self):
                 self._run(lambda: (_ for _ in ()).throw(DashboardError("Không bật CORS.", "forbidden", 403)))
@@ -399,7 +564,7 @@ class HttpMixin:
         return ("login", 401)
 
 
-def _login_page(status=401):
+def _login_page(status=401, accounts=False):
     body = (
         "<!doctype html><html lang=\"vi\"><head><meta charset=\"utf-8\">"
         "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
@@ -413,4 +578,13 @@ def _login_page(status=401):
         "<p class=\"muted\">Chỉ chia sẻ khóa với người bạn tin cậy; dashboard dùng được phiên Telegram của bạn.</p>"
         "</main></body></html>"
     ).encode("utf-8")
+    if accounts:
+        body = ("<!doctype html><html lang=\"vi\"><head><meta charset=\"utf-8\">"
+                "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+                "<title>Đăng nhập dashboard</title></head><body><main><h1>Đăng nhập dashboard</h1>"
+                + ("<p>Thông tin đăng nhập không hợp lệ hoặc đã thử quá nhiều lần. Vui lòng thử lại sau.</p>" if status in (401, 429) else "")
+                + "<form method=\"post\" action=\"/login\"><label>Tên tài khoản "
+                "<input name=\"username\" autocomplete=\"username\" required maxlength=\"64\"></label>"
+                "<label>Mật khẩu <input name=\"password\" type=\"password\" autocomplete=\"current-password\" required></label>"
+                "<button type=\"submit\">Đăng nhập</button></form></main></body></html>").encode()
     return status, body

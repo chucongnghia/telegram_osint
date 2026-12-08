@@ -146,7 +146,7 @@ class SettingsMixin:
                 "api_configured": api_id is not None, "api_id": api_id}
 
     def bootstrap(self, token):
-        return {"token": token, "labels_vi": LABELS_VI, "databases": [{"name": name, "label": name} for name in self.databases()],
+        return {"token": token, "accounts_enabled": self.accounts_enabled, "labels_vi": LABELS_VI, "databases": [{"name": name, "label": name} for name in self.databases()],
                 "active_database": self.db_path.name, "config": self.config(), "version": "1.0", "jobs": self.jobs()}
 
     def settings(self, data):

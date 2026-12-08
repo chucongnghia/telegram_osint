@@ -12,15 +12,22 @@ from .common import DashboardError, _integer, _text
 
 
 def _reviewer_for(request, body):
-    """Client identity for now; replace here with the authenticated account."""
+    """Authenticated accounts always own their review identity."""
+    user = getattr(request, 'dashboard_user', None)
+    if user:
+        return user['username']
     return reviews.validate_review(status='confirmed', reviewer=body.get('reviewer'))
 
 
 class DatabaseMixin:
     def add_review(self, data, request=None):
-        required = {'db', 'message_id', 'status', 'reviewer'}
+        required = {'db', 'message_id', 'status'}
+        if self.accounts_enabled and not getattr(request, 'dashboard_user', None):
+            raise DashboardError('Cần đăng nhập để duyệt tin.', 'unauthorized', 401)
+        if not self.accounts_enabled:
+            required.add('reviewer')
         if (not isinstance(data, dict) or not required <= set(data) or
-                set(data) - (required | {'label', 'flag', 'note'})):
+                set(data) - (required | {'reviewer', 'label', 'flag', 'note'})):
             raise DashboardError('Duyệt tin cần db, message_id, status, reviewer; chỉ nhận thêm label, flag, note.')
         name = _text(data['db'], 'database', 160, True)
         message_id = _integer(data['message_id'], 'message_id', 1, 2**62)

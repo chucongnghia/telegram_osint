@@ -19,7 +19,73 @@ python3 main.py dashboard --db data/jev-demo.sqlite3 --port 8766
 
 Server mặc định chỉ lắng nghe `127.0.0.1`. Đây là ứng dụng riêng ở cổng 8765, không thay thế giao diện DeepSeek Harness ở cổng 3080. Dừng server bằng Ctrl+C; các tác vụ con do server tạo cũng được dừng. Đóng tab trình duyệt **không** dừng server.
 
-### Chia sẻ trong mạng WiFi/LAN
+## Tài khoản và phân quyền
+
+Tạo admin đầu tiên bằng CLI (nhập mật khẩu hai lần, tối thiểu 10 ký tự):
+
+```bash
+python3 main.py users add admin --role admin
+python3 main.py users add analyst --role reviewer
+python3 main.py users add reader --role viewer
+python3 main.py users list
+```
+
+Khi có ít nhất một admin không bị vô hiệu hóa, **mọi kết nối, kể cả loopback,
+phải đăng nhập bằng tên tài khoản và mật khẩu** qua form POST `/login`.
+`--share`/`--share-key` vẫn được chấp nhận để mở địa chỉ LAN, nhưng tài khoản
+thay thế khóa chia sẻ và máy chủ thông báo điều này, không in khóa.
+Khi chưa có tài khoản, hành vi cũ giữ nguyên: loopback mở, LAN dùng khóa;
+`/api/bootstrap` trả `accounts_enabled:false` để giao diện có thể gợi ý tạo admin.
+Chế độ tài khoản được kiểm tra từ kho ở mỗi yêu cầu nên thay đổi bằng CLI có
+hiệu lực khi dashboard đang chạy. CLI từ chối hạ quyền hoặc vô hiệu hóa admin
+hoạt động cuối cùng.
+
+| Vai trò | Quyền |
+| --- | --- |
+| `viewer` | Xem dữ liệu qua GET và xem media; không thay đổi dữ liệu. |
+| `reviewer` | Quyền viewer và POST `/api/review`; tên người duyệt lấy từ tài khoản đăng nhập. |
+| `admin` | Toàn bộ quyền: tác vụ, cấu hình/khóa, xóa dữ liệu, theo dõi, sao lưu và quản lý tài khoản/audit. |
+
+Mật khẩu lưu bằng scrypt với salt ngẫu nhiên, không lưu mật khẩu gốc.
+Cookie `dashboard_session` có HttpOnly, SameSite=Strict, Path=/; DB chỉ lưu
+SHA-256 của token phiên. Phiên hết hạn sau **12 giờ không hoạt động** hoặc tối đa
+**7 ngày** từ lúc đăng nhập. POST `/logout` xóa phiên; vô hiệu hóa tài khoản hoặc
+đặt lại mật khẩu xóa tất cả phiên của tài khoản đó. Đăng nhập giới hạn 10 lần sai
+trong 600 giây cho mỗi IP và mỗi tên tài khoản, không phân biệt hoa thường;
+thông báo lỗi chung không xác nhận tên có tồn tại. POST thay đổi dữ liệu vẫn cần
+`X-Dashboard-Token` lấy từ bootstrap, kể cả `/logout`; kiểm tra Host/Origin vẫn áp dụng.
+
+```bash
+python3 main.py users set-role analyst viewer
+python3 main.py users disable reader
+python3 main.py users enable reader
+python3 main.py users reset-password analyst
+# Cho script: truyền một dòng mật khẩu qua stdin, không đưa vào argv:
+python3 main.py users add robot --role viewer --password-stdin < /path/to/private-password-file
+python3 main.py users audit --limit 50 --user analyst --action review
+```
+
+Tài khoản, phiên và audit cùng nằm trong `data/dashboard.sqlite3` (0600), dùng
+WAL và giao dịch ngắn; CLI không giữ hay thay đổi lease flock của kho job.
+Audit chỉ thêm dòng, không bị dọn theo lịch sử job. Nhật ký ghi đăng nhập
+thành công/thất bại, đăng xuất, duyệt/xóa tin hoặc nguồn, tác vụ, cấu hình
+(tên trường, không có giá trị), theo dõi, xem chi tiết/media, sao lưu và quản lý
+tài khoản. Không ghi nội dung tin nhắn, ghi chú duyệt, mật khẩu, khóa hay token phiên.
+
+API cho bước tích hợp giao diện: GET `/api/me` trả `{username, role, accounts_enabled}`;
+GET `/api/users` liệt kê tài khoản không có hash mật khẩu. Admin tạo tài khoản bằng
+POST `/api/users` với `{username,password,role}` và thay đổi bằng
+POST `/api/users/ID/set-role` (`{role}`), `/disable` (`{}`), `/enable` (`{}`),
+`/reset-password` (`{password}`). GET `/api/audit?limit=100&offset=0&username=analyst&action=review`
+chỉ dành cho admin, trả `{items:[...]}` mới nhất trước; limit từ 1 đến 1000.
+Các route chưa có trong bảng quyền mặc định yêu cầu admin.
+
+**Vẫn khuyến nghị SSH tunnel**: dashboard dùng HTTP thuần, nên cả mật khẩu và
+cookie không được mã hóa khi truyền qua mạng. Tài khoản không thay thế việc
+bảo vệ đường truyền; xem lệnh tunnel dưới đây. Phần UI quản lý tài khoản là công
+việc tiếp theo; hiện quản trị đầy đủ bằng CLI/API.
+
+### Chia sẻ trong mạng WiFi/LAN (khi chưa bật tài khoản)
 
 Dashboard dùng **HTTP thuần**, nên khóa chia sẻ và cookie đi qua mạng **không được mã hóa**.
 Khuyến nghị dùng SSH tunnel: giữ dashboard nghe trên loopback (chạy `python3 main.py dashboard`,

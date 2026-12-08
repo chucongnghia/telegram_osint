@@ -104,6 +104,9 @@ from .dashboard_core.media import (
 from .dashboard_core.watches import WatchesMixin
 from .dashboard_core.settings import SettingsMixin
 from .dashboard_core.http import HttpMixin, _login_page as _login_page
+from .dashboard_core.accounts import (
+    AccountStore, AccountsMixin, hash_password as hash_password, verify_password as verify_password,
+)
 
 
 STATIC_DIR = Path(__file__).with_name("dashboard")
@@ -192,13 +195,14 @@ def _api_credentials() -> tuple[int | None, str | None]:
     return identifier, digest
 
 
-class DashboardApp(JobsMixin, JobBuilderMixin, MediaMixin, QueriesMixin,
+class DashboardApp(JobsMixin, JobBuilderMixin, MediaMixin, QueriesMixin, AccountsMixin,
                    DatabaseMixin, WatchesMixin, SettingsMixin, HttpMixin):
     def __init__(self, db_path=DEFAULT_DB, share_key=None):
         self.db_path = Path(db_path).expanduser().absolute()
         self._share_key = share_key
         self._access_token = secrets.token_urlsafe(32) if share_key else None
         self._login_failures = {}
+        self._username_login_failures = {}
         self._login_lock = threading.RLock()
         self._jobs = {}
         self._queues = {lane: queue.Queue(maxsize=8) for lane in LANE_WORKERS}
@@ -215,6 +219,9 @@ class DashboardApp(JobsMixin, JobBuilderMixin, MediaMixin, QueriesMixin,
         self._cancelled = set()
         self._store = None
         self._watches = None  # Loaded on first watch request; browsing never starts collection.
+        # Authentication storage is mandatory: never fall back to open access on IO errors.
+        self._accounts = AccountStore(DATA_DIR / "dashboard.sqlite3")
+        self._dummy_password_hash = hash_password(secrets.token_urlsafe(32))
         self._open_store()
         self._load_secrets()
 
@@ -224,7 +231,13 @@ def serve_dashboard(db_path=DEFAULT_DB, port=8765, open_browser=False, host="127
     app = DashboardApp(db_path, share_key=share_key)
     server = app.create_server(port, host)
     url = f"http://127.0.0.1:{server.server_port}"
-    if share_key:
+    if app.accounts_enabled is True:
+        print(f"Dashboard: {url}")
+        print("Tài khoản và phân quyền đang bật; accounts supersede --share/--share-key: khóa chia sẻ không còn cấp quyền truy cập.")
+        if share_key:
+            for name in sorted(lan_addresses()):
+                print(f"Dashboard trong LAN: http://{name}:{server.server_port}/")
+    elif share_key:
         for name in sorted(lan_addresses()):
             print(f"Dashboard trong LAN: http://{name}:{server.server_port}/")
         if show_key:

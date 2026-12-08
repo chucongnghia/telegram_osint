@@ -55,6 +55,7 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(
         description="Dashboard Telegram cục bộ tại http://127.0.0.1:8765.",
         epilog="Mặc định chỉ nghe loopback. --share mở trong LAN kèm khóa truy cập; "
+               "khi có admin hoạt động, tài khoản thay thế khóa chia sẻ, kể cả loopback; "
                "đọc dữ liệu không tự chạy Telegram hay model.",
     )
     parser.add_argument("--db", default=os.environ.get("TELEGRAM_DB_PATH") or str(DEFAULT_DB),
@@ -62,7 +63,7 @@ def main(argv=None) -> int:
     parser.add_argument("--port", type=int, default=8765, help="cổng loopback, mặc định 8765")
     parser.add_argument("--open", action="store_true", help="mở trình duyệt sau khi server khởi động")
     parser.add_argument("--share", action="store_true",
-                        help="mở dashboard trong mạng LAN (0.0.0.0) kèm khóa truy cập tự sinh; máy này vẫn mở không cần khóa")
+                        help="mở dashboard trong mạng LAN (0.0.0.0); tài khoản thay thế khóa chia sẻ khi có admin hoạt động")
     parser.add_argument("--share-key", metavar="KHOA",
                         help="khóa truy cập tự đặt (≥8 ký tự); bật chế độ chia sẻ")
     parser.add_argument("--host", metavar="HOST",

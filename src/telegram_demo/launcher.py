@@ -23,9 +23,11 @@ COMMANDS = {
     "image": ("image", "Ảnh → OCR/thị giác → Jev → SQLite"),
     "download": ("telegram_download", "Tải đúng một video Telegram theo link bài đăng"),
     "dashboard": ("dashboard", "Mở dashboard Telegram cục bộ trên trình duyệt"),
+    "users": ("users", "Quản lý tài khoản, phân quyền và nhật ký dashboard"),
     "eval": ("evaluate", "Đánh giá heuristic ngoại tuyến bằng dữ liệu gán nhãn"),
 }
-LEGACY_ALIASES = {module + ".py": command for command, (module, _) in COMMANDS.items()}
+# Only historical top-level scripts have legacy aliases; users is a new command.
+LEGACY_ALIASES = {module + ".py": command for command, (module, _) in COMMANDS.items() if command != "users"}
 
 
 def main(argv=None) -> int:
