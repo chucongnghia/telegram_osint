@@ -622,7 +622,7 @@ def _login_page(status=401, accounts=False, *, login_failed=False):
         "<body class=\"auth-body\"><main class=\"auth-card\">"
         "<h1>Telegram OSINT System</h1>"
         "<p>Dashboard này được chia sẻ trong mạng LAN. Nhập khóa truy cập để tiếp tục.</p>"
-        "<form method=\"post\" action=\"/login\"><label for=\"key\">Khóa truy cập</label>"
+        "<form method=\"post\" action=\"/login\" novalidate><label for=\"key\">Khóa truy cập</label>"
         "<input id=\"key\" name=\"key\" type=\"password\" autocomplete=\"current-password\" required>"
         "<button type=\"submit\">Mở dashboard</button></form>"
         "<p class=\"muted\">Chỉ chia sẻ khóa với người bạn tin cậy; dashboard dùng được phiên Telegram của bạn.</p>"
@@ -638,7 +638,7 @@ def _login_page(status=401, accounts=False, *, login_failed=False):
                 "<link rel=\"stylesheet\" href=\"/assets/fonts/inter.css\"></head><body class=\"auth-body\"><main class=\"auth-card\"><h1>Telegram OSINT System</h1>"
                 "<p>Đăng nhập tài khoản để mở dashboard.</p>"
                 + (f'<p class="field-error" role="alert">{message}</p>' if message else "")
-                + '<form method="post" action="/login"><label for="username">Tên tài khoản</label>'
+                + '<form method="post" action="/login" novalidate><label for="username">Tên tài khoản</label>'
                 '<input id="username" name="username" autocomplete="username" required maxlength="64" autofocus>'
                 '<label for="password">Mật khẩu</label>'
                 '<input id="password" name="password" type="password" autocomplete="current-password" required>'

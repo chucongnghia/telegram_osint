@@ -383,7 +383,13 @@ function bindShell() {
   document.addEventListener('keydown', handleWorkspaceTabKeydown);
   document.addEventListener('keydown', handleReviewKeydown);
   document.addEventListener('submit', submitForm);
+  // Không hiện bong bóng kiểm tra của trình duyệt; ô thiếu/sai chỉ được tô gạch chân đỏ.
+  document.addEventListener('invalid', (event) => {
+    event.preventDefault();
+    event.target.setAttribute?.('aria-invalid', 'true');
+  }, true);
   document.addEventListener('input', (event) => {
+    if (event.target.getAttribute?.('aria-invalid') === 'true' && event.target.checkValidity?.()) event.target.removeAttribute('aria-invalid');
     if (['reviewer-name', 'review-panel-reviewer'].includes(event.target.id)) {
       rememberReviewer(event.target.value);
       const other = $(event.target.id === 'reviewer-name' ? '#review-panel-reviewer' : '#reviewer-name');

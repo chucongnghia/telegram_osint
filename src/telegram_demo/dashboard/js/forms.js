@@ -10,11 +10,19 @@ import { closeSourceCollect, collectLimit, collectRangeLabel, collectRangeParams
 import { confirmJob, createJob, postJob, schedulePoll } from './jobs.js';
 import { api } from './api.js';
 
+// Kiểm tra hợp lệ không bật bong bóng của trình duyệt: đánh dấu ô lỗi và đưa con trỏ tới ô đầu tiên.
+function quietlyValid(form) {
+  if (typeof form.checkValidity !== 'function') return form.reportValidity();
+  if (form.checkValidity()) return true;
+  form.querySelector(':invalid:not(fieldset)')?.focus();
+  return false;
+}
+
 export async function submitForm(event) {
   const form = event.target.closest('form[data-form]');
   if (!form) return;
   event.preventDefault();
-  if (form.dataset.busy === 'true' || !form.reportValidity()) return;
+  if (form.dataset.busy === 'true' || !quietlyValid(form)) return;
   const kind = form.dataset.form;
   if (!formAllowed(kind)) { toast('Tài khoản không đủ quyền.', true); return; }
   const params = values(form);

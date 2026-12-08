@@ -1031,3 +1031,5 @@ body { letter-spacing: 0; }
 .review-card-text .source-meta { color: var(--md-primary); font-weight: 500; }
 .review-card { padding: 18px 20px; }
 .data-table th { letter-spacing: 0; }
+/* Bỏ toàn bộ dòng ghi chú bật ra khi trỏ/click vào ô nhập và nút (yêu cầu 2026-12-08). */
+.hint, .field > .hint, .form-actions > .hint, p.hint { display: none !important; }
