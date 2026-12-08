@@ -157,6 +157,21 @@ class HttpMixin:
                     with app.read_db(q.pop("db", None)) as conn:
                         if route == "/api/overview":
                             result = app.overview(conn)
+                        elif route == '/api/reviews':
+                            if set(q) - {'status', 'source', 'min_score', 'order', 'limit', 'offset'}:
+                                raise DashboardError('Tham số hàng đợi duyệt không hợp lệ.')
+                            try:
+                                limit, offset = int(q.get('limit', '20')), int(q.get('offset', '0'))
+                                min_score = int(q['min_score']) if 'min_score' in q else None
+                            except ValueError:
+                                raise DashboardError('limit/offset/min_score phải là số nguyên.') from None
+                            result = app.review_queue(conn, status=q.get('status', 'pending'),
+                                source=q.get('source', ''), min_score=min_score, order=q.get('order', 'score'),
+                                limit=limit, offset=offset)
+                        elif route == '/api/message':
+                            if set(q) != {'id'} or not re.fullmatch(r'[1-9][0-9]{0,12}', q.get('id', '')):
+                                raise DashboardError('Cần ID tin nhắn hợp lệ.')
+                            result = app.message_detail(conn, int(q['id']))
                         elif route == "/api/messages":
                             if q.pop("ids_only", "") == "1":
                                 result = app.message_ids(conn, q.get("query", ""), q.get("label", ""), q.get("level", ""), q.get("username", ""), q.get("ids", ""), q.get("source", ""), kind=q.get("kind", ""))
@@ -243,6 +258,8 @@ class HttpMixin:
                     self._reply(app.delete_source(data))
                 elif route == "/api/delete-message":
                     self._reply(app.delete_message(data))
+                elif route == '/api/review':
+                    self._reply(app.add_review(data, request=self))
                 elif re.fullmatch(r"/api/jobs/[a-f0-9]{32}/cancel", route):
                     if data != {}:
                         raise DashboardError("Huỷ tác vụ nhận object rỗng.")

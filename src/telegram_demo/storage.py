@@ -23,6 +23,7 @@ from . import paths, versions
 from .paths import DATA_DIR
 from .video_schema import VIDEO_SCHEMA
 from .image_schema import IMAGE_SCHEMA
+from . import reviews
 
 if TYPE_CHECKING:
     from .collection_jev import CollectionJev
@@ -35,7 +36,7 @@ class StorageConfig:
     jev: CollectionJev | None
 
 
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 APPLICATION_ID = 0x54475343  # TGSC; never mistake a Telethon session for app data
 DEFAULT_DB = DATA_DIR / "telegram.sqlite3"
 _config: StorageConfig | None = None
@@ -162,7 +163,7 @@ CREATE TABLE IF NOT EXISTS invite_links (
 CREATE INDEX IF NOT EXISTS idx_messages_time ON messages(posted_at);
 CREATE INDEX IF NOT EXISTS idx_analyses_score ON analyses(score);
 CREATE INDEX IF NOT EXISTS idx_entities_username ON entities(username COLLATE NOCASE);
-""" + CLASSIFICATION_SCHEMA + VIDEO_SCHEMA + IMAGE_SCHEMA + IDENTITY_AUDIT_SCHEMA + MESSAGE_VERSIONS_SCHEMA
+""" + CLASSIFICATION_SCHEMA + VIDEO_SCHEMA + IMAGE_SCHEMA + IDENTITY_AUDIT_SCHEMA + MESSAGE_VERSIONS_SCHEMA + reviews.REVIEW_SCHEMA
 
 
 def now() -> str:
@@ -291,7 +292,7 @@ class Database:
             self.conn.execute("PRAGMA foreign_keys=ON")
             version = self.conn.execute("PRAGMA user_version").fetchone()[0]
             app_id = self.conn.execute("PRAGMA application_id").fetchone()[0]
-            if version not in (0, 1, 2, 3, 4, 5, 6, SCHEMA_VERSION):
+            if version not in (0, 1, 2, 3, 4, 5, 6, 7, SCHEMA_VERSION):
                 raise ValueError(f"Schema version {version} chưa được hỗ trợ (cần {SCHEMA_VERSION})")
             if version != 0 and app_id != APPLICATION_ID:
                 raise ValueError("Database không thuộc ứng dụng Telegram scanner")
@@ -302,11 +303,13 @@ class Database:
                 if existing:
                     raise ValueError("Không khởi tạo trên database không thuộc ứng dụng (ví dụ session Telethon)")
                 self.conn.executescript("BEGIN IMMEDIATE;\n" + SCHEMA)
-            if version in (1, 2, 3, 4, 5, 6):
+            if version in (1, 2, 3, 4, 5, 6, 7):
                 # Additive migration: no historical runs/scores/evidence are rewritten.
-                additions = ((CLASSIFICATION_SCHEMA if version == 1 else "") +
-                             (VIDEO_SCHEMA if version < 3 else "") +
-                             (IMAGE_SCHEMA if version < 4 else "") + IDENTITY_AUDIT_SCHEMA + MESSAGE_VERSIONS_SCHEMA)
+                additions = (((CLASSIFICATION_SCHEMA if version == 1 else "") +
+                              (VIDEO_SCHEMA if version < 3 else "") +
+                              (IMAGE_SCHEMA if version < 4 else "") +
+                              IDENTITY_AUDIT_SCHEMA + MESSAGE_VERSIONS_SCHEMA)
+                             if version < 7 else "") + reviews.REVIEW_SCHEMA
                 backfill = """
                     INSERT INTO entity_alias_history
                         (namespace,username,entity_id,telegram_id,first_seen,last_seen)
@@ -315,7 +318,7 @@ class Database:
                     WHERE NOT EXISTS (SELECT 1 FROM entity_alias_history h
                         WHERE h.namespace=a.namespace AND h.username=a.username);
                 """
-                self.conn.executescript("BEGIN IMMEDIATE;\n" + additions + backfill)
+                self.conn.executescript("BEGIN IMMEDIATE;\n" + additions + (backfill if version < 7 else ""))
             if version < SCHEMA_VERSION:
                 self._create_message_indexes()
                 self.conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
@@ -346,6 +349,57 @@ class Database:
     def transaction(self):
         with self.conn:
             yield
+
+    def add_review(self, message_row_id, *, status, label=None, flag=None, note='', reviewer) -> dict:
+        """Append a judgement with a consistent snapshot of the reviewed evidence."""
+        reviews.positive_id(message_row_id)
+        reviewer = reviews.validate_review(status=status, label=label, flag=flag, note=note, reviewer=reviewer)
+        with self.conn:
+            if not self.conn.in_transaction:
+                self.conn.execute('BEGIN IMMEDIATE')
+            message = self.conn.execute('SELECT text FROM messages WHERE id=?', (message_row_id,)).fetchone()
+            if message is None:
+                raise ValueError('Không tìm thấy tin nhắn cần duyệt')
+            analysis = self.conn.execute(
+                'SELECT score,category,analyzer_version FROM analyses WHERE message_id=? ORDER BY run_id DESC LIMIT 1',
+                (message_row_id,)).fetchone()
+            classification = self.conn.execute(
+                'SELECT label FROM message_classifications WHERE message_row_id=? ORDER BY id DESC LIMIT 1',
+                (message_row_id,)).fetchone()
+            cursor = self.conn.execute("""INSERT INTO message_reviews
+                (message_row_id,status,label,flag,note,reviewer,created_at,heuristic_score,
+                 heuristic_category,analyzer_version,jev_label,text_sha256)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (message_row_id, status, label, None if flag is None else int(flag), note, reviewer, now(),
+                 analysis['score'] if analysis else None, analysis['category'] if analysis else None,
+                 analysis['analyzer_version'] if analysis else None,
+                 classification['label'] if classification else None,
+                 hashlib.sha256(message['text'].encode('utf-8')).hexdigest()))
+            result = dict(self.conn.execute('SELECT * FROM message_reviews WHERE id=?', (cursor.lastrowid,)).fetchone())
+        return result
+
+    def review_history(self, message_row_id) -> list:
+        """Newest review first; old judgements are never overwritten."""
+        return reviews.history(self.conn, message_row_id)
+
+    def review_queue(self, *, status='pending', entity_id=None, min_score=None,
+                     order='score', limit=20, offset=0) -> list:
+        reviews.pagination(limit, offset)
+        ordering = reviews.queue_order(order)
+        selected, args = reviews.queue_query(self.conn, status=status, entity_id=entity_id, min_score=min_score)
+        joins, _ = reviews._joins(self.conn)
+        rows = [dict(row) for row in self.conn.execute(
+            'SELECT m.*,a.score,a.level,a.category AS heuristic_category,c.label AS jev_label' + joins +
+            ' WHERE m.id IN (' + selected + ') ORDER BY ' + ordering + ' LIMIT ? OFFSET ?',
+            [*args, limit, offset])]
+        current = reviews.current_reviews(self.conn, [row['id'] for row in rows])
+        for row in rows:
+            row['review'] = current.get(row['id'])
+        return rows
+
+    def review_stats(self) -> dict:
+        """Counts by latest status (messages, rather than historical votes)."""
+        return reviews.stats(self.conn)
 
     def _create_message_indexes(self):
         # The analyses PK starts with run_id; MAX(run_id) for one message needs
@@ -475,6 +529,8 @@ class Database:
             self.conn.execute("UPDATE image_analyses SET message_row_id=? WHERE message_row_id=?",
                               (dest, msg["id"]))
             self.conn.execute("UPDATE message_versions SET message_id=? WHERE message_id=?",
+                              (dest, msg["id"]))
+            self.conn.execute("UPDATE message_reviews SET message_row_id=? WHERE message_row_id=?",
                               (dest, msg["id"]))
             self.conn.execute("DELETE FROM messages WHERE id=?", (msg["id"],))
         for table, fields in (

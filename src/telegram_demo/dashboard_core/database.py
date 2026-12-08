@@ -6,11 +6,42 @@ from contextlib import closing, contextmanager
 from pathlib import Path
 
 from ..storage import APPLICATION_ID, Database
+from .. import reviews
 
 from .common import DashboardError, _integer, _text
 
 
+def _reviewer_for(request, body):
+    """Client identity for now; replace here with the authenticated account."""
+    return reviews.validate_review(status='confirmed', reviewer=body.get('reviewer'))
+
+
 class DatabaseMixin:
+    def add_review(self, data, request=None):
+        required = {'db', 'message_id', 'status', 'reviewer'}
+        if (not isinstance(data, dict) or not required <= set(data) or
+                set(data) - (required | {'label', 'flag', 'note'})):
+            raise DashboardError('Duyệt tin cần db, message_id, status, reviewer; chỉ nhận thêm label, flag, note.')
+        name = _text(data['db'], 'database', 160, True)
+        message_id = _integer(data['message_id'], 'message_id', 1, 2**62)
+        try:
+            reviewer = _reviewer_for(request, data)
+            fields = {key: data[key] for key in ('status', 'label', 'flag', 'note') if key in data}
+            reviews.validate_review(**fields, reviewer=reviewer)
+        except ValueError as exc:
+            raise DashboardError(str(exc)) from None
+        try:
+            with Database(self.database_path(name)) as store:
+                review = store.add_review(message_id, **fields, reviewer=reviewer)
+                stats = store.review_stats()
+        except DashboardError:
+            raise
+        except ValueError as exc:
+            raise DashboardError(str(exc)) from None
+        except (sqlite3.Error, OSError) as exc:
+            raise DashboardError(f'Không lưu được phiếu duyệt: {exc}', 'review_failed', 409) from None
+        return {'review': review, 'review_stats': stats, 'reviews_supported': True}
+
     @staticmethod
     def _is_database(path):
         try:

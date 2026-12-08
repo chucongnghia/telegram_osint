@@ -159,7 +159,7 @@ class TestDatabase(unittest.TestCase):
         before = {t: [tuple(r) for r in self.db.conn.execute(f'SELECT * FROM "{t}"')] for t in tables}
         self.db.close()
         self.db = Database(self.path)
-        self.assertEqual(self.db.conn.execute("PRAGMA user_version").fetchone()[0], 7)
+        self.assertEqual(self.db.conn.execute("PRAGMA user_version").fetchone()[0], storage.SCHEMA_VERSION)
         self.assertEqual(before, {t: [tuple(r) for r in self.db.conn.execute(f'SELECT * FROM "{t}"')]
                                   for t in tables})
         self.assertEqual([r[0] for r in self.db.conn.execute(
@@ -232,7 +232,7 @@ class TestDatabase(unittest.TestCase):
                     target = self.path if legacy else ":memory:"
                     with patch.object(storage.sqlite3, "connect", side_effect=lambda *a, **kw:
                                       connect(*a, **kw, factory=WithoutFts)), Database(target) as db:
-                        self.assertEqual(db.conn.execute("PRAGMA user_version").fetchone()[0], 7)
+                        self.assertEqual(db.conn.execute("PRAGMA user_version").fetchone()[0], storage.SCHEMA_VERSION)
                         self.assertIsNone(db.conn.execute(
                             "SELECT 1 FROM sqlite_master WHERE name LIKE 'messages_fts%'").fetchone())
                         db.save_payload({"posts": [post()]})
@@ -979,9 +979,12 @@ class DeleteTests(unittest.TestCase):
             other = post("beta", text="Keep this other source with the same message ID")
             run = db.save_payload({"posts": [target, other]})
             list_run = db.save_payload([target, other])
+            mid = db.conn.execute("SELECT id FROM messages WHERE text=?", (target["text"],)).fetchone()[0]
+            review_marker = 'unique_deleted_review_note_6b5f'
+            db.add_review(mid, status='dismissed', note=review_marker, reviewer='fixture')
             db.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
             self.assertIn(marker.encode(), self.path.read_bytes())
-            mid = db.conn.execute("SELECT id FROM messages WHERE text=?", (target["text"],)).fetchone()[0]
+            self.assertIn(review_marker.encode(), self.path.read_bytes())
             result = db.delete_message(mid)
             self.assertEqual(result["runs_rewritten"], 2)
             self.assertEqual(db.payload(run)["posts"], [other])
@@ -990,6 +993,8 @@ class DeleteTests(unittest.TestCase):
             self.assertEqual(result["warnings"], [])
             self.assertEqual(db.conn.execute("PRAGMA secure_delete").fetchone()[0], 1)
             self.assert_marker_erased(marker)
+            self.assert_marker_erased(review_marker)
+            self.assertEqual(db.review_history(mid), [])
 
     def test_delete_source_prunes_two_messages_and_source_only_runs(self):
         markers = ["unique_deleted_source_a019", "unique_deleted_source_b327"]

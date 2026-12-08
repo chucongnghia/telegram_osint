@@ -12,6 +12,7 @@ from ..analyzer import analysis_category_vi
 from ..incitement import FLAGGED_LABELS, LABELS_VI, THRESHOLD_SUSPICIOUS
 from ..message_parts import attach_message_parts
 from ..storage import search_text
+from .. import reviews
 
 from .common import (
     DashboardError,
@@ -153,6 +154,17 @@ class QueriesMixin:
         sql, args = self._message_filters(conn, query, label, level, username, ids, source, kind=kind)
         total = conn.execute("SELECT COUNT(*) FROM (" + sql + ")", args).fetchone()[0]
         rows = [dict(r) for r in conn.execute(sql + " ORDER BY m.posted_at DESC,m.id DESC LIMIT ? OFFSET ?", [*args, limit, offset])]
+        self._prepare_message_rows(conn, rows)
+        sources = [dict(r) for r in conn.execute(
+            """SELECT e.id,COALESCE(NULLIF(e.title,''),e.username,'') AS title,e.username,e.kind
+               FROM entities e WHERE EXISTS(SELECT 1 FROM messages m WHERE m.entity_id=e.id)
+               ORDER BY title COLLATE NOCASE,e.id LIMIT 1001""")]
+        return {"items": rows, "total": total, "limit": limit, "offset": offset,
+                "sources": sources[:1000], "sources_truncated": len(sources) > 1000}
+
+    @staticmethod
+    def _prepare_message_rows(conn, rows):
+        """Keep queue summaries identical to the ordinary message list."""
         for row in rows:
             row["url"] = _safe_url(row["url"])
             row["classification_stale"] = bool(row["classification_stale"])
@@ -161,12 +173,29 @@ class QueriesMixin:
             # Channels post as themselves; groups need a real sender or nothing.
             row["sender"] = author or (row["channel"] if entity_kind in ("channel", "bot") else "")
         attach_message_parts(conn, rows)
-        sources = [dict(r) for r in conn.execute(
-            """SELECT e.id,COALESCE(NULLIF(e.title,''),e.username,'') AS title,e.username,e.kind
-               FROM entities e WHERE EXISTS(SELECT 1 FROM messages m WHERE m.entity_id=e.id)
-               ORDER BY title COLLATE NOCASE,e.id LIMIT 1001""")]
-        return {"items": rows, "total": total, "limit": limit, "offset": offset,
-                "sources": sources[:1000], "sources_truncated": len(sources) > 1000}
+
+    def review_queue(self, conn, *, status='pending', source='', min_score=None,
+                     order='score', limit=20, offset=0):
+        source = _text(source, 'nguồn', 20)
+        if source and not re.fullmatch(r'[1-9][0-9]{0,12}', source):
+            raise DashboardError('Nguồn phải là ID số nguyên dương.')
+        try:
+            reviews.pagination(limit, offset)
+            ordering = reviews.queue_order(order)
+            selected, args = reviews.queue_query(conn, status=status,
+                entity_id=int(source) if source else None, min_score=min_score)
+        except ValueError as exc:
+            raise DashboardError(str(exc)) from None
+        total = conn.execute('SELECT COUNT(*) FROM (' + selected + ')', args).fetchone()[0]
+        rows = [dict(row) for row in conn.execute(self._message_select(conn) +
+            ' WHERE m.id IN (' + selected + ') ORDER BY ' + ordering + ' LIMIT ? OFFSET ?',
+            [*args, limit, offset])]
+        self._prepare_message_rows(conn, rows)
+        current = reviews.current_reviews(conn, [row['id'] for row in rows])
+        for row in rows:
+            row['review'] = current.get(row['id'])
+        return {'items': rows, 'total': total, 'limit': limit, 'offset': offset,
+                'review_stats': reviews.stats(conn), 'reviews_supported': reviews.supported(conn)}
 
     def message_ids(self, conn, query="", label="", level="", username="", ids="", source="", limit=5000, kind=""):
         """Select every message matching the filters, capped so one click stays bounded."""
@@ -222,7 +251,9 @@ class QueriesMixin:
                 item = dict(r)
                 item["stale"] = item["input_sha256"] != hashlib.sha256(current.encode()).hexdigest()
                 classifications.append(item)
-        return {"message": message, "analyses": analyses, "classifications": classifications, "entity": entity}
+        available = reviews.supported(conn)
+        return {"message": message, "analyses": analyses, "classifications": classifications, "entity": entity,
+                'reviews': reviews.history(conn, message_id) if available else [], 'reviews_supported': available}
 
     def sources(self, conn):
         # storage saves the Vietnamese analysis category in analyses.category.
@@ -274,6 +305,7 @@ class QueriesMixin:
             values = {r["day"]: r["count"] for r in daily_rows}
             daily = [{"day": (start + timedelta(days=i)).isoformat(), "count": values.get((start + timedelta(days=i)).isoformat(), 0)} for i in range(14)]
         return {"counts": counts, "labels": labels, "daily": daily, "sources": sources,
+                'review_stats': reviews.stats(conn), 'reviews_supported': reviews.supported(conn),
                 "recent_runs": self.runs(conn, 10), "recent_messages": self.messages(conn, limit=10)["items"]}
 
     def profiles(self, conn, query=""):

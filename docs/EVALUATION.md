@@ -49,6 +49,65 @@ Mẫu phân tầng 50/50 hữu ích để tìm lỗi nhưng làm thay đổi t�
 cho lưu lượng triển khai để xác nhận ngưỡng; harness hiện không hiệu chỉnh trọng số
 lấy mẫu. Ghi lại nguồn, thời điểm, phiên bản hướng dẫn và quy trình lấy mẫu riêng.
 
+## Duyệt trong dashboard → xuất/chạy đánh giá
+
+Backend dashboard có hàng đợi `GET /api/reviews?status=pending`: tin có cờ từ
+heuristic mới nhất (đủ điểm **và** thuộc `FLAGGED_LABELS`) hoặc nhãn Jev mới nhất
+thuộc `FLAGGED_LABELS`, chưa có phiếu duyệt nào. Kêu gọi biểu tình đơn thuần không
+tự vào hàng đợi. Có thể lọc `source` (ID nguồn), `min_score` (0–100), đổi
+`order=score|recent`, `limit` (1–100), `offset`, hoặc chọn `status=all`/trạng thái.
+Kết quả gồm tóm tắt tin, `review` hiện tại và `review_stats` theo **tin nhắn**;
+`GET /api/message?id=...` trả lịch sử `reviews`, mới nhất trước.
+
+Khi duyệt trong dashboard, gửi `POST /api/review` với `db`, `message_id`,
+`status`, `reviewer`; thêm `label`, `flag`, `note` khi có kết luận. API dùng cùng
+token/kiểm tra origin với các POST khác. Phần giao diện duyệt được triển khai
+riêng; các endpoint này là hợp đồng backend cho giao diện.
+
+| Trạng thái | Khi không nhập `flag` |
+| --- | --- |
+| `confirmed`, `escalated` | Xuất `flag:true`. |
+| `false_positive`, `dismissed` | Xuất `flag:false`. |
+| `needs_more_info` | Bỏ qua khi xuất; chỉ xuất nếu có `flag` rõ ràng. |
+
+Chọn `label` trong 8 nhãn bên dưới; label và flag là hai phán đoán độc lập.
+`reviewer` bắt buộc, 1–64 ký tự, hiện do client cung cấp (chưa xác thực tài khoản);
+`note` tối đa 2000 ký tự. Mỗi lần gửi thêm một phiếu bền vững, giữ tác giả,
+thời điểm, điểm/nhóm/phiên bản heuristic, nhãn Jev và SHA-256 của văn bản lúc duyệt.
+Thu thập lại cùng tin giữ lịch sử. Xóa tin/nguồn hoặc dọn dữ liệu cũ xóa cả phiếu.
+DB schema v8 hỗ trợ duyệt; GET trên DB cũ chỉ đọc, trả
+`reviews_supported:false`, `review:null`, không tự nâng cấp. Thao tác ghi qua
+storage (bao gồm POST duyệt) sẽ nâng cấp cộng thêm bảng.
+
+```sh
+python3 main.py eval export-reviews --db data/telegram.sqlite3 \
+  --out json_folder/eval_reviews.jsonl
+python3 main.py eval export-reviews --db data/telegram.sqlite3 \
+  --since 2026-12-01T00:00:00Z --reviewer reviewer_a \
+  --out json_folder/eval_reviewer_a.jsonl
+python3 main.py eval run --from-db data/telegram.sqlite3 \
+  --out json_folder/eval_report.json
+# Hoặc chạy cùng dữ liệu đã xuất:
+python3 main.py eval run --labels json_folder/eval_reviews.jsonl
+```
+
+Export và `run --from-db` dùng cùng bộ lọc trong bộ nhớ, mở SQLite chỉ đọc, không
+nâng cấp. Chọn phiếu mới nhất của **từng (tin, reviewer)**, rồi mới lọc
+`--since` (bao gồm mốc thời gian) / `--reviewer`; thời gian ISO không có múi giờ
+được hiểu là UTC. Không quay lại phiếu cũ nếu phiếu mới thiếu nhãn. Mỗi dòng đúng
+định dạng `load_labels`: `id="db:<messages.id>"`, `text`, `label`, boolean `flag`,
+`annotator=reviewer`, `notes=note`. Tệp ghi nguyên tử với quyền `0600`.
+
+CLI in `exported`, `skipped_text_changed`, `skipped_no_label`, `skipped_no_flag`;
+mỗi phiếu bị loại được đếm ở lý do đầu tiên theo thứ tự trên. Nếu SHA-256 không
+khớp văn bản hiện tại, bỏ phiếu đó và in cảnh báo, không gán kết luận cũ cho bản
+đã sửa. Cần duyệt lại bản mới. Tiền tố `db:` chỉ phân biệt kiểu ID; khi gộp nhiều
+DB phải đổi thành tiền tố riêng cho từng DB để tránh trùng ID.
+
+Hàng đợi ưu tiên tin có cờ và người duyệt thấy kết quả máy, nên các phiếu này
+hữu ích cho vận hành/tìm lỗi nhưng có thiên lệch chọn mẫu và định hướng.
+Vẫn cần tập đại diện với gán nhãn độc lập để đo chất lượng triển khai.
+
 ## Định dạng và hướng dẫn gán nhãn
 
 Mỗi dòng JSONL là một object; `notes` tùy chọn, các trường còn lại bắt buộc:

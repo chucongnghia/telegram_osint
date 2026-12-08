@@ -6,6 +6,9 @@ Gold votes are independent for label and flag; a tie in either excludes the id.
 from __future__ import annotations
 
 from collections import Counter, defaultdict
+from contextlib import closing
+from datetime import datetime, timezone
+import hashlib
 from itertools import combinations
 import json
 import math
@@ -15,8 +18,64 @@ import sqlite3
 from statistics import NormalDist, mean
 
 from . import incitement
+from . import reviews
 
 NO_CATEGORY = "__none__"
+
+
+def review_labels(database, *, since=None, reviewer=None) -> tuple[list[dict], dict]:
+    """Read each reviewer's latest vote per message, without creating/migrating a DB.
+
+    Filters apply after latest-per-reviewer selection. Hash mismatches exclude
+    old judgements even when a message version with that text is still available.
+    """
+    if since is not None:
+        try:
+            instant = datetime.fromisoformat(since.replace('Z', '+00:00'))
+            if instant.tzinfo is None:
+                instant = instant.replace(tzinfo=timezone.utc)
+            since = instant.astimezone(timezone.utc).isoformat()
+        except (ValueError, TypeError, AttributeError):
+            raise ValueError('--since phải là thời gian ISO hợp lệ') from None
+    if reviewer is not None:
+        reviewer = reviews.validate_review(status='confirmed', reviewer=reviewer)
+    uri = Path(database).expanduser().resolve().as_uri() + '?mode=ro'
+    rows = []
+    counts = dict.fromkeys(('exported', 'skipped_text_changed', 'skipped_no_label', 'skipped_no_flag'), 0)
+    with closing(sqlite3.connect(uri, uri=True)) as conn:
+        conn.row_factory = sqlite3.Row
+        conn.execute('PRAGMA query_only=ON')
+        conn.execute('BEGIN')
+        if not reviews.supported(conn):
+            raise ValueError('Database chưa hỗ trợ duyệt; cần nâng cấp schema v8 bằng thao tác ghi')
+        sql = """SELECT r.*,m.text FROM message_reviews r JOIN messages m ON m.id=r.message_row_id
+            WHERE r.id=(SELECT MAX(r2.id) FROM message_reviews r2
+                WHERE r2.message_row_id=r.message_row_id AND r2.reviewer=r.reviewer)"""
+        args = []
+        if since is not None:
+            sql += ' AND julianday(r.created_at)>=julianday(?)'
+            args.append(since)
+        if reviewer is not None:
+            sql += ' AND r.reviewer=?'
+            args.append(reviewer)
+        for row in conn.execute(sql + ' ORDER BY r.message_row_id,r.reviewer', args):
+            if hashlib.sha256(row['text'].encode('utf-8')).hexdigest() != row['text_sha256']:
+                counts['skipped_text_changed'] += 1
+                continue
+            if row['label'] is None:
+                counts['skipped_no_label'] += 1
+                continue
+            flag = row['flag']
+            if flag is None:
+                if row['status'] == 'needs_more_info':
+                    counts['skipped_no_flag'] += 1
+                    continue
+                flag = row['status'] in ('confirmed', 'escalated')
+            rows.append({'id': f"db:{row['message_row_id']}", 'text': row['text'],
+                         'label': row['label'], 'flag': bool(flag),
+                         'annotator': row['reviewer'], 'notes': row['note']})
+    counts['exported'] = len(rows)
+    return rows, counts
 
 
 def load_labels(paths) -> list[dict]:
