@@ -325,9 +325,12 @@ class HttpMixin:
                         elif route == "/api/profiles":
                             result = app.profiles(conn, q.get("query", ""))
                         elif route == "/api/images":
-                            if q:
-                                raise DashboardError("Ảnh chỉ nhận tên cơ sở dữ liệu; quét và bản ghi luôn có giới hạn.")
-                            result = app.images(conn)
+                            if set(q) - {'analysis'}:
+                                raise DashboardError("Ảnh chỉ nhận tên cơ sở dữ liệu và analysis; quét và bản ghi luôn có giới hạn.")
+                            selected = q.get('analysis')
+                            if selected is not None and not re.fullmatch(r'[1-9][0-9]{0,9}', selected):
+                                raise DashboardError("analysis phải là ID số dương.")
+                            result = app.images(conn, int(selected) if selected is not None else None)
                         elif route == "/api/videos":
                             result = app.videos(conn)
                         else:

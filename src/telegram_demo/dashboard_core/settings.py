@@ -147,7 +147,7 @@ class SettingsMixin:
             raise DashboardError(
                 "Mô hình thị giác từ xa sẽ gửi ảnh/khung hình ra ngoài và có thể tính phí. "
                 "Cần tự xác nhận đồng ý trước khi chạy.", "consent_required", 409)
-        args = (["--vision"] if needs_flag else []) + ["--vision-provider", state["provider"], "--vision-model", state["model"]]
+        args = (["--vision"] if needs_flag else []) + ["--vision-timeout", "90", "--vision-provider", state["provider"], "--vision-model", state["model"]]
         if state["url"]:
             args += ["--vision-url", state["url"]]
         if state["remote"]:

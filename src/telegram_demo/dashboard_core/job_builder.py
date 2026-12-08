@@ -52,6 +52,8 @@ class JobBuilderMixin:
                                 "analyze_limit", "image", "image_ocr_language", "image_vision",
                                 "image_allow_remote", "video", "video_language", "video_model", "video_interval",
                                 "video_ocr", "video_ocr_language", "video_vision", "video_allow_remote"},
+            "image_reanalyze": {"image_id", "allow_remote"},
+            "image_reanalyze_failed": {"limit", "allow_remote"},
             "image_classify": {"image_id", "allow_partial", "recheck"},
             "video_classify": {"analysis_id", "allow_partial", "recheck"},
             "db_backup": set(),
@@ -242,6 +244,35 @@ class JobBuilderMixin:
             argv = ["image", *dbflag, "analyze", str(path), "--ocr-language", p["ocr_language"], "--timeout", "30"]
             if p["vision"]:
                 argv += self._vision_argv(p["allow_remote"])
+        elif kind in ("image_reanalyze", "image_reanalyze_failed"):
+            from types import SimpleNamespace
+            from ..image_pipeline import ImageStore, failed_reanalyses, retained_original
+            p["allow_remote"] = _boolean(p.get("allow_remote", False), "allow_remote")
+            with self.read_db(db.name) as conn:
+                if "image_analyses" not in self._tables(conn):
+                    raise DashboardError("Không tìm thấy phân tích ảnh.", "not_found", 404)
+                store = ImageStore(SimpleNamespace(conn=conn))
+                if kind == "image_reanalyze":
+                    p["image_id"] = _integer(p.get("image_id"), "image_id", 1, 2147483647)
+                    try:
+                        old = store.analysis(p["image_id"])
+                        retained_original(old, [ds.MEDIA_DIR])
+                    except ValueError as exc:
+                        raise DashboardError(str(exc), "original_missing", 404) from None
+                    rows = [old]
+                    p["message_id"], p["part_type"] = old["message_row_id"], "image"
+                    argv = ["image", *dbflag, "reanalyze", str(p["image_id"])]
+                else:
+                    p["limit"] = _integer(p.get("limit", 20), "limit", 1, 20)
+                    rows = failed_reanalyses(store, p["limit"])
+                    if not rows:
+                        raise DashboardError("Không còn ảnh lỗi thị giác tạm thời cần phân tích lại.", "no_failed", 409)
+                    argv = ["image", *dbflag, "reanalyze-failed", "--limit", str(p["limit"])]
+                    for row in rows:
+                        argv += ['--analysis-id', str(row['id'])]
+                p["image_ids"] = [row["id"] for row in rows]
+                p["message_ids"] = [row["message_row_id"] for row in rows if row["message_row_id"] is not None]
+            argv += ["--media-root", str(ds.MEDIA_DIR), *self._vision_argv(p["allow_remote"])]
         elif kind == "image_classify":
             self._require_jev()
             p["image_id"] = _integer(p.get("image_id"), "image_id", 1, 2147483647)

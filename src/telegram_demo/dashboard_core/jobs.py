@@ -200,11 +200,21 @@ class JobsMixin:
         with self._lock:
             if self._closed:
                 raise DashboardError("Dashboard đang đóng.", "closed", 409)
-            if kind == "message_extract" and any(
-                    current["kind"] == kind and current["status"] not in TERMINAL
-                    and all(current["params"].get(key) == job["params"].get(key)
-                            for key in ("db", "message_id", "part_type"))
-                    for current in self._jobs.values()):
+            def guard_keys(item):
+                p = item.get('params', {})
+                keys = set()
+                if item.get('kind') == 'message_extract':
+                    keys.add(('part', p.get('message_id'), p.get('part_type')))
+                if item.get('kind') in ('image_reanalyze', 'image_reanalyze_failed'):
+                    keys.update(('image', aid) for aid in p.get('image_ids', []))
+                    keys.update(('part', mid, 'image') for mid in p.get('message_ids', []))
+                    if item.get('kind') == 'image_reanalyze_failed':
+                        keys.add(('image_batch',))
+                return keys
+            keys = guard_keys(job)
+            if keys and any(current['status'] not in TERMINAL
+                   and current.get('params', {}).get('db') == job['params'].get('db')
+                   and guard_keys(current) & keys for current in self._jobs.values()):
                 raise DashboardError("Phần này đang có tác vụ trích xuất; hãy chờ kết quả.", "job_active", 409)
             if len(self._jobs) >= 40:
                 completed = next((key for key, value in self._jobs.items() if value["status"] in TERMINAL and value["_drained"]), None)

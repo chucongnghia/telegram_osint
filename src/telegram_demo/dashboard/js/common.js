@@ -47,7 +47,7 @@ export const VIEWS = Object.freeze({
   settings: ['Cài đặt', 'Kết nối mô hình và quản lý dữ liệu cục bộ.'],
   health: ['Tình trạng hệ thống', 'Kiểm tra vận hành, sao lưu và bảo trì định kỳ.'],
 });
-export const JOB_NAMES = {
+export const JOB_NAMES = { image_reanalyze: 'Phân tích lại ảnh', image_reanalyze_failed: 'Phân tích lại các ảnh lỗi',
   collect: 'Thu thập tin nhắn', watch: 'Theo dõi nguồn', classify: 'Phân loại tin nhắn',
   collect_analyze: 'Thu thập & phân tích',
   lookup: 'Tra cứu hồ sơ', search: 'Tìm hồ sơ', download: 'Tải video',
@@ -138,7 +138,7 @@ export function panel(title, subtitle, content, action = '') {
 export function accountsEnabled() { return state.bootstrap?.accounts_enabled === true; }
 export function canAdmin() { return !accountsEnabled() || state.me?.role === 'admin'; }
 export function canReview() { return !accountsEnabled() || ['admin', 'reviewer'].includes(state.me?.role); }
-const ADMIN_ACTIONS = new Set(['alert-test', 'collect', 'watch-create', 'watch-pause', 'watch-resume', 'watch-delete', 'collect-analyze', 'collect-find-groups', 'collect-add-manual', 'collect-add', 'collect-selected', 'source-collect', 'delete-source', 'delete-message', 'batch-delete', 'batch-classify', 'batch-analyze-image', 'batch-analyze-video', 'classify-message', 'extract-message-part', 'classify-message-part', 'cancel-job', 'clear-key', 'clear-vision', 'backup']);
+const ADMIN_ACTIONS = new Set(['image-reanalyze', 'image-reanalyze-failed', 'alert-test', 'collect', 'watch-create', 'watch-pause', 'watch-resume', 'watch-delete', 'collect-analyze', 'collect-find-groups', 'collect-add-manual', 'collect-add', 'collect-selected', 'source-collect', 'delete-source', 'delete-message', 'batch-delete', 'batch-classify', 'batch-analyze-image', 'batch-analyze-video', 'classify-message', 'extract-message-part', 'classify-message-part', 'cancel-job', 'clear-key', 'clear-vision', 'backup']);
 export function actionAllowed(action) { if (['health', 'health-refresh', 'maintenance-run'].includes(action)) return canAdmin(); if (action?.startsWith('case-') && action !== 'case-open') return canReview(); return !ADMIN_ACTIONS.has(action) || canAdmin(); }
 export function formAllowed(kind) {
   if (kind?.startsWith('case-')) return canReview();
@@ -231,4 +231,20 @@ export function telegramBadges(message, detail = false) {
 export function messageVersions(data) {
   const rows = list(data.versions);
   return `<details id="message-versions"${rows.length ? ' open' : ''}><summary>Lịch sử phiên bản (${number(data.message?.versions_count || 0)})</summary>${rows.map(row => `<div class="detail-block"><time>${esc(date(row.captured_at))}</time><pre class="detail-text">${esc(row.text)}</pre></div>`).join('') || '<p class="muted">Chưa có phiên bản trước.</p>'}</details>`;
+}
+
+
+export const VISION_ERRORS = Object.freeze({
+  vision_timeout: 'Quá thời gian chờ mô hình thị giác',
+  network_error: 'Không kết nối được tới nhà cung cấp',
+  rate_limited: 'Nhà cung cấp giới hạn tốc độ',
+  provider_unavailable: 'Máy chủ mô hình đang quá tải/lỗi',
+  http_error: 'Lỗi HTTP từ nhà cung cấp',
+});
+export function visionErrorText(code, diagnostics = {}) {
+  const status = Number.isInteger(diagnostics?.http_status) ? diagnostics.http_status : null;
+  const attempts = Number.isInteger(diagnostics?.attempts) ? diagnostics.attempts : null;
+  const detail = `${status ? ` (HTTP ${status})` : ''}${attempts ? ` sau ${attempts} lần thử` : ''}`;
+  const text = VISION_ERRORS[code] || `Không hoàn tất phân tích (${code || 'lỗi chưa rõ'})`;
+  return `${text}${detail}.${['rate_limited', 'provider_unavailable', 'vision_timeout', 'network_error'].includes(code) ? ' Lỗi tạm thời: đợi vài phút rồi bấm Phân tích lại.' : ''}`;
 }

@@ -1,7 +1,7 @@
-import { $, BASE_MEDIA_DEFAULTS, MEDIA_DEFAULTS_KEY, SOURCE_KINDS, STATUS_NAMES, check, date, empty, esc, field, formEnd, formError, info, keyWarning, labelBadge, list, mediaUrl, number, panel, safeMediaUrl, selectOptions, state, statusBadge, textInput, toast } from './common.js';
+import { canAdmin, visionErrorText, $, BASE_MEDIA_DEFAULTS, MEDIA_DEFAULTS_KEY, SOURCE_KINDS, STATUS_NAMES, check, date, empty, esc, field, formEnd, formError, info, keyWarning, labelBadge, list, mediaUrl, number, panel, safeMediaUrl, selectOptions, state, statusBadge, textInput, toast } from './common.js';
 import { collectLimit, collectRangeLabel } from './collection.js';
 import { closeDrawer, messagePartActive } from './messages.js';
-import { postJob, schedulePoll } from './jobs.js';
+import { confirmJob, postJob, schedulePoll } from './jobs.js';
 import { loadView, navigate } from '../app.js';
 import { mediaDraftKey, workspaceTabPanel, workspaceTabs } from './workspace.js';
 import { api } from './api.js';
@@ -203,6 +203,7 @@ function mediaTimestamp(value) {
 const mediaText = (value) => typeof value === 'string' ? value.trim() : '';
 function mediaStageNote(stage, noun, hasText = false) {
   if (!stage || typeof stage !== 'object') return hasText ? '' : `Chưa có kết quả ${noun}.`;
+  if (stage.status === 'error' && noun === 'thị giác') return `${visionErrorText(stage.reason || stage.error_code, stage.diagnostics)}${hasText ? ' Chỉ hiển thị phần đã lưu trước lỗi.' : ''}`;
   if (stage.status === 'error') return `${noun} gặp lỗi${stage.reason || stage.error_code ? ` (${stage.reason || stage.error_code})` : ''}.${hasText ? ' Chỉ hiển thị phần đã lưu trước lỗi.' : ' Chưa có nội dung cho phần này.'}`;
   if (stage.status === 'skipped') return `Chưa chạy ${noun} trong bản phân tích này.`;
   if (stage.status === 'no_audio') return 'Bản phân tích không ghi nhận luồng âm thanh.';
@@ -218,12 +219,17 @@ function mediaParagraphs(texts) {
   return texts.filter(Boolean).map((text) => `<p class="media-evidence-text">${esc(text)}</p>`).join('');
 }
 function mediaAnalysisHeader(kind, analysis, classifications) {
-  return `<header class="media-result-header"><div><h3>Bản phân tích #${esc(analysis.id)}</h3>${statusBadge(analysis.status)}</div><div class="media-result-verdicts">${mediaClassifications(kind, analysis, classifications)}</div></header>${analysis.error_code ? `<p class="media-evidence-note media-evidence-note--error">${esc(analysis.error_code)} · Chỉ hiển thị nội dung đã lưu.</p>` : ''}${analysis.status === 'partial' ? '<p class="media-evidence-note">Bản phân tích thiếu một phần. Phần chưa xử lý không có nghĩa nội dung an toàn.</p>' : ''}`;
+  return `<header class="media-result-header"><div><h3>Bản phân tích #${esc(analysis.id)}</h3>${statusBadge(analysis.status)}</div><div class="media-result-verdicts">${mediaClassifications(kind, analysis, classifications)}</div></header>${analysis.error_code ? `<p class="media-evidence-note media-evidence-note--error">${esc(visionErrorText(analysis.error_code, analysis.vision?.diagnostics))} · Chỉ hiển thị nội dung đã lưu.</p>` : ''}${analysis.status === 'partial' ? '<p class="media-evidence-note">Bản phân tích thiếu một phần. Phần chưa xử lý không có nghĩa nội dung an toàn.</p>' : ''}`;
 }
 function imageDetails(analysis, classifications) {
   const url = safeMediaUrl(analysis.source_url);
   const visionText = list(analysis.vision?.frames).map((frame) => mediaText(frame?.description));
-  return `${mediaAnalysisHeader('image', analysis, classifications)}<figure class="media-evidence-card media-evidence-card--image">${url ? `<img class="media-evidence-image" src="${esc(url)}" alt="Ảnh của bản phân tích #${esc(analysis.id)}" loading="lazy">` : '<div class="media-evidence-missing">Ảnh gốc không còn khả dụng. Nội dung trích xuất vẫn được giữ bên dưới.</div>'}<figcaption class="media-evidence-caption">${mediaDisclosure('Văn bản OCR', mediaParagraphs([mediaText(analysis.ocr?.text)]), analysis.ocr, 'OCR')}${mediaDisclosure('Mô tả thị giác', mediaParagraphs(visionText), analysis.vision, 'thị giác')}</figcaption></figure>`;
+  const retry = ['error', 'partial'].includes(analysis.status) && analysis.vision?.status === 'error'
+    ? analysis.newer_analysis_id
+      ? `<p class="muted">Đã có bản phân tích mới hơn <a href="#image?tab=results&amp;analysis=${esc(analysis.newer_analysis_id)}">#${esc(analysis.newer_analysis_id)}</a></p>`
+      : canAdmin() ? `<button type="button" class="btn btn--primary" data-action="image-reanalyze" data-id="${esc(analysis.id)}">Phân tích lại</button>` : ''
+    : '';
+  return `${mediaAnalysisHeader('image', analysis, classifications)}${retry}<figure class="media-evidence-card media-evidence-card--image">${url ? `<img class="media-evidence-image" src="${esc(url)}" alt="Ảnh của bản phân tích #${esc(analysis.id)}" loading="lazy">` : '<div class="media-evidence-missing">Ảnh gốc không còn khả dụng. Nội dung trích xuất vẫn được giữ bên dưới.</div>'}<figcaption class="media-evidence-caption">${mediaDisclosure('Văn bản OCR', mediaParagraphs([mediaText(analysis.ocr?.text)]), analysis.ocr, 'OCR')}${mediaDisclosure('Mô tả thị giác', mediaParagraphs(visionText), analysis.vision, 'thị giác')}</figcaption></figure>`;
 }
 function videoEvidence(analysis) {
   const local = analysis.local_ocr, visual = analysis.vision, transcript = analysis.transcript;
@@ -319,7 +325,8 @@ export async function changeMediaLibrarySource(view, value) {
 }
 export async function renderImage(signal) {
   const revision = state.revision, db = state.db;
-  const data = await api('images', { signal });
+  const requested = state.params.get('analysis');
+  const data = await api(`images${/^[1-9][0-9]*$/.test(requested || '') ? `?analysis=${encodeURIComponent(requested)}` : ''}`, { signal });
   if (signal?.aborted || revision !== state.revision || db !== state.db) return '';
   state.images = data;
   const files = list(data.files), analyses = list(data.analyses), libraryData = mediaLibrary('image', data);
@@ -333,7 +340,7 @@ export async function renderImage(signal) {
   const details = analysis ? `<div class="${String(state.params.get('analysis')) === String(analysis.id) ? 'card-highlight' : ''}" id="analysis-${esc(analysis.id)}">${imageDetails(analysis, data.classifications)}</div>` : empty('Chưa có phân tích ảnh', 'Chạy OCR cục bộ để lưu chữ nhận diện.');
   const library = panel('Thư viện ảnh', '', `${mediaLibraryControls('image', libraryData, state.selectedImage)}${preview}`);
   const analyze = `${keyWarning()}${info('OCR mặc định chỉ dùng Tesseract trên máy, không gọi mô hình. Bỏ qua thị giác ngữ nghĩa tạo kết quả thiếu một phần. Không có chữ nhận diện không có nghĩa ảnh an toàn.')}${!config.tesseract_available ? info('Chưa tìm thấy Tesseract trên PATH máy chủ. Nếu thiếu engine hoặc gói ngôn ngữ, tác vụ sẽ ghi lỗi rõ ràng; không tự tải gói.') : ''}${panel('Đọc ảnh bằng OCR', 'PNG, JPEG, WebP · Việt + Anh mặc định · OCR 30 giây.', `<form data-form="image_analyze"><div class="form-grid">${field('image-analysis-path', 'Ảnh cần phân tích', `<select id="image-analysis-path" name="path" required>${selectOptions(files.length ? files.map((f) => [f.path, f.path]) : [['', 'Chưa có ảnh']], state.selectedImage)}</select>`)}${ocrLanguageField('image', defaults.image.ocr_language)}${check('image-vision', 'vision', 'Bật thêm thị giác ngữ nghĩa · theo cấu hình thị giác đã lưu', config.vision_configured ? defaults.image.vision : false, config.vision_configured ? '' : 'disabled')}${config.vision_remote ? check('image-allow-remote', 'allow_remote', 'Tôi đồng ý gửi ảnh tới model từ xa (có thể tính phí)', false, 'disabled') : ''}</div>${!config.vision_configured ? '<p class="hint">Chưa cấu hình thị giác. Để tùy chọn tắt nếu chỉ đọc chữ.</p>' : ''}${config.vision_remote ? info('Mô hình thị giác đang ở xa: ảnh sẽ rời máy này và có thể phát sinh chi phí. Cần tự xác nhận đồng ý cho từng tác vụ.') : ''}${formEnd('Chạy OCR ảnh', 'Cấu hình gửi thành công được lưu làm mặc định cho lần sau. Không tự tải mô hình; quyền gửi ảnh tới endpoint từ xa phải xác nhận riêng.')}</form>`)}`;
-  const results = `${keyWarning()}${panel('Phân tích ảnh đã lưu', `${number(analyses.length)} bản ghi gần đây`, `${analyses.length ? field('saved-image-analysis', 'Chọn bản phân tích', `<select id="saved-image-analysis">${selectOptions(analyses.map((a) => [a.id, `#${a.id} · ${a.source_path || 'Media không khả dụng'}`]), selectedId)}</select>`) : ''}${details}`)}${panel('Phân loại ảnh · hành động riêng', 'Jev nhận bằng chứng đã lưu; không tự gửi khi chạy OCR.', mediaClassificationForm('image', analyses))}`;
+  const results = `${keyWarning()}${panel('Phân tích ảnh đã lưu', `${number(analyses.length)} bản ghi gần đây`, `${canAdmin() && data.failed_count ? `<button type="button" class="btn btn--secondary" data-action="image-reanalyze-failed" data-count="${esc(data.failed_count)}">Phân tích lại các ảnh lỗi</button>` : ''}${analyses.length ? field('saved-image-analysis', 'Chọn bản phân tích', `<select id="saved-image-analysis">${selectOptions(analyses.map((a) => [a.id, `#${a.id} · ${a.source_path || 'Media không khả dụng'}`]), selectedId)}</select>`) : ''}${details}`)}${panel('Phân loại ảnh · hành động riêng', 'Jev nhận bằng chứng đã lưu; không tự gửi khi chạy OCR.', mediaClassificationForm('image', analyses))}`;
   return `<div class="image-workspace section-stack">${workspaceTabs('image')}${workspaceTabPanel('image', 'library', library)}${workspaceTabPanel('image', 'analyze', analyze)}${workspaceTabPanel('image', 'results', results)}</div>`;
 }
 function videoDetails(analysis, classifications) {
@@ -369,4 +376,20 @@ ${panel('Tải video từ Telegram', 'Một liên kết tin nhắn, sử dụng 
   const analyze = `${keyWarning()}${!config.whisper_available ? info('Whisper chưa sẵn sàng trong môi trường máy chủ. Phân tích giọng nói có thể báo lỗi hoặc thiếu bước.') : ''}${!config.vision_configured ? info('Chưa có cấu hình mô hình thị giác. Bạn có thể bỏ qua; kết quả phải ghi nhận khoảng trống này ngay cả khi OCR thành công.') : ''}${config.vision_remote ? info('Mô hình thị giác đang ở xa: khung hình sẽ rời máy này và có thể phát sinh chi phí. Cần tự xác nhận đồng ý cho từng tác vụ.') : ''}${panel('Phân tích lời nói và khung hình', 'Chọn file đã lưu. Lấy khung theo số giây, không tự tải model.', `<form data-form="video_analyze"><div class="form-grid">${field('video-analysis-path', 'File cần phân tích', `<select id="video-analysis-path" name="path" required>${selectOptions(fileOptions.length ? fileOptions : [['', 'Chưa có video']], state.selectedVideo)}</select>`)}${field('video-language', 'Ngôn ngữ lời nói', `<select id="video-language" name="language" required>${selectOptions([['vi', 'Tiếng Việt'], ['en', 'Tiếng Anh'], ['auto', 'Tự nhận diện']], defaults.video.language)}</select>`)}${field('video-whisper-model', 'Mô hình Whisper cục bộ', `<select id="video-whisper-model" name="model">${selectOptions([['tiny', 'Whisper tiny'], ['base', 'Whisper base']], defaults.video.model)}</select>`)}${field('video-interval', 'Số giây mỗi khung hình', textInput('video-interval', 'interval', defaults.video.interval, 'type="number" min="0.5" max="60" step="0.5" required'))}${check('video-ocr', 'ocr', 'Đọc chữ trong khung hình bằng Tesseract cục bộ', defaults.video.ocr)}${ocrLanguageField('video', defaults.video.ocr_language)}${check('video-vision', 'vision', 'Sử dụng mô hình thị giác', config.vision_configured ? defaults.video.vision : false, config.vision_configured ? '' : 'disabled')}</div>${formEnd('Phân tích video', 'Cấu hình gửi thành công được lưu làm mặc định cho lần sau. OCR không thay thế thị giác ngữ nghĩa.')}</form>`)}`;
   const results = `${keyWarning()}${panel('Bản phân tích đã lưu', `${number(analyses.length)} bản phân tích · ${number(list(data.classifications).length)} kết quả phân loại`, `${analyses.length ? field('saved-video-analysis', 'Xem bản phân tích', `<select id="saved-video-analysis" data-action="select-analysis">${selectOptions(analyses.map((analysis) => [analysis.id, `#${analysis.id} · ${analysis.source_path || ''} · ${STATUS_NAMES[analysis.status] || analysis.status}`]), selectedAnalysisId)}</select>`) : ''}${selectedAnalysis ? `<div class="${String(state.params.get('analysis')) === String(selectedAnalysis.id) ? 'card-highlight' : ''}" id="analysis-${esc(selectedAnalysis.id)}">${videoDetails(selectedAnalysis, data.classifications)}</div>` : empty('Chưa có phân tích video', 'Phân tích một file trong thư viện để xem bằng chứng và trạng thái tại đây.')}`)}${panel('Phân loại một bản phân tích', 'Chỉ dùng analysis ID đã lưu, không gán nhãn từ tên file.', mediaClassificationForm('video', analyses))}`;
   return `<div class="video-workspace section-stack">${workspaceTabs('video')}${workspaceTabPanel('video', 'library', library)}${workspaceTabPanel('video', 'analyze', analyze)}${workspaceTabPanel('video', 'results', results)}</div>`;
+}
+
+
+export async function retryImageAnalysis(target, batch = false, imageId = target.dataset.id) {
+  const config = state.bootstrap?.config || {};
+  if (!canAdmin() || !batch && (!Number.isSafeInteger(Number(imageId)) || Number(imageId) < 1)) return;
+  const kind = batch ? 'image_reanalyze_failed' : 'image_reanalyze';
+  const count = batch ? Math.min(20, Number(target.dataset.count) || 20) : 1;
+  const params = { allow_remote: config.vision_remote === true, ...(batch ? { limit: count } : { image_id: Number(imageId) }) };
+  if (!confirmJob(kind, params)) return;
+  target.disabled = true;
+  try {
+    const job = await postJob(kind, params);
+    toast(`Đã tiếp nhận tác vụ #${job.id}. Khi hoàn tất, làm mới và chọn bản phân tích mới nhất.`);
+    schedulePoll();
+  } finally { target.disabled = false; }
 }

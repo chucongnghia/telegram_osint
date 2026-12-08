@@ -1,4 +1,4 @@
-import { $, $$, LABELS, LEVEL_LABELS, badge, button, date, demoBadge, empty, esc, externalUrl, field, icon, info, labelBadge, levelLabel, list, number, panel, pretty, selectOptions, state, reviewChip, telegramBadges, messageVersions, statusBadge, textInput, toast } from './common.js';
+import { VISION_ERRORS, visionErrorText, $, $$, LABELS, LEVEL_LABELS, badge, button, date, demoBadge, empty, esc, externalUrl, field, icon, info, labelBadge, levelLabel, list, number, panel, pretty, selectOptions, state, reviewChip, telegramBadges, messageVersions, statusBadge, textInput, toast } from './common.js';
 import { activeJob, createJob } from './jobs.js';
 import { api } from './api.js';
 import { loadView, showPageError } from '../app.js';
@@ -21,6 +21,7 @@ function messageParts(message) {
 function messagePartNotice(part) {
   if (part.kind === 'text') return part.content ? '' : 'Tin không có nội dung chữ.';
   const noun = part.kind === 'image' ? 'OCR ảnh' : 'trích xuất ngữ nghĩa video';
+  if (['error', 'partial'].includes(part.status) && Object.hasOwn(VISION_ERRORS, part.error_code)) return visionErrorText(part.error_code, part.diagnostics);
   if (part.status === 'error') return `Không hoàn tất ${noun}${part.error_code ? ` (${part.error_code})` : ''}. Có thể chạy lại.`;
   if (part.status === 'pending') return part.kind === 'image' ? 'Chưa đọc chữ trong ảnh.' : 'Chưa có nội dung từ mô hình thị giác.';
   if (part.status === 'empty') return part.kind === 'image' ? 'OCR hoàn tất, không nhận được chữ. Không đồng nghĩa ảnh an toàn.' : 'Mô hình chưa trả về mô tả cảnh. Không thay bằng caption hoặc OCR.';
@@ -28,8 +29,8 @@ function messagePartNotice(part) {
   return '';
 }
 export function messagePartActive(message, part) {
-  return state.jobs.some((job) => activeJob(job) && job.kind === 'message_extract'
-    && job.params?.db === state.db && Number(job.params?.message_id) === Number(message.id) && job.params?.part_type === part.kind);
+  return state.jobs.some((job) => activeJob(job) && ['message_extract', 'image_reanalyze', 'image_reanalyze_failed'].includes(job.kind)
+    && job.params?.db === state.db && (Number(job.params?.message_id) === Number(message.id) || job.params?.message_ids?.includes(Number(message.id))) && (job.params?.part_type === part.kind || job.kind === 'image_reanalyze_failed' && part.kind === 'image'));
 }
 function messagePartActions(message, part) {
   const id = esc(message.id), kind = esc(part.kind), aid = Number(part.analysis_id);
@@ -38,8 +39,8 @@ function messagePartActions(message, part) {
     if (String(part.content || '').trim() && needsClassification(part)) processing = `<button type="button" class="icon-button" data-action="classify-message" data-id="${id}" title="Phân loại phần text" aria-label="Phân loại phần text của tin ${id}">${icon('scan', 18)}</button>`;
   } else {
     const busy = messagePartActive(message, part);
-    const title = busy ? 'Đang xử lý' : part.kind === 'image' ? 'Đọc OCR ảnh' : 'Trích xuất video';
-    processing = `<button type="button" class="btn btn--secondary part-extract" data-action="extract-message-part" data-id="${id}" data-part-type="${kind}"${busy ? ' disabled' : ''}>${esc(title)}</button>`;
+    const title = busy ? 'Đang xử lý' : part.kind === 'image' ? (part.analysis_status === 'error' || part.status === 'error' ? 'Phân tích lại' : 'Đọc OCR ảnh') : 'Trích xuất video';
+    processing = `<button type="button" class="btn btn--secondary part-extract" data-action="extract-message-part" data-id="${id}" data-part-type="${kind}"${part.kind === 'image' && part.analysis_status === 'error' && aid > 0 ? ` data-retry-id="${aid}"` : ''}${busy ? ' disabled' : ''}>${esc(title)}</button>`;
     if (Number.isSafeInteger(aid) && aid > 0 && ['ready', 'partial'].includes(part.analysis_status) && ['ready', 'partial'].includes(part.status) && String(part.content || '').trim() && needsClassification(part)) {
       processing += `<button type="button" class="icon-button" data-action="classify-message-part" data-id="${id}" data-part-type="${kind}" data-analysis-id="${aid}" data-analysis-status="${esc(part.analysis_status)}" title="Phân loại riêng phần ${MESSAGE_TYPES[part.kind]}" aria-label="Phân loại phần ${MESSAGE_TYPES[part.kind]} của tin ${id}">${icon('scan', 18)}</button>`;
     }

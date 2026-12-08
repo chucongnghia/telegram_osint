@@ -337,7 +337,7 @@ class MediaMixin:
             item["source_ids"] = sorted(linked[item["path"]])
         return [sources[key] for key in sorted(sources)]
 
-    def images(self, conn):
+    def images(self, conn, analysis_id=None):
         from .. import dashboard_service as ds
 
         files = self._media_files(IMAGE_OCR_TYPES)
@@ -345,7 +345,19 @@ class MediaMixin:
         columns = self._media_columns(conn, "image")
         if {"id", "status", "source_path", "image_sha256", "created_at", "error_code",
                 "media_json", "ocr_json", "vision_json", "evidence_json"} <= columns.get("image_analyses", set()):
-            for row in conn.execute("SELECT id,status,source_path,image_sha256,created_at,error_code,media_json,ocr_json,vision_json,evidence_json FROM image_analyses ORDER BY id DESC LIMIT 20"):
+            # Include a deep-linked historical row without increasing the recent page.
+            selected = _integer(analysis_id, "analysis", 1, 2147483647) if analysis_id is not None else None
+            related = "n.image_sha256=a.image_sha256"
+            if 'message_row_id' in columns['image_analyses']:
+                related += " OR (a.message_row_id IS NOT NULL AND n.message_row_id=a.message_row_id)"
+            query = f"""SELECT a.id,a.status,a.source_path,a.image_sha256,a.created_at,a.error_code,
+                    a.media_json,a.ocr_json,a.vision_json,a.evidence_json,
+                    (SELECT n.id FROM image_analyses n WHERE n.id>a.id AND ({related})
+                     ORDER BY n.id DESC LIMIT 1) AS newer_analysis_id
+                FROM image_analyses a WHERE a.id IN
+                    (SELECT id FROM image_analyses ORDER BY id DESC LIMIT 20) OR a.id=?
+                ORDER BY a.id DESC"""
+            for row in conn.execute(query, (selected,)):
                 raw = dict(row)
                 source_ref = self._media_ref(raw["source_path"], IMAGE_TYPES)
                 item = {key: raw[key] for key in ("id", "status", "created_at", "error_code")}
@@ -355,11 +367,26 @@ class MediaMixin:
                             ocr=_public_value(ds._json(raw["ocr_json"], {})),
                             vision=_public_value(ds._json(raw["vision_json"], {})),
                             evidence=_public_value(ds._json(raw["evidence_json"], {})))
+                item['newer_analysis_id'] = raw['newer_analysis_id']
+                # Prefer the retained original if the initial source disappeared.
+                item['source_url'] = self._media_ref(ds._json(raw['media_json'], {}).get('original_path'), IMAGE_TYPES) or source_ref
                 analyses.append(item)
         if {"id", "image_analysis_id", "status", "label", "model", "error_code"} <= columns.get("image_classifications", set()):
             classifications = [dict(row) for row in conn.execute("SELECT id,image_analysis_id,status,label,model,error_code FROM image_classifications ORDER BY id DESC LIMIT 100")]
         sources = self._media_library_sources(conn, files, "image", columns)
-        return {"files": files, "analyses": analyses, "classifications": classifications, "sources": sources}
+        from types import SimpleNamespace
+        from ..image_pipeline import ImageStore, failed_reanalyses
+        failed_count = 0
+        if {'id', 'message_row_id', 'image_sha256', 'status', 'error_code', 'vision_json'} <= columns.get('image_analyses', set()):
+            try:
+                failed_count = len(failed_reanalyses(ImageStore(SimpleNamespace(conn=conn))))
+            except sqlite3.OperationalError as exc:
+                if not str(exc).startswith('no such function: json_'):
+                    raise
+                # Browsing remains available on old SQLite builds without JSON.
+                failed_count = sum(item['vision'].get('status') == 'error' and not item['newer_analysis_id']
+                                   for item in analyses)
+        return {"files": files, "analyses": analyses, "classifications": classifications, "sources": sources, "failed_count": failed_count}
 
     def videos(self, conn):
         from .. import dashboard_service as ds

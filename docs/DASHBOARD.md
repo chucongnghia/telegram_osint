@@ -444,3 +444,28 @@ vào thư mục riêng chạy `sha256sum -c SHA256SUMS`. Đối chiếu thêm SH
 ZIP qua kênh tin cậy. Checksum không phải chữ ký xác nhận tác giả.
 Xem [USAGE.md — Hồ sơ vụ việc và gói bằng chứng](USAGE.md#hồ-sơ-vụ-việc-và-gói-bằng-chứng)
 để biết nội dung manifest, lịch sử và giới hạn media.
+
+### Phân tích lại ảnh lỗi
+
+Trong **Ảnh và OCR → Kết quả đã lưu → Phân tích ảnh đã lưu**, bản lỗi hoặc
+thiếu một phần vì vision hiển thị nguyên nhân tiếng Việt, HTTP status và số lần
+thử nếu có. Admin dùng **Phân tích lại** để chạy trên ảnh gốc đã giữ, dùng lại
+OCR thành công và tạo bản phân tích mới; lịch sử cũ được giữ. Nếu đã có bản mới
+hơn, giao diện đưa liên kết **Đã có bản phân tích mới hơn #N**. Sau khi tiếp
+nhận job, toast nhắc làm mới/chọn bản mới nhất khi tác vụ hoàn tất.
+
+Nút **Phân tích lại các ảnh lỗi** xử lý tối đa 20 ảnh lỗi vision tạm thời chưa
+có kết quả mới hơn thành công. Xác nhận nêu số ảnh, việc gửi ảnh tới provider
+và chi phí có thể phát sinh, kể cả retry. Job chạy tuần tự có khoảng nghỉ và
+dừng khi gặp lỗi không tạm thời. Bảng tin nhắn cũng đổi nút phần ảnh lỗi thành
+**Phân tích lại**, cùng thông báo nguyên nhân dễ đọc.
+
+API `/api/jobs` (POST, admin + CSRF) nhận `image_reanalyze` với
+`{image_id, allow_remote}` hoặc `image_reanalyze_failed` với
+`{limit: 1..20, allow_remote}`. Provider từ xa yêu cầu `allow_remote: true` sau
+xác nhận từng lần. Dùng cùng hàng đợi ảnh; chặn job trùng image ID hoặc cùng
+phần ảnh của tin nhắn với `message_extract`. Batch giữ danh sách ID khi gửi,
+kiểm tra lại điều kiện tại lúc chạy và không mở rộng sang ảnh lỗi mới phát
+sinh trong khi chờ. Mọi lần gửi đều đi qua audit `job_submit` hiện có. Viewer
+và reviewer chỉ đọc kết quả. Video có retry tự động nhưng chưa có nút phân
+tích lại từ bản lưu vì chưa giữ bản sao video gốc bất biến.

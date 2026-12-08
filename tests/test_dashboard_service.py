@@ -1793,7 +1793,7 @@ class DashboardTest(unittest.TestCase):
             before = self.dbpath.read_bytes()
             status, _, raw = self.request(server, "GET", "/api/images")
             self.assertEqual(status, 200, raw)
-            self.assertEqual(json.loads(raw), {"files": [], "analyses": [], "classifications": [], "sources": []})
+            self.assertEqual(json.loads(raw), {"files": [], "analyses": [], "classifications": [], "sources": [], "failed_count": 0})
             self.assertEqual(before, self.dbpath.read_bytes())
             with self.app.read_db() as conn:
                 self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], version)

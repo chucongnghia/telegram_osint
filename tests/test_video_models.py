@@ -314,14 +314,17 @@ class VisionTests(ErrorAssertions, unittest.TestCase):
             self.respond(body)
             self.error("invalid_response", lambda: self.client.describe(self.frames))
 
-    def test_http_errors_timeout_and_response_cap_no_retry(self):
-        for exception, code in ((urllib.error.HTTPError("http://private-api-secret", 401, "private-provider-error", {}, None), "http_error"),
-                                (urllib.error.URLError("private-provider-error"), "network_error"),
-                                (TimeoutError("private-provider-error"), "network_error")):
+    def test_http_errors_timeout_and_response_cap(self):
+        # 401 is permanent: one attempt. Network errors/timeouts are transient and
+        # retried up to max_attempts (sleep injected so the test does not wait).
+        self.client._sleep = lambda seconds: None
+        for exception, code, calls in ((urllib.error.HTTPError("http://private-api-secret", 401, "private-provider-error", {}, None), "http_error", 1),
+                                       (urllib.error.URLError("private-provider-error"), "network_error", 3),
+                                       (TimeoutError("private-provider-error"), "vision_timeout", 3)):
             self.opener.open.reset_mock()
             self.opener.open.side_effect = exception
             self.error(code, lambda: self.client.describe(self.frames))
-            self.opener.open.assert_called_once()
+            self.assertEqual(self.opener.open.call_count, calls)
         self.opener.open.side_effect = None
         self.opener.open.return_value = Response(b"x" * (vm.MAX_RESPONSE_BYTES + 1))
         self.error("response_limit", lambda: self.client.describe(self.frames))

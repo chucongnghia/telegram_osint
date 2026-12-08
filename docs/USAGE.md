@@ -1439,3 +1439,56 @@ Nhà cung cấp không có khóa idempotency: nếu tiến trình chết sau khi
 nhận tin nhưng trước khi lưu receipt, một lần retry có thể gửi trùng.
 `alerts test` gửi thông báo thử ngay cả khi công tắc tổng đang tắt, vẫn theo giới
 hạn giờ; không gửi nội dung tin thật.
+
+### Vision: retry và phân tích lại ảnh
+
+Vision dùng chung cho ảnh và video: mỗi khung hình được thử tối đa 3 lần khi lỗi
+kết nối/DNS, timeout, HTTP 408/429/500/502/503/504. Chờ tăng dần (khoảng 2 rồi
+6 giây, có jitter), tôn trọng `Retry-After` dạng số giây hoặc HTTP-date (tối đa
+60 giây mỗi khoảng do nhà cung cấp yêu cầu). Tổng thời gian chờ retry không quá
+120 giây mỗi khung; thời gian xử lý mỗi HTTP request tính riêng. Constructor
+`VisionClient(max_attempts=1..6)` cho phép điều chỉnh; mỗi lần retry có thể phát
+sinh thêm chi phí. Không retry lỗi cấu hình, input, phản hồi không hợp lệ, vượt
+giới hạn phản hồi, hoặc các HTTP khác, kể cả 400/401/403/404.
+
+`image analyze` và `video analyze` nhận `--vision-timeout` mặc định **90 giây**,
+tối đa **300 giây**, độc lập với `--timeout` của OCR ảnh/FFmpeg video và
+`--ocr-timeout` của OCR video. Dashboard truyền `--vision-timeout 90` khi bật
+vision. Mã lỗi mới: `vision_timeout`, `rate_limited` (429),
+`provider_unavailable` (408 hoặc 5xx); `network_error` dành cho kết nối/DNS,
+`http_error` cho HTTP còn lại. Các mã cũ vẫn đọc được. `vision_json.reason` và
+`vision_json.diagnostics` lưu mã lỗi, `attempts`, `http_status` nguyên nếu có,
+và `retry_after` thực tế dùng nếu có. Không lưu body của phản hồi HTTP lỗi,
+API key hay ảnh trong chẩn đoán. Các khung đã xử lý thành công vẫn được giữ.
+
+```bash
+python3 main.py image --db data/telegram.sqlite3 reanalyze 39 --allow-remote
+python3 main.py image --db data/telegram.sqlite3 reanalyze 39 \
+  --vision --vision-provider gemini --vision-model gemini-3.1-flash-lite \
+  --vision-timeout 90 --allow-remote
+python3 main.py image --db data/telegram.sqlite3 reanalyze 39 --no-reuse-ocr
+python3 main.py image --db data/telegram.sqlite3 reanalyze-failed --limit 20 --allow-remote
+```
+
+`reanalyze` kiểm tra ảnh gốc đã giữ trong thư mục artifact của bản phân tích:
+file phải còn tồn tại, không qua symlink và SHA-256 phải trùng. Lỗi
+`original_missing` giải thích khi không thể dùng ảnh gốc; không tải thay bằng ảnh
+khác. Luôn tạo **row mới**, giữ `message_row_id`, cấu hình đã lưu và
+`options.reanalysis_of`; không sửa row lịch sử. Mặc định dùng lại OCR thành công
+khi chạy vision (`ocr.reused_from`); `--no-reuse-ocr` buộc chạy OCR lại. Với bản
+chưa yêu cầu vision, chạy lại OCR; thêm `--vision` để bật thị giác. Các cờ vision
+cho phép đổi model/provider/endpoint; gửi tới endpoint từ xa luôn cần
+`--allow-remote`, kể cả khi bản cũ đã có consent.
+
+`reanalyze-failed` chọn tối đa 20 bản lỗi/partial thị giác tạm thời gần nhất
+(`vision_timeout`, `network_error`, `rate_limited`, `provider_unavailable`,
+`http_error`), gộp theo SHA-256/phần ảnh của tin nhắn và bỏ bản đã có phân tích
+mới hơn thành công. Chạy tuần tự, nghỉ 4 giây giữa các ảnh, 15 giây sau lỗi
+`rate_limited`; dừng khi gặp lỗi không tạm thời, gồm cấu hình/credentials/consent
+hoặc HTTP không được retry. Cuối lượt in số được chọn, thành công, lỗi và cờ
+`stopped`. Ảnh gốc không còn cũng dừng lượt để người vận hành kiểm tra.
+
+Video hiện giữ khung hình/âm thanh trích xuất, **chưa giữ bản sao video gốc bất
+biến có kiểm tra hash** như ảnh. Vì vậy chưa có `video reanalyze`; chạy lại
+`video analyze PATH` khi còn video nguồn. Retry và timeout riêng vẫn áp dụng
+cho từng khung hình video.

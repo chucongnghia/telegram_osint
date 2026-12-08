@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 import sqlite3
 
 MAX_CONTENT_CHARS = 16000
@@ -144,14 +145,15 @@ def _legacy_image(part, record):
         _ocr(part, {"status": "success", "text": record["ocr_text"]})
 
 
-def _media_parts(conn, ids, tables, kind):
+def _media_parts(conn, ids, tables, kind, image_vision=False):
     """At most two SELECTs per kind, regardless of the page's row count."""
     analysis_table, classification_table = f"{kind}_analyses", f"{kind}_classifications"
     if not ids or analysis_table not in tables:
         return {}, {}
     placeholders = ",".join("?" for _ in ids)
     evidence_column = "ocr_json" if kind == "image" else "vision_json"
-    analyses = _fetch(conn, f"""SELECT id,message_row_id,status,error_code,{evidence_column}
+    extra = ',vision_json' if kind == 'image' and image_vision else ''
+    analyses = _fetch(conn, f"""SELECT id,message_row_id,status,error_code,{evidence_column}{extra}
         FROM {analysis_table} WHERE id IN (
             SELECT MAX(id) FROM {analysis_table}
             WHERE message_row_id IN ({placeholders}) GROUP BY message_row_id)""", ids)
@@ -181,8 +183,9 @@ def attach_message_parts(conn: sqlite3.Connection, rows: list[dict]) -> list[dic
         return rows
     ids = list(dict.fromkeys(row.get("id") for row in rows
                             if type(row.get("id")) is int and row["id"] > 0))
-    tables = {row["name"] for row in _fetch(conn,
-        "SELECT name FROM sqlite_master WHERE type='table'")}
+    schema = _fetch(conn, "SELECT name,sql FROM sqlite_master WHERE type='table'")
+    tables = {row['name'] for row in schema}
+    image_vision = any(row['name'] == 'image_analyses' and re.search(r'\bvision_json\b', row['sql'] or '') for row in schema)
     records, text_lengths = {}, {}
     if ids and "messages" in tables:
         placeholders = ",".join("?" for _ in ids)
@@ -190,7 +193,7 @@ def attach_message_parts(conn: sqlite3.Connection, rows: list[dict]) -> list[dic
                                 f"FROM messages WHERE id IN ({placeholders})", ids):
             records[item["id"]] = _object(item["record_json"]) or {}
             text_lengths[item["id"]] = item["text_length"]
-    media = {kind: _media_parts(conn, ids, tables, kind) for kind in ("image", "video")}
+    media = {kind: _media_parts(conn, ids, tables, kind, image_vision) for kind in ("image", "video")}
     for row in rows:
         mid = row.get("id")
         record = records.get(mid, {})
@@ -232,6 +235,13 @@ def attach_message_parts(conn: sqlite3.Connection, rows: list[dict]) -> list[dic
                     else:
                         part["status"] = "error"
                     part["error_code"] = part["error_code"] or "analysis_error"
+                visual = _object(analysis.get('vision_json')) or {}
+                diagnostics = visual.get('diagnostics')
+                if isinstance(diagnostics, dict):
+                    safe = {key: diagnostics[key] for key in ('attempts', 'http_status')
+                            if type(diagnostics.get(key)) is int}
+                    if safe:
+                        part['diagnostics'] = safe
                 classification = classifications.get(analysis["id"])
                 if classification is not None:
                     part["classification_status"] = _string(classification["status"])

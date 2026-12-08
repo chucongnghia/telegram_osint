@@ -36,9 +36,11 @@ export function jobResultTarget(job) {
       return { view: 'video', params: { tab: 'library' }, label: 'Xem video đã tải' };
     case 'message_extract':
       return { view: 'messages', params: { ids: params.message_id }, label: 'Xem các phần của tin' };
+    case 'image_reanalyze_failed':
+    case 'image_reanalyze':
     case 'image_analyze':
     case 'image_classify': {
-      const analysis = params.image_id ? { analysis: params.image_id } : {};
+      const analysis = job.kind === 'image_reanalyze' ? {} : params.image_id ? { analysis: params.image_id } : {};
       return { view: 'image', params: { ...analysis, tab: 'results' }, label: 'Xem kết quả ảnh' };
     }
     case 'video_analyze':
@@ -172,13 +174,15 @@ export async function pollJobs() {
   finally { state.polling = false; schedulePoll(); }
 }
 export function confirmJob(kind, params) {
-  const costs = params.jev || ['classify', 'video_classify', 'image_classify'].includes(kind) || (kind === 'video_analyze' && params.vision) || (kind === 'image_analyze' && params.vision);
+  const retry = ['image_reanalyze', 'image_reanalyze_failed'].includes(kind);
+  const costs = retry || params.jev || ['classify', 'video_classify', 'image_classify'].includes(kind) || (kind === 'video_analyze' && params.vision) || (kind === 'image_analyze' && params.vision);
   let budget = '';
   if (params.jev) budget = `\nNgân sách Jev: tối đa ${params.jev_limit} yêu cầu.`;
   if (kind === 'classify') budget = `\nNgân sách: tối đa ${params.limit} yêu cầu Jev.`;
   if (['video_classify', 'image_classify'].includes(kind)) budget = '\nNgân sách: 1 yêu cầu Jev.';
   if (kind === 'video_analyze' && params.vision) budget = `\nLấy khung mỗi ${params.interval} giây; mỗi khung là một yêu cầu thị giác.`;
   if (kind === 'image_analyze' && params.vision) budget = '\nNgân sách thị giác: 1 ảnh.';
+  if (retry) budget = `\nGửi tối đa ${params.limit || 1} ảnh tới nhà cung cấp thị giác; mỗi ảnh có thể thử tối đa 3 lần và phát sinh chi phí.`;
   const network = ['collect', 'watch', 'lookup', 'search', 'download'].includes(kind);
   if (!costs && !network && kind !== 'db_backup') return true;
   return window.confirm(`${JOB_NAMES[kind] || 'Bắt đầu tác vụ'}?\n${kind === 'db_backup' ? 'Máy chủ sẽ tạo một file sao lưu mới của cơ sở dữ liệu đang chọn.' : network ? 'Tác vụ sẽ truy cập mạng và ghi kết quả vào dữ liệu cục bộ.' : 'Nội dung đã lưu sẽ được gửi đến nhà cung cấp mô hình.'}${costs ? ['video_analyze', 'image_analyze'].includes(kind) ? '\nẢnh hoặc khung hình sẽ được gửi tới endpoint thị giác đã cấu hình (có thể ở xa) và có thể phát sinh chi phí.' : '\nNội dung có thể được gửi đến mô hình bên ngoài và có thể phát sinh chi phí.' : ''}${budget}\nChỉ tiếp tục nếu bạn có quyền xử lý dữ liệu này.`);

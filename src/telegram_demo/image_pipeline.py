@@ -13,6 +13,7 @@ import os
 from pathlib import Path
 import re
 import stat
+import time
 import uuid
 
 from .storage import Database, dumps, now
@@ -57,6 +58,13 @@ def _id(value):
     if type(value) is not int or value < 1:
         raise ValueError('ID phải là row ID SQLite dương')
     return value
+
+
+def _analysis_result(row):
+    result = dict(row)
+    for key in ('options', 'media', 'ocr', 'vision', 'evidence'):
+        result[key] = json.loads(result.pop(key + '_json'))
+    return result
 
 
 def _message(store, message_row_id):
@@ -141,10 +149,7 @@ class ImageStore:
         row = self.db.conn.execute('SELECT * FROM image_analyses WHERE id=?', (_id(analysis_id),)).fetchone()
         if row is None:
             raise ValueError(f'Không có image analysis #{analysis_id}')
-        result = dict(row)
-        for key in ('options', 'media', 'ocr', 'vision', 'evidence'):
-            result[key] = json.loads(result.pop(key + '_json'))
-        return result
+        return _analysis_result(row)
 
     def item(self, analysis_id, allow_partial=False):
         if type(allow_partial) is not bool:
@@ -292,7 +297,7 @@ def _error_code(exc):
 
 
 def process_image(store, path, artifact_dir, *, ocr=None, vision=None, skip_ocr=False,
-                  message_row_id=None, options=None):
+                  message_row_id=None, options=None, reused_ocr=None, expected_sha256=None):
     """OCR defaults on; semantic vision is explicit. No write lock across adapters.
 
     ``ocr`` also supplies inspect/prepare_for_vision even when recognition is
@@ -305,12 +310,16 @@ def process_image(store, path, artifact_dir, *, ocr=None, vision=None, skip_ocr=
         from .image_ocr import LocalOCR
         ocr = LocalOCR()
     original = ocr.inspect(path)
+    if expected_sha256 is not None and original['sha256'] != expected_sha256:
+        raise ValueError('original_missing: SHA-256 ảnh gốc không khớp; không thể phân tích lại.')
     media = _retain_original(original, artifact_dir)
     local = {'status': 'skipped', 'reason': 'explicit_skip'}
     visual = {'status': 'skipped', 'reason': 'not_requested'}
     stage = 'ocr'
     try:
-        if not skip_ocr:
+        if reused_ocr is not None:
+            local = copy.deepcopy(reused_ocr)
+        elif not skip_ocr:
             ocr.preflight()
             local = {**ocr.recognize(media['original_path']), 'status': 'success'}
             if local.get('image', {}).get('sha256', media['sha256']) != media['sha256']:
@@ -345,3 +354,80 @@ def process_image(store, path, artifact_dir, *, ocr=None, vision=None, skip_ocr=
     status = 'ready' if local['status'] == visual['status'] == 'success' else 'partial'
     return store.save_analysis(media, ocr=local, vision=visual, status=status,
         options=options or {}, message_row_id=message_row_id)
+
+
+TRANSIENT_VISION_CODES = ('vision_timeout', 'network_error', 'rate_limited',
+                          'provider_unavailable', 'http_error')
+
+
+def retained_original(row, allowed_dirs=None):
+    """Accept only the retained, regular, checksum-bound original, without links."""
+    try:
+        path = Path(row['media']['original_path']).absolute()
+        directory = Path(row['artifact_dir']).absolute()
+        if ('..' in path.parts or '..' in directory.parts
+                or any(p.is_symlink() for p in (path, *path.parents))
+                or not path.is_relative_to(directory) or not path.is_file()
+                or allowed_dirs is not None and not any(path.is_relative_to(Path(root).absolute()) for root in allowed_dirs)
+                or file_hash(path) != row['image_sha256']):
+            raise ValueError()
+        return path
+    except (OSError, ValueError, KeyError, TypeError):
+        raise ValueError('original_missing: Ảnh gốc đã mất, không hợp lệ hoặc SHA-256 không khớp; không thể phân tích lại.') from None
+
+
+def reanalyze_image(store, analysis_id, artifact_dir, *, ocr=None, vision=None,
+                    reuse_ocr=True, options=None, allowed_dirs=None):
+    old = store.analysis(analysis_id)
+    path = retained_original(old, allowed_dirs)
+    merged = {**old['options'], **(options or {}), 'reanalysis_of': analysis_id}
+    # OCR-only analyses remain useful to re-run when vision was never requested.
+    reused = ({**copy.deepcopy(old['ocr']), 'reused_from': analysis_id}
+              if reuse_ocr and vision is not None and old['ocr'].get('status') == 'success' else None)
+    return process_image(store, path, artifact_dir, ocr=ocr, vision=vision,
+                         skip_ocr=merged.get('skip_ocr', False), reused_ocr=reused,
+                         message_row_id=old['message_row_id'], options=merged, expected_sha256=old['image_sha256'])
+
+
+def failed_reanalyses(store, limit=20):
+    if type(limit) is not int or not 1 <= limit <= 20:
+        raise ValueError('limit phải từ 1 đến 20')
+    # One latest candidate per image/message part; OCR-only partial is intentional.
+    rows = store.db.conn.execute("""SELECT a.* FROM image_analyses a
+        WHERE a.status IN ('error','partial')
+        AND json_extract(a.vision_json,'$.status')='error'
+        AND COALESCE(a.error_code,json_extract(a.vision_json,'$.reason')) IN (?,?,?,?,?)
+        AND NOT EXISTS (SELECT 1 FROM image_analyses n WHERE n.id>a.id
+            AND (n.image_sha256=a.image_sha256 OR
+                 (a.message_row_id IS NOT NULL AND n.message_row_id=a.message_row_id))
+            AND (n.status='ready' OR (n.status='partial' AND json_extract(n.vision_json,'$.status')='success')
+                 OR (json_extract(n.vision_json,'$.status')='error'
+                     AND COALESCE(n.error_code,json_extract(n.vision_json,'$.reason')) IN (?,?,?,?,?))))
+        ORDER BY a.id DESC LIMIT ?""", (*TRANSIENT_VISION_CODES, *TRANSIENT_VISION_CODES, limit))
+    return [_analysis_result(row) for row in rows]
+
+
+def reanalyze_failed(store, run, *, limit=20, sleep=time.sleep, analysis_ids=None):
+    candidates = failed_reanalyses(store, limit)
+    if analysis_ids is not None:
+        candidates = [row for row in candidates if row['id'] in analysis_ids]
+    counts = {'selected': len(candidates), 'succeeded': 0, 'failed': 0, 'stopped': False}
+    previous_code = None
+    for index, old in enumerate(candidates):
+        if index:
+            sleep(15 if previous_code == 'rate_limited' else 4)
+        before = store.db.conn.execute('SELECT COALESCE(MAX(id),0) FROM image_analyses').fetchone()[0]
+        try:
+            run(old['id'])
+            counts['succeeded'] += 1
+            previous_code = None
+        except (RuntimeError, ValueError, OSError) as exc:
+            counts['failed'] += 1
+            latest = store.db.conn.execute('SELECT error_code,vision_json FROM image_analyses WHERE id>? ORDER BY id DESC LIMIT 1', (before,)).fetchone()
+            previous_code = getattr(exc, 'code', None) or (latest[0] if latest else None)
+            status = json.loads(latest[1]).get('diagnostics', {}).get('http_status') if latest else None
+            if (previous_code not in TRANSIENT_VISION_CODES
+                    or type(status) is int and status not in (408, 429, 500, 502, 503, 504)):
+                counts['stopped'] = True
+                break
+    return counts

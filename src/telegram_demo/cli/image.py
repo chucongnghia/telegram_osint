@@ -14,8 +14,16 @@ from ..paths import MEDIA_DIR
 from ..storage import Database, DEFAULT_DB
 from ..text_classifier import LABELS, tool_backend
 from ..image_pipeline import (ImageStore, process_image, prepare_manifest, validate_manifest,
-                              QUESTIONS, RUBRIC_VERSION, RESULT_FORMAT)
+                              QUESTIONS, RUBRIC_VERSION, RESULT_FORMAT, reanalyze_image, reanalyze_failed,
+                              retained_original)
 from .classify_messages import read_json, write_new_json, parse_tool_output, positive
+
+
+def batch_limit(value):
+    number = positive(value)
+    if number > 20:
+        raise argparse.ArgumentTypeError('limit tối đa 20')
+    return number
 
 
 def finite_positive(value):
@@ -27,22 +35,38 @@ def finite_positive(value):
 
 def analyze(store, args):
     from ..image_ocr import LocalOCR
-    ocr = LocalOCR(languages=args.ocr_language, timeout=args.timeout,
+    old = store.analysis(args.analysis_id) if args.command == 'reanalyze' else None
+    if old:
+        retained_original(old, [args.media_root] if args.media_root else None)
+    language = args.ocr_language or (old['options'].get('ocr_language', 'vie+eng') if old else 'vie+eng')
+    ocr = LocalOCR(languages=language, timeout=args.timeout,
                    tesseract=args.tesseract, ffmpeg=args.ffmpeg, ffprobe=args.ffprobe)
+    requested = args.vision or bool(old and old['options'].get('vision_requested'))
     vision = None
-    if args.vision:
+    if requested:
         from ..video_models import VisionClient
-        vision = VisionClient(provider=args.vision_provider, model=args.vision_model,
-                              endpoint=args.vision_url, timeout=args.timeout,
+        previous = (old['options'].get('vision') or {}) if old else {}
+        vision = VisionClient(provider=args.vision_provider or previous.get('provider', 'openai'),
+                              model=args.vision_model or previous.get('model') or os.environ.get('VISION_MODEL'),
+                              endpoint=args.vision_url or (previous.get('endpoint') if not args.vision_provider and not args.vision_model else None),
+                              timeout=args.vision_timeout,
                               allow_remote=args.allow_remote)
         vision.preflight()  # Config/consent failures precede OCR and paid calls.
-    options = {'ocr_language': args.ocr_language, 'skip_ocr': args.skip_ocr,
-               'vision_requested': args.vision,
+    options = {'ocr_language': language, 'skip_ocr': args.skip_ocr,
+               'vision_requested': requested, 'timeout': args.timeout, 'vision_timeout': args.vision_timeout,
                'vision': None if vision is None else vision.provenance}
     parent = MEDIA_DIR / 'images'
     parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    aid = process_image(store, args.file, parent / str(uuid.uuid4()), ocr=ocr, vision=vision,
-                        skip_ocr=args.skip_ocr, message_row_id=args.message_id, options=options)
+    if old:
+        # Preserve the original OCR options when no override was supplied.
+        options['ocr_language'] = args.ocr_language or old['options'].get('ocr_language', 'vie+eng')
+        options['skip_ocr'] = old['options'].get('skip_ocr', False)
+        aid = reanalyze_image(store, old['id'], parent / str(uuid.uuid4()), ocr=ocr,
+                              vision=vision, reuse_ocr=args.reuse_ocr, options=options,
+                              allowed_dirs=[args.media_root] if args.media_root else None)
+    else:
+        aid = process_image(store, args.file, parent / str(uuid.uuid4()), ocr=ocr, vision=vision,
+                            skip_ocr=args.skip_ocr, message_row_id=args.message_id, options=options)
     row = store.analysis(aid)
     print(json.dumps({'image_analysis_id': aid, 'status': row['status'],
         'image_sha256': row['image_sha256'], 'artifact_dir': row['artifact_dir'],
@@ -107,21 +131,30 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description='Phân tích ảnh cục bộ; OCR mặc định, vision và Jev chỉ khi yêu cầu.')
     parser.add_argument('--db', default=os.environ.get('TELEGRAM_DB_PATH') or str(DEFAULT_DB))
     subs = parser.add_subparsers(dest='command', required=True)
-    for name in ('inspect', 'analyze'):
+    for name in ('inspect', 'analyze', 'reanalyze', 'reanalyze-failed'):
         sub = subs.add_parser(name, help='metadata, không ghi DB' if name == 'inspect' else
                               'OCR cục bộ; chỉ mô tả ngữ nghĩa khi --vision, chưa gọi Jev')
-        sub.add_argument('file', help='file PNG/JPEG/WebP cục bộ, không URL hay ảnh động')
-        sub.add_argument('--ocr-language', default='vie+eng')
+        if name == 'reanalyze':
+            sub.add_argument('analysis_id', type=positive)
+        elif name == 'reanalyze-failed':
+            sub.add_argument('--limit', type=batch_limit, default=20)
+            sub.add_argument('--analysis-id', type=positive, action='append', dest='analysis_ids', help=argparse.SUPPRESS)
+        else:
+            sub.add_argument('file', help='file PNG/JPEG/WebP cục bộ, không URL hay ảnh động')
+        sub.add_argument('--ocr-language', default=None)
         sub.add_argument('--tesseract', default=None)
         sub.add_argument('--ffmpeg', default=None)
         sub.add_argument('--ffprobe', default=None)
         sub.add_argument('--timeout', type=finite_positive, default=30)
-        if name == 'analyze':
+        if name != 'inspect':
+            sub.add_argument('--media-root', help=argparse.SUPPRESS)
+            sub.add_argument('--reuse-ocr', action=argparse.BooleanOptionalAction, default=True)
+            sub.add_argument('--vision-timeout', type=finite_positive, default=90)
             sub.add_argument('--message-id', type=positive, help='row ID nội bộ SQLite của tin Telegram')
             sub.add_argument('--skip-ocr', action='store_true', help='bỏ OCR, trạng thái partial')
             sub.add_argument('--vision', action='store_true', help='bật mô tả ngữ nghĩa bằng vision API/model')
-            sub.add_argument('--vision-provider', choices=('openai', 'gemini'), default='openai')
-            sub.add_argument('--vision-model', default=os.environ.get('VISION_MODEL'))
+            sub.add_argument('--vision-provider', choices=('openai', 'gemini'), default=None)
+            sub.add_argument('--vision-model', default=None)
             sub.add_argument('--vision-url', default=None, help='OpenAI-compatible endpoint, gồm model local')
             sub.add_argument('--allow-remote', action='store_true', help='đồng ý gửi ảnh JPEG thu nhỏ tới API HTTPS có thể tính phí')
     for name in ('classify', 'prepare'):
@@ -145,7 +178,7 @@ def main(argv=None):
     try:
         if args.command == 'inspect':
             from ..image_ocr import LocalOCR
-            result = LocalOCR(languages=args.ocr_language, timeout=args.timeout,
+            result = LocalOCR(languages=args.ocr_language or 'vie+eng', timeout=args.timeout,
                 tesseract=args.tesseract, ffmpeg=args.ffmpeg, ffprobe=args.ffprobe).inspect(args.file)
             print(json.dumps(result, ensure_ascii=False, indent=2))
             return 0
@@ -154,7 +187,15 @@ def main(argv=None):
             raise ValueError('Database chưa tồn tại; chạy main.py db --db PATH init trước')
         with Database(args.db) as db:
             store = ImageStore(db)
-            if args.command == 'analyze':
+            if args.command == 'reanalyze-failed':
+                def run(aid):
+                    child = argparse.Namespace(**vars(args))
+                    child.command, child.analysis_id = 'reanalyze', aid
+                    return analyze(store, child)
+                counts = reanalyze_failed(store, run, limit=args.limit, analysis_ids=args.analysis_ids)
+                print(json.dumps(counts, ensure_ascii=False))
+                return 1 if counts['failed'] else 0
+            if args.command in ('analyze', 'reanalyze'):
                 return analyze(store, args)
             if args.command == 'classify':
                 return classify(store, args)

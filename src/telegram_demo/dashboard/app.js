@@ -12,7 +12,7 @@ import { changeWatchState, closeWatchCreate, openWatchCreate, pollWatches, stopW
 import { renderOverview, renderProfiles, renderSettings, updateOverviewChart } from './js/views.js';
 import { classifyMessageParams, classifySelectedMessages, clearMessageSelection, closeDrawer, deleteSelectedMessages, openMessage, openSelectedMedia, renderMessages, selectAllMessages, toggleMessageSelection } from './js/messages.js';
 import { addCollectSources, applyCollectLimit, closeSourceCollect, openSourceCollect, renderCollection, renderSources, setCollectSourceLimit, sourceCollectForm, startSelectedCollection } from './js/collection.js';
-import { changeMediaLibrarySource, closeAnalyzeBatch, openAnalyzeBatch, openMessageAnalysis, renderImage, renderVideo, syncAnalyzeBatch } from './js/media.js';
+import { retryImageAnalysis, changeMediaLibrarySource, closeAnalyzeBatch, openAnalyzeBatch, openMessageAnalysis, renderImage, renderVideo, syncAnalyzeBatch } from './js/media.js';
 import { submitForm, syncFormOptions, syncVisionForm } from './js/forms.js';
 export { icon } from './js/common.js';
 export { collectRangeParams } from './js/collection.js';
@@ -253,12 +253,14 @@ async function handleAction(event) {
       await navigate(kind, { tab: 'results', analysis: id });
       return;
     }
+    if (action === 'image-reanalyze' || action === 'image-reanalyze-failed') { await retryImageAnalysis(target, action === 'image-reanalyze-failed'); return; }
     if (action === 'extract-message-part' || action === 'classify-message-part') {
       const id = Number(target.dataset.id), kind = target.dataset.partType;
       if (!Number.isSafeInteger(id) || id < 1 || !['image', 'video'].includes(kind)) return;
       const config = state.bootstrap?.config || {};
       let jobKind, params;
       if (action === 'extract-message-part') {
+        if (kind === 'image' && target.dataset.retryId) { await retryImageAnalysis(target, false, target.dataset.retryId); return; }
         openMessageAnalysis(id, kind, target);
         return;
       } else {

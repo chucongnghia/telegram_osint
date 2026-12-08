@@ -2,7 +2,7 @@
 
 ASR is CPU/int8 faster-whisper; its model is cached per adapter and is never
 implicitly downloaded. Vision sends one <=640x640 frame per request, with no
-redirects/retries/proxy-environment routing. Remote vision requires opt-in.
+redirects/proxy-environment routing. Remote vision requires opt-in.
 No model is selected as a silent fallback and no model output is legal evidence.
 """
 from __future__ import annotations
@@ -18,6 +18,10 @@ import os
 from pathlib import Path
 import re
 import struct
+import socket
+import time
+import random as random_module
+from email.utils import parsedate_to_datetime
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -51,7 +55,11 @@ def _fail(code, message):
 
 
 def _http_detail(status, payload, key=None):
-    """Short, key-redacted HTTP failure text so a dead model or bad key is diagnosable."""
+    """Short, key-redacted HTTP failure text for the job log (never stored in the DB).
+
+    Only the provider's error status/message is kept, so a dead model or bad key
+    is diagnosable; DB diagnostics keep the numeric status only.
+    """
     text = payload.decode("utf-8", "replace") if isinstance(payload, bytes) else str(payload or "")
     detail = ""
     try:
@@ -62,7 +70,7 @@ def _http_detail(status, payload, key=None):
             detail = error
     except (ValueError, AttributeError):
         pass
-    detail = " ".join((detail or text).split())[:240]
+    detail = " ".join(detail.split())[:240]
     if key:
         detail = detail.replace(key, "[đã ẩn]")
     return f"Vision HTTP {status}: {detail}" if detail else f"Vision HTTP {status}"
@@ -243,7 +251,11 @@ class VisionClient:
     """
 
     def __init__(self, provider="openai", model=None, endpoint=None, api_key=None,
-                 timeout=60, allow_remote=False):
+                 timeout=60, allow_remote=False, max_attempts=3, sleep=None, random=None):
+        self.max_attempts = max_attempts
+        self._sleep = sleep if sleep is not None else time.sleep
+        self._random = random if random is not None else random_module.random
+        self._diagnostics = {}
         self.provider = provider
         self.model = model if model is not None else os.environ.get("VISION_MODEL")
         self.timeout = timeout
@@ -259,7 +271,8 @@ class VisionClient:
                 or not isinstance(self.model, str) or not self.model.strip()
                 or len(self.model) > 256 or any(ord(c) < 32 or ord(c) == 127 for c in self.model)
                 or not _number(self.timeout) or not 0 < self.timeout <= 300
-                or not isinstance(self.allow_remote, bool)):
+                or not isinstance(self.allow_remote, bool)
+                or type(self.max_attempts) is not int or not 1 <= self.max_attempts <= 6):
             _fail("configuration", "Explicit vision model and valid configuration are required.")
         if self.provider == "gemini":
             if not re.fullmatch(r"[A-Za-z0-9_.-]+", self.model):
@@ -354,7 +367,55 @@ class VisionClient:
             prepared.append((frame["timestamp"], mime, encoded))
         return prepared
 
+    def _http_failure(self, status, headers, payload=None, key=None):
+        status = status if type(status) is int else None
+        code = ('rate_limited' if status == 429 else 'provider_unavailable'
+                if status == 408 or status is not None and 500 <= status <= 599 else 'http_error')
+        exc = VideoModelError(code, _http_detail(status, payload, key))
+        exc.http_status = status
+        exc.transient = status in (408, 429, 500, 502, 503, 504)
+        delay = None
+        value = headers.get('Retry-After') if headers is not None else None
+        if isinstance(value, str):
+            try:
+                delay = float(value) if re.fullmatch(r'[0-9]+', value.strip()) else parsedate_to_datetime(value).timestamp() - time.time()
+                delay = min(60.0, max(0.0, delay)) if math.isfinite(delay) else None
+            except (ValueError, TypeError, OverflowError):
+                pass
+        exc.retry_after = delay
+        raise exc from None
+
     def _request(self, mime, encoded, key):
+        waited, used_retry_after = 0.0, None
+        for attempt in range(1, self.max_attempts + 1):
+            diagnostics = {'attempts': attempt}
+            if used_retry_after is not None:
+                diagnostics['retry_after'] = used_retry_after
+            try:
+                result = self._request_once(mime, encoded, key)
+                self._diagnostics = diagnostics
+                return result
+            except VideoModelError as exc:
+                status = getattr(exc, 'http_status', None)
+                if type(status) is int:
+                    diagnostics['http_status'] = status
+                transient = getattr(exc, 'transient', exc.code in ('network_error', 'vision_timeout'))
+                if not transient or attempt == self.max_attempts or waited >= 120:
+                    exc.diagnostics = diagnostics
+                    exc.attempts = attempt
+                    exc.retry_after = used_retry_after
+                    raise
+                delay = min(60.0, 2 * 3 ** (attempt - 1) + self._random())
+                retry_after = getattr(exc, 'retry_after', None)
+                if retry_after is not None:
+                    delay = max(delay, retry_after)
+                delay = min(delay, 120 - waited)
+                if retry_after is not None:
+                    used_retry_after = min(retry_after, delay)
+                self._sleep(delay)
+                waited += delay
+
+    def _request_once(self, mime, encoded, key):
         if self.provider == "openai":
             body = {"model": self.model, "temperature": 0, "max_tokens": 4096,
                     "response_format": {"type": "json_object"},
@@ -380,20 +441,28 @@ class VisionClient:
             opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
             with opener.open(request, timeout=self.timeout) as response:
                 if not 200 <= response.status < 300:
-                    _fail("http_error", _http_detail(response.status, response.read(8192), key))
+                    self._http_failure(response.status, response.headers, response.read(8192), key)
                 raw = response.read(MAX_RESPONSE_BYTES + 1)
         except VideoModelError:
             raise
         except urllib.error.HTTPError as exc:
             try:
-                payload = exc.read(8192)
-            except (OSError, http.client.HTTPException):
-                payload = b""
+                try:
+                    payload = exc.read(8192)
+                except (OSError, http.client.HTTPException, AttributeError, TypeError, ValueError):
+                    payload = b""
+                self._http_failure(exc.code, exc.headers, payload, key)
             finally:
                 exc.close()
-            _fail("http_error", _http_detail(exc.code, payload, key))
-        except (OSError, urllib.error.URLError, http.client.HTTPException, ValueError, UnicodeError):
+        except (socket.timeout, TimeoutError):
+            _fail("vision_timeout", "Vision request timed out.")
+        except urllib.error.URLError as exc:
+            _fail("vision_timeout" if isinstance(exc.reason, (socket.timeout, TimeoutError)) else "network_error",
+                  "Vision request failed.")
+        except (OSError, http.client.HTTPException):
             _fail("network_error", "Vision request failed.")
+        except (ValueError, UnicodeError):
+            _fail("invalid_response", "Invalid vision response.")
         if len(raw) > MAX_RESPONSE_BYTES:
             _fail("response_limit", "Vision response exceeds the byte limit.")
         return _json(raw)
@@ -453,8 +522,9 @@ class VisionClient:
     def describe(self, frames):
         key = self._configure()
         prepared = self._frames(frames)  # Validate entire batch before sending anything.
-        output, responses, resolved_models = [], [], []
+        output, responses, resolved_models, diagnostics = [], [], [], []
         for timestamp, mime, encoded in prepared:
+            self._diagnostics = {}
             try:
                 response = self._request(mime, encoded, key)
                 observation, resolved = self._observation(response)
@@ -463,8 +533,9 @@ class VisionClient:
                 # response, request image, credentials, or raw exception body.
                 exc.partial_result = {'provider': self.provider, 'model': self.model,
                                       'frames': output, 'responses': responses,
-                                      'resolved_model': None}
+                                      'resolved_model': None, 'diagnostics': getattr(exc, 'diagnostics', self._diagnostics or {'attempts': 1})}
                 raise
+            diagnostics.append(dict(self._diagnostics))
             # Redact even a provider's accidental key echo, including object keys.
             observation = _redact(observation, key)
             output.append({"timestamp": timestamp, **observation})
@@ -474,7 +545,8 @@ class VisionClient:
         # Providers should resolve consistently over the batch; preserve details in responses.
         resolved = resolved_models[0] if resolved_models and len(set(resolved_models)) == 1 else None
         return {"provider": self.provider, "model": self.model, "resolved_model": resolved,
-                "frames": output, "responses": responses}
+                "frames": output, "responses": responses,
+                "diagnostics": diagnostics[0] if len(diagnostics) == 1 else {"frames": diagnostics}}
 
 
 def _redact(value, key):

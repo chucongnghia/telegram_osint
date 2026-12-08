@@ -25,6 +25,13 @@ def finite_positive(value):
     return number
 
 
+def vision_timeout(value):
+    number = finite_positive(value)
+    if number > 300:
+        raise argparse.ArgumentTypeError('vision timeout tối đa 300 giây')
+    return number
+
+
 def analyze(store, args):
     from ..video_media import FFmpegMedia
     from ..video_models import WhisperTranscriber, VisionClient
@@ -35,7 +42,7 @@ def analyze(store, args):
         # All opt-in/config checks occur before any paid call or expensive ASR.
         if not args.skip_vision:
             vision = VisionClient(provider=args.vision_provider, model=args.vision_model,
-                                  endpoint=args.vision_url, timeout=args.timeout,
+                                  endpoint=args.vision_url, timeout=args.vision_timeout,
                                   allow_remote=args.allow_remote)
             vision.preflight()
         if getattr(args, 'ocr', False):
@@ -135,7 +142,7 @@ def main(argv=None):
         sub.add_argument('file', help='file video cục bộ, không URL/playlist')
         sub.add_argument('--ffmpeg', default=None)
         sub.add_argument('--ffprobe', default=None)
-        sub.add_argument('--timeout', type=finite_positive, default=120, help='timeout từng bước FFmpeg/vision, giây')
+        sub.add_argument('--timeout', type=finite_positive, default=120, help='timeout từng bước FFmpeg, giây')
         sub.add_argument('--max-duration', type=finite_positive, default=600, help='giới hạn từ chối video dài, không cắt ngầm')
         if name != 'inspect':
             sub.add_argument('--interval', type=finite_positive, default=5)
@@ -148,6 +155,7 @@ def main(argv=None):
             sub.add_argument('--language', default='vi', help='mã ngôn ngữ Whisper; auto tự nhận dạng')
             sub.add_argument('--ocr', action='store_true', help='đọc chữ trong khung hình bằng Tesseract cục bộ')
             sub.add_argument('--ocr-language', default='vie+eng', help='ngôn ngữ Tesseract, ví dụ vie+eng')
+            sub.add_argument('--vision-timeout', type=vision_timeout, default=90)
             sub.add_argument('--ocr-timeout', type=finite_positive, default=30)
             sub.add_argument('--tesseract', default=None, help='binary Tesseract; mặc định TESSERACT_COMMAND hoặc PATH')
             sub.add_argument('--threads', type=positive, default=2)
