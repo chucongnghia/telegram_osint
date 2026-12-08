@@ -151,7 +151,9 @@ class SettingsMixin:
             alert_config = public_config(load_config(ds._secrets_path()))
         except (OSError, ValueError, UnicodeError):
             alert_config = {"configuration_error": True}
-        return {"alerts": alert_config, "jev_configured": bool(self._jev_key or os.environ.get("TYPESAFE_API_KEY")),
+        usage = self._watch_config("jev_usage")
+        return {"alerts": alert_config, "jev_usage": usage, "jev_daily_limit": usage["limit"],
+                "jev_configured": bool(self._jev_key or os.environ.get("TYPESAFE_API_KEY")),
                 "vision_configured": vision["ready"],
                 "vision_provider": vision["provider"],
                 "vision_model": vision["model"],
@@ -170,6 +172,9 @@ class SettingsMixin:
 
         if not isinstance(data, dict) or not data:
             raise DashboardError("Thiếu cấu hình cần lưu.")
+        if set(data) == {"jev_daily_limit"}:
+            self._watch_config("set_jev_daily_limit", data["jev_daily_limit"])
+            return {"config": self.config()}
         if set(data) == {"alerts"}:
             from ..alerts import save_config
             try:

@@ -52,7 +52,7 @@ class _StaleSource(RuntimeError):
 class CollectionJev:
     """Sequential collection classifier with a lifetime cap and latched failures."""
 
-    def __init__(self, *, limit=10, model=None, timeout=60, include_demo=False, dry_run=False):
+    def __init__(self, *, limit=10, model=None, timeout=60, include_demo=False, dry_run=False, api_key=None):
         if type(limit) is not int or not 1 <= limit <= 1000:
             raise ValueError("--jev-limit must be an integer from 1 to 1000")
         if type(timeout) not in (int, float) or not 0 < timeout <= 300 or not math.isfinite(timeout):
@@ -62,13 +62,13 @@ class CollectionJev:
             raise ValueError("--jev-model must be nonblank")
         if type(include_demo) is not bool or type(dry_run) is not bool:
             raise ValueError("Invalid collection Jev flags")
-        key = os.environ.get("TYPESAFE_API_KEY")
+        key = os.environ.get("TYPESAFE_API_KEY") if api_key is None else api_key
         if not dry_run and (not isinstance(key, str) or not key.strip()):
             raise RuntimeError("TYPESAFE_API_KEY is required for --jev (except --jev-dry-run)")
         if not dry_run and any(not 33 <= ord(char) <= 126 for char in key):
             raise RuntimeError("Invalid Jev API credentials.")
         try:
-            self.client = JevClient(model=model, timeout=timeout)
+            self.client = JevClient(api_key=key, model=model, timeout=timeout)
         except JevError:
             raise RuntimeError("Invalid collection Jev configuration.") from None
         self.limit = limit

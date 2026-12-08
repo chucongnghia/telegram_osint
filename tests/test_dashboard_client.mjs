@@ -186,7 +186,7 @@ vm.runInContext(source.replace(/^export (?=(?:async )?function|const|let|class)/
     deleteSelectedMessages, classifySelectedMessages, openSelectedMedia, updateMessageSelection, messageSelectionPanel,
     mediaLibrary, mediaLibraryControls, changeMediaLibrarySource, heuristicPanel,
     watchCard, watchTimeline, watchPanel, watchCreateForm, openWatchCreate, closeWatchCreate,
-    submitWatchCreate, changeWatchState, pollWatches, scheduleWatchPoll, stopWatchPoll,
+    submitWatchCreate, submitWatchOptions, updateWatchList, changeWatchState, pollWatches, scheduleWatchPoll, stopWatchPoll,
   };`, context, { filename: 'dashboard/app.js' });
 const client = context.clientTest;
 await vm.runInContext('bootstrap()', context);
@@ -2153,7 +2153,10 @@ console.log('PASS visible-only 2-second job polling lifecycle');
   assert.equal(requests.length, beforeOpen, 'opening the dialog starts no network work');
   const markup = document.querySelector('#watch-create-content').innerHTML;
   assert(markup.includes('name="source_id"') && markup.includes('type="date"') && markup.includes('type="time"'));
-  assert(!markup.includes('name="channels"') && !markup.includes('name="jev"'));
+  assert(!markup.includes('name="channels"'));
+  assert(markup.includes('name="ocr"') && markup.includes('name="jev"'));
+  assert(markup.includes('gửi nội dung tin tới nhà cung cấp mô hình'));
+  assert(markup.includes('class="muted"'));
   assert(!markup.includes('<script id=pwn>'));
   const form = element(); form.reportValidity = () => true;
   const raw = { source_id: '1', since_date: '2020-12-01', since_time: '08:30' };
@@ -2176,7 +2179,7 @@ console.log('PASS visible-only 2-second job polling lifecycle');
   const posted = requests.slice(beforeCreate).filter(request => request.options.method === 'POST');
   assert.equal(posted.length, 1);
   assert.equal(posted[0].url.pathname, '/api/watches');
-  assert.deepEqual(JSON.parse(posted[0].options.body), { db: 'fixture.db', source_id: 1, since: new Date(2020, 11, 1, 8, 30).toISOString() });
+  assert.deepEqual(JSON.parse(posted[0].options.body), { db: 'fixture.db', source_id: 1, since: new Date(2020, 11, 1, 8, 30).toISOString(), options: { ocr: false, jev: false } });
   assert.equal(confirmations, confirms, 'explicit Create is the only start action, with no model consent');
   assert.equal(document.querySelector('#watch-create').open, false);
   const control = element();
@@ -2187,6 +2190,50 @@ console.log('PASS visible-only 2-second job polling lifecycle');
   const beforeInvalid = requests.length;
   await client.changeWatchState('../jobs', 'pause', control);
   assert.equal(requests.length, beforeInvalid);
+  // Paid calls require consent both when creating and when enabling a watch.
+  client.openWatchCreate(element());
+  confirmed = false;
+  const beforePaidCreate = requests.length;
+  await client.submitWatchCreate(form, { ...raw, ocr: true, jev: true });
+  assert.equal(requests.length, beforePaidCreate, 'declined Jev consent sends no create request');
+  confirmed = true;
+  await client.submitWatchCreate(form, { ...raw, ocr: true, jev: true });
+  const paidCreate = requests.slice(beforePaidCreate).find(request => request.options.method === 'POST');
+  assert.deepEqual(JSON.parse(paidCreate.options.body).options, { ocr: true, jev: true });
+  const savedOptionItems = fixtures.watches.items;
+  const configurable = { ...watch, options: { ocr: false, jev: false }, jev_usage: { classified: 5, limit: 10 } };
+  fixtures.watches.items = [configurable]; client.state.watches = fixtures.watches;
+  const optionForm = element(); optionForm.dataset = { id: watch.id, db: client.state.db };
+  confirmed = false;
+  const beforeOption = requests.length;
+  await client.submitWatchOptions(optionForm, { ocr: true, jev: true });
+  assert.equal(requests.length, beforeOption, 'declining enable consent sends no options request');
+  confirmed = true;
+  await client.submitWatchOptions(optionForm, { ocr: true, jev: true });
+  const optionWrite = requests.slice(beforeOption).find(request => request.options.method === 'POST');
+  assert.equal(optionWrite.url.pathname, `/api/watches/${watch.id}/options`);
+  assert.deepEqual(JSON.parse(optionWrite.options.body), { db: 'fixture.db', options: { ocr: true, jev: true } });
+  configurable.options.jev = true;
+  const beforeDisable = confirmations;
+  await client.submitWatchOptions(optionForm, { ocr: false, jev: false });
+  assert.equal(confirmations, beforeDisable, 'disabling paid calls needs no paid-call confirmation');
+  optionForm.dataset.db = 'other.db';
+  const beforeStaleOptions = requests.length;
+  await client.submitWatchOptions(optionForm, { ocr: true, jev: false });
+  assert.equal(requests.length, beforeStaleOptions, 'stale DB cannot change options');
+  const optionCard = client.watchCard(configurable, fixtures.watches.now);
+  assert(optionCard.includes('name="ocr"') && optionCard.includes('name="jev"'));
+  assert(optionCard.includes('5/10') && optionCard.includes('Jev hôm nay (UTC)'));
+  const savedOptionBootstrap = client.state.bootstrap, savedOptionMe = client.state.me;
+  client.state.bootstrap = { ...savedOptionBootstrap, accounts_enabled: true };
+  for (const role of ['viewer', 'reviewer']) {
+    client.state.me = { role };
+    assert(!client.watchCard(configurable, fixtures.watches.now).includes('data-form="watch-options"'));
+    assert.equal(client.formAllowed('watch-options'), false);
+    assert.equal(client.formAllowed('watch-budget'), false);
+  }
+  client.state.bootstrap = savedOptionBootstrap; client.state.me = savedOptionMe;
+  fixtures.watches.items = savedOptionItems; client.state.watches = fixtures.watches;
   const savedWatches = fixtures.watches;
   fixtures.watches = { ...savedWatches, items: [watch, { ...watch, id: 'b'.repeat(32), status: 'paused' }] };
   client.state.watches = fixtures.watches;

@@ -43,7 +43,10 @@ lượt được nhóm theo tên file database, giống dashboard. Dùng cùng �
 python3 main.py api --channel @tenkenh --limit 1
 python3 main.py watch add @tenkenh --since now
 python3 main.py watch --db data/telegram.sqlite3 add https://t.me/tenkenh --since 2026-01-01T00:00:00Z --session tg_session
-python3 main.py watch list
+python3 main.py watch add @tenkenh --since now --ocr --jev  # tùy chọn; Jev gửi chữ tới nhà cung cấp, có phí
+python3 main.py watch set ab12cd34 --ocr on --jev off
+python3 main.py watch config jev-daily-limit 200  # dùng chung mọi watch; 0 để dừng gọi Jev
+python3 main.py watch list                      # tùy chọn + Jev hôm nay/giới hạn UTC
 python3 main.py watch run
 python3 main.py watch pause ab12cd34
 python3 main.py watch resume ab12cd34
@@ -71,7 +74,44 @@ sau đó dùng sự kiện tin mới làm tín hiệu đánh thức và polling 
 chính xác: **tin mới thường về trong vài giây; dự phòng kiểm tra mỗi 30 s** khi
 nhận được sự kiện Telegram. Nếu client không hỗ trợ sự kiện, kiểm tra mỗi 3 s.
 CLI in tiến độ khoảng mỗi 2 s khi bộ đếm đổi, chỉ kèm đoạn tin cuối tối đa 80 ký tự.
-Không tải media, OCR, chạy Jev hay tự tham gia nhóm.
+Mặc định không tải media hay gọi mô hình. Lượt không tự tham gia nhóm.
+
+Hai tùy chọn `ocr` và `jev` lưu riêng cho mỗi lượt; mặc định đều tắt. Có thể bật
+khi `watch add --ocr --jev` hoặc đổi bằng `watch set ID --ocr on|off --jev on|off`.
+Thay đổi được runner nhận ở đợt kế tiếp, không xử lý lại các đợt đã lưu.
+
+- **OCR cục bộ:** chỉ tải ảnh Telegram của tin mới (không video/tài liệu), tối đa
+  10 MB mỗi ảnh; từ chối quá cỡ cả trước và sau tải. Dùng cùng LocalOCR/Tesseract
+  như `api --ocr`, cần công cụ/ngôn ngữ cài sẵn, không tải model. Ảnh nằm tại
+  `media/watch/<watch_id>/<message_id>.jpg`, thư mục 0700/file 0600, không theo
+  symlink. Nội dung OCR và điểm heuristic được lưu cùng tin, không thay chú thích
+  gốc. Lỗi tải/OCR chỉ ghi mã lỗi trong `pipeline_status`, tin vẫn được lưu.
+  Mỗi đợt tối đa 10 ảnh (`WatchManager.ocr_per_tick`), đạt ngưỡng thì lưu mốc tại
+  tin vừa xử lý và chạy đợt kế ngay. Pause trong OCR bỏ phần chưa commit; ảnh hoàn
+  tất được tái dùng khi lấy lại. Xóa tin/retention toàn diện xóa cả ảnh thuộc dự án.
+- **Jev có phí:** sau khi commit đợt tin và receipt, gửi **nội dung chữ tin nhắn tới
+  nhà cung cấp mô hình** qua CollectionJev. OCR tự nó là cục bộ; bật Jev là đồng ý
+  gửi nội dung chữ để phân loại. Không gọi Jev trong đối soát sửa/xóa, kể cả khi
+  chữ thay đổi trong lần đối soát này; phân loại cũ có thể hết hiệu lực.
+  CLI runner đọc `TYPESAFE_API_KEY` từ môi trường; dashboard runner đọc khóa hiện
+  tại trong bộ nhớ (đặt tại Cài đặt), rồi dùng biến môi trường nếu chưa đặt khóa.
+  Watch store không lưu khóa. Không có khóa → `jev_unavailable`; lỗi phân loại →
+  `jev_failed`. Thu thập tiếp tục trong cả hai trường hợp. Pause/đóng runner đợi
+  worker OCR/Jev đang chạy kết thúc trước khi xác nhận đã dừng; lời gọi API đã
+  gửi không thể hủy bằng việc dừng coroutine.
+
+Ngân sách `jev_daily_limit` mặc định **200 tin/ngày UTC**, cộng dồn cho mọi watch
+và mọi database dùng chung `data/dashboard.sqlite3`. Đặt qua Cài đặt (admin) hoặc
+`python3 main.py watch config jev-daily-limit N` (0..1000000). `watch list` và thẻ
+watch hiện số đã dùng/giới hạn. Đây là giới hạn số lượt thử gọi API, **không phải
+số tiền**: lần gọi lỗi cũng tính; phần đặt trước chưa dùng được hoàn lại khi biết
+kết quả, còn crash giữ phần đặt trước để tránh vượt ngân sách. Mỗi đợt chỉ phân
+loại tối đa số tin của đợt hoặc ngân sách còn lại, tùy số nào nhỏ hơn.
+Hết ngân sách → `jev_budget_exhausted`, vẫn thu tin; ngày UTC mới tự có ngân sách
+mới. Các tin đã bỏ qua không tự đưa vào hàng đợi phân loại lại. Một đợt đã đặt
+ngân sách không tự gọi trả phí lại sau crash; đợt gián đoạn có thể cần rà soát riêng.
+Giới hạn này dành cho watch dài hạn; các tác vụ Jev thủ công/thu thập khác vẫn có
+ngân sách riêng của tác vụ.
 
 Khi runner được khởi động lại (`watch run`, hoặc dashboard khởi tạo WatchManager
 khi mở danh sách/thao tác theo dõi), các lượt đang chạy trước lúc tắt sẽ tự tiếp tục

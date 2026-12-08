@@ -33,7 +33,7 @@ ROUTE_ROLES = (
     ("POST", r"/api/cases(?:/[1-9][0-9]*/(?:update|status|add-item|remove-item|note|export))?", "reviewer"),
     ("POST", r"/api/review", "reviewer"),
     ("POST", r"/api/(?:settings|watches|jobs|delete-source|delete-message|users)", "admin"),
-    ("POST", r"/api/watches/[a-f0-9]{32}/(?:pause|resume|delete)", "admin"),
+    ("POST", r"/api/watches/[a-f0-9]{32}/(?:pause|resume|delete|options)", "admin"),
     ("POST", r"/api/jobs/[a-f0-9]{32}/cancel", "admin"),
     ("POST", r"/api/users/[1-9][0-9]*/(?:set-role|disable|enable|reset-password)", "admin"),
 )
@@ -370,9 +370,10 @@ class HttpMixin:
                 elif route == "/api/watches":
                     result = app.create_watch(data)
                     self._audited_reply(result, "watch_create", result["watch"]["id"])
-                elif re.fullmatch(r"/api/watches/[a-f0-9]{32}/(?:pause|resume|delete)", route):
+                elif re.fullmatch(r"/api/watches/[a-f0-9]{32}/(?:pause|resume|delete|options)", route):
                     watch_id, action = route.split("/")[3], route.rsplit("/", 1)[1]
-                    self._audited_reply(app.change_watch(watch_id, action, data), "watch_" + action, watch_id)
+                    self._audited_reply(app.change_watch(watch_id, action, data),
+                                        "watch_options_change" if action == "options" else "watch_" + action, watch_id)
                 elif route == "/api/jobs":
                     job = app.submit(data)
                     detail = {"kind": job["kind"], "db": job["params"]["db"]}

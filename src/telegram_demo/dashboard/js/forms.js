@@ -5,7 +5,7 @@ import { saveReview } from './reviews.js';
 import { $, MAX_COLLECT_LIMIT, formError, lines, list, number, state, toast, values } from './common.js';
 import { bootstrap, loadView, navigate } from '../app.js';
 import { closeAnalyzeBatch, collectAnalyzeParams, saveMediaDefaults, submitMessageAnalysis } from './media.js';
-import { submitWatchCreate } from './watches.js';
+import { submitWatchCreate, submitWatchOptions } from './watches.js';
 import { closeSourceCollect, collectLimit, collectRangeLabel, collectRangeParams, sourceCollectLimit, sourceCollectParams } from './collection.js';
 import { confirmJob, createJob, postJob, schedulePoll } from './jobs.js';
 import { api } from './api.js';
@@ -46,6 +46,7 @@ export async function submitForm(event) {
   if (errorNode) { errorNode.hidden = true; errorNode.textContent = ''; }
   if (kind === 'message-analyze') { await submitMessageAnalysis(form, params); return; }
   if (kind === 'watch') { formError(form, 'Dùng Tạo lượt theo dõi để theo dõi dài hạn.'); return; }
+  if (kind === 'watch-options') { await submitWatchOptions(form, params); return; }
   if (kind === 'watch-create') { await submitWatchCreate(form, params); return; }
   const config = state.bootstrap?.config || {};
   let visionBody = null;
@@ -194,7 +195,12 @@ export async function submitForm(event) {
   const status = $('[data-form-status]', form);
   if (status) status.textContent = 'Đang gửi yêu cầu…';
   try {
-    if (kind === 'alerts') {
+    if (kind === 'watch-budget') {
+      const limit = Number(params.jev_daily_limit);
+      if (!Number.isInteger(limit) || limit < 0 || limit > 1000000) { formError(form, 'Ngân sách cần là số nguyên từ 0 đến 1000000.'); return; }
+      await api('settings', { method: 'POST', db: false, body: { jev_daily_limit: limit } });
+      await bootstrap(); await loadView(); toast('Đã lưu ngân sách Jev.');
+    } else if (kind === 'alerts') {
       const body = { ...params };
       for (const key of ['enabled', 'telegram_enabled', 'email_enabled', 'include_snippet']) body[key] = params[key] === true;
       for (const key of ['min_score', 'cooldown_seconds', 'hourly_cap', 'smtp_port']) body[key] = Number(params[key]);

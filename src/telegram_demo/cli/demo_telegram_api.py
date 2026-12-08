@@ -167,23 +167,8 @@ def ocr_image(path: str) -> str:
 
 
 def apply_ocr_record(rec: dict, path: str) -> None:
-    """Attach bounded local OCR evidence without replacing the original message."""
-    pipeline = rec.setdefault("pipeline_status", {})
-    try:
-        result = _ocr_engine().recognize(path)
-    except Exception as exc:
-        code = _ocr_error_code(exc)
-        rec["ocr"] = {"status": "error", "text": "", "words": [],
-                      "provider": "tesseract", "error_code": code}
-        pipeline["ocr_done"] = False
-        print(f"    ! OCR không hoàn tất ({code}); giữ nguyên nội dung gốc.")
-    else:
-        # Keep full shared result provenance (version, languages, source hash,
-        # preprocessing and limitations), not just a normalized text projection.
-        rec["ocr"] = {**result, "status": "success", "error_code": None}
-        rec["ocr_text"] = result["text"]
-        pipeline["ocr_done"] = True       # an empty successful scan is still done
-    rec["analysis"] = analyze(rec, ocr_text=rec.get("ocr_text", ""))
+    from ..record_ocr import apply_ocr_record as apply
+    apply(rec, path, engine=_ocr_engine())
 
 
 # ---------------------------------------------------------------------------

@@ -1,4 +1,4 @@
-"""Durable, explicitly started Telegram watches; no models or media downloads.
+"""Durable Telegram watches with opt-in local OCR and budgeted Jev calls.
 
 One manager owns one lazy worker thread/event loop and at most one connected
 client. ``connection_factory(session)`` may return a client (or ``(client, error)``)
@@ -36,6 +36,11 @@ from uuid import uuid4
 from .analyzer import ANALYZER_VERSION, analyze, clean_text
 from .storage import Database
 from .time_range import as_utc
+from .record_ocr import apply_ocr_record
+from .collection_jev import CollectionJev
+from . import paths
+from .watch_media import download_photo, PhotoTooLarge
+from . import watch_budget
 
 
 _ACTIVE = ("queued", "backfill", "watching", "pausing")
@@ -49,14 +54,47 @@ CREATE TABLE IF NOT EXISTS longterm_watches (
     last_message_at TEXT, last_message_id INTEGER, last_text TEXT NOT NULL DEFAULT '',
     collected_count INTEGER NOT NULL DEFAULT 0, cursor INTEGER NOT NULL DEFAULT 0,
     error TEXT, retry_at TEXT, retry_count INTEGER,
-    auto_resume INTEGER NOT NULL DEFAULT 0, last_reconciled_at TEXT
+    auto_resume INTEGER NOT NULL DEFAULT 0, last_reconciled_at TEXT,
+    options_json TEXT NOT NULL DEFAULT '{}'
 );
 CREATE INDEX IF NOT EXISTS longterm_watches_db ON longterm_watches(database_name);
 CREATE TABLE IF NOT EXISTS longterm_watch_receipts (
     watch_id TEXT NOT NULL REFERENCES longterm_watches(id), message_id INTEGER NOT NULL,
     run_id INTEGER NOT NULL, PRIMARY KEY(watch_id,message_id)
 );
-"""
+CREATE TABLE IF NOT EXISTS watch_jev_batches (
+    database_path TEXT NOT NULL, run_id INTEGER NOT NULL, day TEXT NOT NULL,
+    reserved INTEGER NOT NULL, PRIMARY KEY(database_path,run_id)
+);
+""" + watch_budget.SCHEMA
+
+
+def _options(options):
+    if not isinstance(options, dict) or set(options) - {"ocr", "jev"} or any(
+            type(value) is not bool for value in options.values()):
+        raise ValueError("Watch options must contain only ocr/jev booleans")
+    return options
+
+
+async def _thread_work(function, *args):
+    # Cancelling an await does not stop its worker thread. Drain it before
+    # publishing pause/deletion or closing the store, then discard its records.
+    task = asyncio.create_task(asyncio.to_thread(function, *args))
+    try:
+        return await asyncio.shield(task)
+    except asyncio.CancelledError:
+        while not task.done():
+            try:
+                await asyncio.shield(task)
+            except asyncio.CancelledError:
+                continue
+            except Exception:
+                break
+        try:
+            task.result()
+        except Exception:
+            pass
+        raise
 
 
 def _now() -> str:
@@ -149,10 +187,16 @@ class WatchManager:
     def __init__(self, store_path, *, connection_factory=None, poll_seconds=3, event_poll_seconds=30,
                  auto_resume: bool = False, backoff=None, run_workers: bool = True,
                  database_name: str | None = None, alert_databases=None, alert_config_path=None,
-                 reconcile_seconds=6 * 3600, reconcile_days=7):
+                 reconcile_seconds=6 * 3600, reconcile_days=7, ocr_per_tick=10,
+                 jev_key_provider=None, clock=None):
         # Management clients only mutate durable intent. They neither recover
         # interrupted rows nor claim the lease/start a Telegram connection.
         self._alert_config_path = alert_config_path
+        if type(ocr_per_tick) is not int or not 1 <= ocr_per_tick <= 100:
+            raise ValueError("ocr_per_tick must be an integer from 1 to 100")
+        self._ocr_per_tick = ocr_per_tick
+        self._jev_key_provider = jev_key_provider or (lambda: os.environ.get("TYPESAFE_API_KEY"))
+        self._clock = clock or (lambda: datetime.now(timezone.utc))
         self._alert_databases = alert_databases
         self._run_workers = run_workers
         self._database_name = database_name
@@ -182,7 +226,8 @@ class WatchManager:
         with self._store:
             columns = {row["name"] for row in self._store.execute("PRAGMA table_info(longterm_watches)")}
             for name, definition in (("last_reconciled_at", "TEXT"), ("retry_count", "INTEGER"),
-                                     ("auto_resume", "INTEGER NOT NULL DEFAULT 0")):
+                                     ("auto_resume", "INTEGER NOT NULL DEFAULT 0"),
+                                     ("options_json", "TEXT NOT NULL DEFAULT '{}'")):
                 if name not in columns:
                     self._store.execute(f"ALTER TABLE longterm_watches ADD COLUMN {name} {definition}")
         self._factory = connection_factory or _connect
@@ -296,14 +341,15 @@ class WatchManager:
             raise LookupError("Watch not found")
         return row
 
-    @staticmethod
-    def _snapshot(row) -> dict:
+    def _snapshot(self, row) -> dict:
         source = json.loads(row["source_json"])
         result = {key: row[key] for key in (
             "id", "since", "status", "phase", "started_at", "updated_at",
             "last_message_at", "last_message_id", "last_text", "collected_count",
             "cursor", "error", "retry_at", "retry_count")}
-        result.update(db=row["database_name"], database_name=row["database_name"],
+        result.update(options={"ocr": False, "jev": False, **json.loads(row["options_json"])},
+                      jev_usage=self.jev_usage(),
+                      db=row["database_name"], database_name=row["database_name"],
                       source_id=source["id"], source_title=source.get("title") or "",
                       source_username=source.get("username") or "")
         return result
@@ -337,7 +383,8 @@ class WatchManager:
                     raise
             self._notify()
 
-    def create(self, database: Path, database_name: str, source: dict, since: str, session: str = '') -> dict:
+    def create(self, database: Path, database_name: str, source: dict, since: str, session: str = '', options=None) -> dict:
+        options = _options({} if options is None else options)
         since = _date(since).isoformat()
         database = Path(database).expanduser().resolve()
         if database == self.store_path:
@@ -364,11 +411,32 @@ class WatchManager:
             with self._store:
                 self._store.execute(
                     "INSERT INTO longterm_watches(id,database_path,database_name,source_json,since,session,"
-                    "status,phase,desired,started_at,updated_at) VALUES(?,?,?,?,?,?,'queued','backfill',1,?,?)",
-                    (watch_id, str(database), str(database_name), json.dumps(source), since, str(session), timestamp, timestamp))
+                    "status,phase,desired,started_at,updated_at,options_json) VALUES(?,?,?,?,?,?,'queued','backfill',1,?,?,?)",
+                    (watch_id, str(database), str(database_name), json.dumps(source), since, str(session), timestamp, timestamp, json.dumps(options)))
             result = self._snapshot(self._row(watch_id, database_name))
             self._start()
             return result
+
+    def set_options(self, watch_id, database_name, options):
+        options = _options(options)
+        with self._lock:
+            self._check_open()
+            row = self._row(watch_id, database_name)
+            merged = {**json.loads(row["options_json"]), **options}
+            self._update(watch_id, options_json=json.dumps(merged))
+            self._notify()
+            return self._snapshot(self._row(watch_id, database_name))
+
+    def jev_usage(self):
+        with self._lock:
+            self._check_open()
+            return watch_budget.usage(self._store, self._clock)
+
+    def set_jev_daily_limit(self, limit):
+        with self._lock:
+            self._check_open()
+            watch_budget.set_limit(self._store, limit)
+            return self.jev_usage()
 
     def list(self, database_name: str) -> list[dict]:
         with self._lock:
@@ -816,6 +884,14 @@ class WatchManager:
         since = _date(row["since"])
         cursor = row["cursor"]
         seen = 0
+        photo_count, ocr_full = 0, False
+        options = json.loads(row["options_json"])
+        jev_error = row["error"] if options.get("jev") and row["error"] in (
+            "jev_failed", "jev_unavailable", "jev_budget_exhausted") else None
+        if jev_error == "jev_budget_exhausted":
+            usage = self.jev_usage()
+            if usage["classified"] < usage["limit"]:
+                jev_error = None
         records, authors = [], {}
         # Fetch/author awaits finish before taking the collection write lock.
         # Pausing or cancelling discards fetched, uncommitted records; the
@@ -830,6 +906,8 @@ class WatchManager:
                 (prefix, prefix[:-1] + ";")).fetchall()
             for run in pending:
                 self._receipt(watch_id, db, run["id"])
+                if options.get("jev"):
+                    jev_error = await _thread_work(self._jev_batch, row, run["id"], len(db.payload(run["id"])["posts"]))
             if pending:
                 with self._lock:
                     cursor = self._row(watch_id, row["database_name"])["cursor"]
@@ -850,29 +928,99 @@ class WatchManager:
                 posted = _date(message.date)
                 if posted >= since:
                     author = await self._author_for(message, entity, authors)
-                    records.append(self._record(row, source, entity, message, posted, author))
+                    record = self._record(row, source, entity, message, posted, author)
+                    if options.get("ocr") and record["has_photo"] and not record["has_video"] and getattr(message, "document", None) is None:
+                        photo_count += 1
+                        try:
+                            path = await download_photo(self._client, message, paths.MEDIA_DIR, watch_id)
+                        except Exception as exc:
+                            record["pipeline_status"].update(download_error="photo_too_large" if isinstance(exc, PhotoTooLarge) else "download_failed", ocr_done=False)
+                        else:
+                            record["media_path"] = path
+                            record["pipeline_status"]["downloaded"] = True
+                            await _thread_work(apply_ocr_record, record, path)
+                    records.append(record)
                 cursor = mid
+                if photo_count >= self._ocr_per_tick:
+                    ocr_full = True
+                    break
             if not self._running(watch_id):
                 return False
             if records:
-                self._save(row, source, records, db, batch_cursor)
+                run_id = self._save(row, source, records, db, batch_cursor)
+                if options.get("jev"):
+                    jev_error = await _thread_work(self._jev_batch, row, run_id, len(records))
             # Pre-since messages only move the cursor, after any batch commit.
             self._update(watch_id, cursor=cursor)
             # Poll/backfill first. Rechecks never publish receipts or cursor progress.
-            if seen < 100 and phase == "watching":
+            if seen < 100 and not ocr_full and phase == "watching":
                 await self._recheck(row, source, entity, db)
         with self._lock:
             if not self._running(watch_id):
                 return False
             self._retry_counts[watch_id] = 0
             # Publish successful progress and cleared retry state together.
-            values = dict(status=phase, retry_count=0, error=None, retry_at=None)
-            if seen < 100:
+            values = dict(status=phase, retry_count=0, error=jev_error, retry_at=None)
+            if seen < 100 and not ocr_full:
                 values.update(status="watching", phase="watching")
             self._update(watch_id, **values)
         with self._lock:
             more = any(wid == watch_id for wid, _ in self._recheck_pending)
-        return seen >= 100 or more or bool(self._reconcile_pending.get(watch_id))
+        return ocr_full or seen >= 100 or more or bool(self._reconcile_pending.get(watch_id))
+
+    def _jev_batch(self, row, run_id, batch_size):
+        """Reserve a global cap before IO; no store lock spans model calls.
+
+        Completed attempts consume the daily ledger (including failed HTTP
+        attempts). A crash conservatively retains its reservation. Batch claims
+        prevent paid replay after a crash between the commit and the checkpoint.
+        """
+        classifier = None
+        day, reserved = None, 0
+        claimed = False
+        error = None
+        try:
+            key = self._jev_key_provider()
+            if not isinstance(key, str) or not key.strip():
+                self._update(row["id"], error="jev_unavailable")
+                return "jev_unavailable"
+            with self._lock, self._store:
+                self._store.execute("BEGIN IMMEDIATE")
+                if self._store.execute("SELECT 1 FROM watch_jev_batches WHERE database_path=? AND run_id=?",
+                                       (row["database_path"], run_id)).fetchone():
+                    return None
+                usage = self.jev_usage()
+                day = usage["day"]
+                reserved = min(batch_size, max(0, usage["limit"] - usage["classified"]))
+                if not reserved:
+                    self._update(row["id"], error="jev_budget_exhausted")
+                    return "jev_budget_exhausted"
+                self._store.execute("INSERT INTO jev_usage(day,classified) VALUES(?,?) "
+                                    "ON CONFLICT(day) DO UPDATE SET classified=classified+excluded.classified", (day, reserved))
+                self._store.execute("INSERT INTO watch_jev_batches VALUES(?,?,?,?)",
+                                    (row["database_path"], run_id, day, reserved))
+            claimed = True
+            classifier = CollectionJev(limit=reserved, api_key=key)
+            classifier.process_run(row["database_path"], run_id)
+        except Exception:
+            self._update(row["id"], error="jev_failed")
+            error = "jev_failed"
+        finally:
+            if claimed:
+                # Preserve unknown outcomes conservatively; return unused slots
+                # when the classifier can report its exact number of attempts.
+                used = getattr(classifier, "attempts_total", reserved) if classifier is not None else 0
+                used = max(0, min(reserved, used))
+                with self._lock, self._store:
+                    self._store.execute("UPDATE jev_usage SET classified=classified-? WHERE day=?", (reserved - used, day))
+                    self._store.execute("UPDATE watch_jev_batches SET reserved=? WHERE database_path=? AND run_id=?",
+                                        (used, row["database_path"], run_id))
+        if error is None:
+            usage = self.jev_usage()
+            if usage["classified"] >= usage["limit"]:
+                error = "jev_budget_exhausted"
+                self._update(row["id"], error=error)
+        return error
 
     async def _recheck(self, row, source, entity, db):
         watch_id = row["id"]
@@ -1033,6 +1181,7 @@ class WatchManager:
                                  analyzer_version=ANALYZER_VERSION)
         if import_key is None:
             self._receipt(watch_id, db, run_id)
+        return run_id
 
     def _receipt(self, watch_id, db, run_id):
         # Read the immutable committed batch, including on crash replay. Never

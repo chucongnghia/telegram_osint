@@ -120,6 +120,15 @@ def main(argv=None, *, connection_factory=None, snapshot_seconds=2) -> int:
     add.add_argument("source", metavar="SOURCE")
     add.add_argument("--since", required=True, metavar="ISO|now")
     add.add_argument("--session", default="", metavar="NAME")
+    add.add_argument("--ocr", action="store_true", help="Tải ảnh và OCR cục bộ")
+    add.add_argument("--jev", action="store_true", help="Gửi nội dung tới Jev (có phí)")
+    change = commands.add_parser("set", help="Đổi tùy chọn theo dõi")
+    change.add_argument("id", metavar="ID")
+    change.add_argument("--ocr", choices=("on", "off"))
+    change.add_argument("--jev", choices=("on", "off"))
+    config = commands.add_parser("config", help="Ngân sách Jev dùng chung cho mọi lượt")
+    config.add_argument("setting", choices=("jev-daily-limit",))
+    config.add_argument("value", type=int, metavar="N")
     commands.add_parser("list", help="Liệt kê lượt theo dõi")
     for action in ("pause", "resume", "delete"):
         sub = commands.add_parser(action)
@@ -153,18 +162,30 @@ def main(argv=None, *, connection_factory=None, snapshot_seconds=2) -> int:
         if args.command == "run":
             return _run(manager, database_name, snapshot_seconds=snapshot_seconds)
         if args.command == "add":
-            row = manager.create(database, database_name, source, since, session)
+            row = manager.create(database, database_name, source, since, session, {"ocr": args.ocr, "jev": args.jev})
             print(f"Đã thêm lượt theo dõi {row['id']} — {_cell(row['source_title'])}.")
         elif args.command == "list":
-            print("id\tsource\tstatus/phase\tsince\tcollected_count\tlast_message_at\terror")
+            usage = manager.jev_usage()
+            print(f"Jev UTC {usage['day']}: {usage['classified']}/{usage['limit']}")
+            print("id\tsource\tstatus/phase\tsince\tcollected_count\tlast_message_at\terror\toptions")
             for row in manager.list(database_name):
                 print("\t".join(_cell(value) for value in (
                     row["id"][:8], row["source_username"] or row["source_title"],
                     f"{row['status']}/{row['phase']}", row["since"], row["collected_count"],
-                    row["last_message_at"], row["error"])))
+                    row["last_message_at"], row["error"],
+                    f"ocr={'on' if row['options']['ocr'] else 'off'},jev={'on' if row['options']['jev'] else 'off'}")))
+        elif args.command == "config":
+            usage = manager.set_jev_daily_limit(args.value)
+            print(f"Jev UTC {usage['day']}: {usage['classified']}/{usage['limit']}")
         else:
             row = _find(manager, database_name, args.id)
-            if args.command == "delete" and not args.yes:
+            if args.command == "set":
+                options = {key: getattr(args, key) == "on" for key in ("ocr", "jev") if getattr(args, key) is not None}
+                if not options:
+                    raise ValueError("Cần --ocr on|off hoặc --jev on|off.")
+                manager.set_options(row["id"], database_name, options)
+                print(f"set: {row['id']}")
+            elif args.command == "delete" and not args.yes:
                 print(f"Sẽ xóa lượt {row['id']}; giữ tin đã thu thập. Thêm --yes để xác nhận.")
             else:
                 if args.command == "resume":

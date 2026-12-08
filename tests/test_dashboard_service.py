@@ -141,7 +141,8 @@ class DashboardTest(unittest.TestCase):
                               "database_path": "/private/collection", "session": "private-session"})
         result = self.app.watches("test.sqlite3")
         constructor.assert_called_once_with(self.root / "data" / "dashboard.sqlite3", auto_resume=True,
-                                            alert_databases=ANY, alert_config_path=self.root / "json_folder/dashboard_secrets.json")
+                                            alert_databases=ANY, alert_config_path=self.root / "json_folder/dashboard_secrets.json",
+                                            jev_key_provider=ANY)
         self.assertEqual(result["items"], [{"id": "a" * 32, "db": "test.sqlite3", "status": "queued",
                                             "error": "network_retry", "retry_count": 3,
                                             "retry_at": "2026-01-01T00:00:20+00:00"}])
@@ -187,7 +188,8 @@ class DashboardTest(unittest.TestCase):
         self.assertTrue(all(set(source) == {"id", "title", "username", "kind"} for source in response["sources"]))
         self.assertTrue(response["now"].endswith("+00:00"))
         constructor.assert_called_once_with(self.root / "data" / "dashboard.sqlite3", auto_resume=True,
-                                            alert_databases=ANY, alert_config_path=self.root / "json_folder/dashboard_secrets.json")
+                                            alert_databases=ANY, alert_config_path=self.root / "json_folder/dashboard_secrets.json",
+                                            jev_key_provider=ANY)
         self.assertEqual(manager.calls, [("list", "test.sqlite3")])
         self.assertEqual(before, self.dbpath.read_bytes())
         for query in ("", "?db=", "?db=test.sqlite3&extra=1", "?db=test.sqlite3&db=test.sqlite3"):
