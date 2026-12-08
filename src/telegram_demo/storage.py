@@ -36,7 +36,7 @@ class StorageConfig:
     jev: CollectionJev | None
 
 
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 APPLICATION_ID = 0x54475343  # TGSC; never mistake a Telethon session for app data
 DEFAULT_DB = DATA_DIR / "telegram.sqlite3"
 _config: StorageConfig | None = None
@@ -117,6 +117,7 @@ CREATE TABLE IF NOT EXISTS messages (
     message_id TEXT NOT NULL, text TEXT NOT NULL DEFAULT '',
     search_text TEXT NOT NULL DEFAULT '', posted_at TEXT, url TEXT,
     collected_at TEXT, record_json TEXT NOT NULL,
+    deleted_at TEXT, edited_at TEXT,
     UNIQUE(entity_id, message_id)
 );
 CREATE TABLE IF NOT EXISTS run_messages (
@@ -292,7 +293,7 @@ class Database:
             self.conn.execute("PRAGMA foreign_keys=ON")
             version = self.conn.execute("PRAGMA user_version").fetchone()[0]
             app_id = self.conn.execute("PRAGMA application_id").fetchone()[0]
-            if version not in (0, 1, 2, 3, 4, 5, 6, 7, SCHEMA_VERSION):
+            if version not in (0, 1, 2, 3, 4, 5, 6, 7, 8, SCHEMA_VERSION):
                 raise ValueError(f"Schema version {version} chưa được hỗ trợ (cần {SCHEMA_VERSION})")
             if version != 0 and app_id != APPLICATION_ID:
                 raise ValueError("Database không thuộc ứng dụng Telegram scanner")
@@ -319,7 +320,15 @@ class Database:
                         WHERE h.namespace=a.namespace AND h.username=a.username);
                 """
                 self.conn.executescript("BEGIN IMMEDIATE;\n" + additions + (backfill if version < 7 else ""))
+            if 0 < version < 9:
+                if not self.conn.in_transaction:
+                    self.conn.execute("BEGIN IMMEDIATE")
+                columns = {r[1] for r in self.conn.execute("PRAGMA table_info(messages)")}
+                for column in ("deleted_at", "edited_at"):
+                    if column not in columns:
+                        self.conn.execute(f"ALTER TABLE messages ADD COLUMN {column} TEXT")
             if version < SCHEMA_VERSION:
+                self.conn.execute("CREATE INDEX IF NOT EXISTS idx_messages_deleted ON messages(deleted_at) WHERE deleted_at IS NOT NULL")
                 self._create_message_indexes()
                 self.conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
                 self.conn.execute(f"PRAGMA application_id={APPLICATION_ID}")
@@ -514,8 +523,8 @@ class Database:
             dest_run = self.conn.execute("SELECT MAX(run_id) FROM run_messages WHERE message_id=?", (dest,)).fetchone()[0] or 0
             if old_run > dest_run:
                 self._capture_message_version(duplicate, msg["text"], run_id)
-                self.conn.execute("UPDATE messages SET text=?,search_text=?,posted_at=?,url=?,collected_at=?,record_json=? WHERE id=?",
-                                  (msg["text"], msg["search_text"], msg["posted_at"], msg["url"], msg["collected_at"], msg["record_json"], dest))
+                self.conn.execute("UPDATE messages SET text=?,search_text=?,posted_at=?,url=?,collected_at=?,record_json=?,edited_at=?,deleted_at=? WHERE id=?",
+                                  (msg["text"], msg["search_text"], msg["posted_at"], msg["url"], msg["collected_at"], msg["record_json"], msg["edited_at"], msg["deleted_at"], dest))
             self.conn.execute("INSERT OR IGNORE INTO run_messages SELECT run_id, ? FROM run_messages WHERE message_id=?",
                               (dest, msg["id"]))
             self.conn.execute("INSERT OR IGNORE INTO analyses SELECT run_id, ?, score, level, category, analyzer_version, analysis_json FROM analyses WHERE message_id=?",
@@ -707,8 +716,8 @@ class Database:
                     (eid, str(post["message_id"]))).fetchone()
                 self._capture_message_version(previous, post.get("text") or "", rid)
                 self.conn.execute(
-                    "INSERT INTO messages(entity_id,message_id,text,search_text,posted_at,url,collected_at,record_json) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(entity_id,message_id) DO UPDATE SET text=excluded.text,search_text=excluded.search_text,posted_at=excluded.posted_at,url=excluded.url,collected_at=excluded.collected_at,record_json=excluded.record_json",
-                    (eid, str(post["message_id"]), post.get("text") or "", search_text(post.get("text") or ""), post.get("posted_at"), post.get("url"), post.get("collected_at"), dumps(record)))
+                    "INSERT INTO messages(entity_id,message_id,text,search_text,posted_at,url,collected_at,record_json,edited_at) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(entity_id,message_id) DO UPDATE SET text=excluded.text,search_text=excluded.search_text,posted_at=excluded.posted_at,url=excluded.url,collected_at=excluded.collected_at,record_json=excluded.record_json,edited_at=excluded.edited_at",
+                    (eid, str(post["message_id"]), post.get("text") or "", search_text(post.get("text") or ""), post.get("posted_at"), post.get("url"), post.get("collected_at"), dumps(record), post.get("edited_at")))
                 mid = self.conn.execute("SELECT id FROM messages WHERE entity_id=? AND message_id=?", (eid, str(post["message_id"]))).fetchone()[0]
                 self.conn.execute("INSERT OR IGNORE INTO run_messages VALUES(?,?)", (rid, mid))
                 analysis = post.get("analysis")

@@ -276,3 +276,16 @@ trích đoạn. Metadata vẫn rời máy tới Telegram/nhà cung cấp email b
 khuyến nghị chat/nhóm riêng tư và danh sách người nhận hạn chế.
 Xem [Cảnh báo trong USAGE](USAGE.md#cảnh-báo) để dùng CLI, đặt lại mốc, kiểm tra
 mã lỗi và các giới hạn giao nhận.
+
+
+Tin nhắn có bộ lọc **Trạng thái trên Telegram**: tất cả, đã sửa, đã bị xoá.
+Danh sách, chi tiết và thẻ duyệt hiển thị dấu xoá cùng thời điểm hệ thống phát hiện,
+và dấu sửa cùng số bản trước đã lưu. Bấm **Đã sửa** mở chi tiết với lịch sử phiên
+bản (thời điểm chụp bản trước và nội dung). Các lần sửa trước khi thu lần đầu hoặc
+giữa hai lần đối soát có thể không có bản cũ. Khi SHA-256 của chữ hiện tại khác chữ
+lúc duyệt, giao diện báo **Nội dung đã thay đổi sau khi duyệt**; lượt duyệt vẫn được giữ.
+API list/detail/queue trả `deleted_at`, `edited_at`, `versions_count`; detail trả thêm
+`versions` (`captured_at`, `text`). `GET /api/messages?telegram_status=edited|deleted`
+hỗ trợ phân trang và `ids_only=1`. Dashboard vẫn đọc DB cũ ở chế độ chỉ đọc:
+cột chưa có trả `null`, lịch sử chưa có trả danh sách rỗng. Nâng cấp ghi bằng
+`python3 main.py db init`; không cần nâng cấp để xem DB cũ.

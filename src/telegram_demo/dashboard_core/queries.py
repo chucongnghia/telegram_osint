@@ -49,6 +49,10 @@ class QueriesMixin:
         from .. import dashboard_service as ds
 
         tables = ds.DashboardApp._tables(conn)
+        columns = {r[1] for r in conn.execute("PRAGMA table_info(messages)")}
+        telegram = ",".join(f"m.{name}" if name in columns else f"NULL AS {name}"
+                            for name in ("deleted_at", "edited_at"))
+        versions = "(SELECT COUNT(*) FROM message_versions v WHERE v.message_id=m.id)" if "message_versions" in tables else "0"
         # Schema v7's (message_id, run_id) index makes the correlated MAX a
         # covering index lookup; retain this query for older read-only schemas.
         classification = "NULL AS label,NULL AS classification_model,NULL AS classification_status,0 AS classification_stale"
@@ -58,7 +62,7 @@ class QueriesMixin:
             join = " LEFT JOIN message_classifications c ON c.id=(SELECT MAX(c2.id) FROM message_classifications c2 WHERE c2.message_row_id=m.id)"
         return """SELECT m.id,COALESCE(NULLIF(e.title,''),e.username,'') AS channel,e.username,
             substr(m.text,1,16000) AS text,m.message_id,m.posted_at,m.collected_at,
-            a.score,a.level,a.category AS heuristic_category,""" + classification + """,
+            a.score,a.level,a.category AS heuristic_category,""" + telegram + "," + versions + " AS versions_count," + classification + """,
             CASE WHEN instr(m.record_json,'"video"')>0 THEN 1 ELSE 0 END AS has_video,
             CASE WHEN instr(m.record_json,'"photo"')>0 OR instr(m.record_json,'"image"')>0 THEN 1 ELSE 0 END AS has_photo,
             m.url,e.namespace,e.kind AS entity_kind,
@@ -78,7 +82,7 @@ class QueriesMixin:
         return """SELECT m.id FROM messages m JOIN entities e ON e.id=m.entity_id
             LEFT JOIN analyses a ON a.message_id=m.id AND a.run_id=(SELECT MAX(a2.run_id) FROM analyses a2 WHERE a2.message_id=m.id)""" + join
 
-    def _message_filters(self, conn, query="", label="", level="", username="", ids="", source="", base=None, kind=""):
+    def _message_filters(self, conn, query="", label="", level="", username="", ids="", source="", base=None, kind="", telegram_status=""):
         """Build the shared WHERE clause so page rows and selection ids never drift."""
         query = _text(query, "từ khoá", 256)
         label = _text(label, "nhãn", 80)
@@ -133,6 +137,16 @@ class QueriesMixin:
                 where.append("instr(m.record_json,'\"video\"')>0")
             else:
                 raise DashboardError("Loại tin nhắn phải là text, image hoặc video.")
+        telegram_status = _text(telegram_status, "trạng thái Telegram", 20)
+        if telegram_status:
+            if telegram_status not in ("edited", "deleted"):
+                raise DashboardError("Trạng thái Telegram phải là edited hoặc deleted.")
+            columns = {r[1] for r in conn.execute("PRAGMA table_info(messages)")}
+            column = "edited_at" if telegram_status == "edited" else "deleted_at"
+            condition = f"m.{column} IS NOT NULL" if column in columns else "0"
+            if telegram_status == "edited" and "message_versions" in self._tables(conn):
+                condition = f"({condition} OR EXISTS(SELECT 1 FROM message_versions v WHERE v.message_id=m.id))"
+            where.append(condition)
         if ids:
             wanted = []
             for token in str(ids).split(","):
@@ -148,10 +162,10 @@ class QueriesMixin:
             args.extend(wanted)
         return base + (" WHERE " + " AND ".join(where) if where else ""), args
 
-    def messages(self, conn, query="", label="", level="", limit=20, offset=0, username="", ids="", source="", kind=""):
+    def messages(self, conn, query="", label="", level="", limit=20, offset=0, username="", ids="", source="", kind="", telegram_status=""):
         _integer(limit, "limit", 1, 100)
         _integer(offset, "offset", 0, 10000000)
-        sql, args = self._message_filters(conn, query, label, level, username, ids, source, kind=kind)
+        sql, args = self._message_filters(conn, query, label, level, username, ids, source, kind=kind, telegram_status=telegram_status)
         total = conn.execute("SELECT COUNT(*) FROM (" + sql + ")", args).fetchone()[0]
         rows = [dict(r) for r in conn.execute(sql + " ORDER BY m.posted_at DESC,m.id DESC LIMIT ? OFFSET ?", [*args, limit, offset])]
         self._prepare_message_rows(conn, rows)
@@ -172,7 +186,7 @@ class QueriesMixin:
             entity_kind = row.pop("entity_kind", "") or ""
             # Channels post as themselves; groups need a real sender or nothing.
             row["sender"] = author or (row["channel"] if entity_kind in ("channel", "bot") else "")
-        current = reviews.current_reviews(conn, [row["id"] for row in rows])
+        current = reviews.current_reviews(conn, [row["id"] for row in rows], include_stale=True)
         for row in rows:
             row["review"] = current.get(row["id"])
         attach_message_parts(conn, rows)
@@ -198,9 +212,9 @@ class QueriesMixin:
                 'review_stats': reviews.stats(conn), 'reviews_supported': reviews.supported(conn),
                 'all_total': conn.execute('SELECT COUNT(*) FROM messages').fetchone()[0]}
 
-    def message_ids(self, conn, query="", label="", level="", username="", ids="", source="", limit=5000, kind=""):
+    def message_ids(self, conn, query="", label="", level="", username="", ids="", source="", limit=5000, kind="", telegram_status=""):
         """Select every message matching the filters, capped so one click stays bounded."""
-        sql, args = self._message_filters(conn, query, label, level, username, ids, source, self._message_id_select(conn), kind)
+        sql, args = self._message_filters(conn, query, label, level, username, ids, source, self._message_id_select(conn), kind, telegram_status)
         total = conn.execute("SELECT COUNT(*) FROM (" + sql + ")", args).fetchone()[0]
         rows = conn.execute(sql + " ORDER BY m.posted_at DESC,m.id DESC LIMIT ?", [*args, limit + 1]).fetchall()
         wanted = [int(row[0]) for row in rows[:limit]]
@@ -211,7 +225,6 @@ class QueriesMixin:
         if row is None:
             raise DashboardError("Không tìm thấy tin nhắn.", "not_found", 404)
         message = dict(row)
-        message["versions_count"] = conn.execute("SELECT COUNT(*) FROM message_versions WHERE message_id=?", (message_id,)).fetchone()[0] if "message_versions" in self._tables(conn) else 0
         message["url"] = _safe_url(message["url"])
         message["classification_stale"] = bool(message["classification_stale"])
         attach_message_parts(conn, [message])
@@ -253,9 +266,15 @@ class QueriesMixin:
                 item["stale"] = item["input_sha256"] != hashlib.sha256(current.encode()).hexdigest()
                 classifications.append(item)
         available = reviews.supported(conn)
-        message["review"] = reviews.current_reviews(conn, [message_id]).get(message_id)
-        return {"message": message, "analyses": analyses, "classifications": classifications, "entity": entity,
-                'reviews': reviews.history(conn, message_id) if available else [], 'reviews_supported': available}
+        message["review"] = reviews.current_reviews(conn, [message_id], include_stale=True).get(message_id)
+        history = reviews.history(conn, message_id) if available else []
+        text = conn.execute("SELECT text FROM messages WHERE id=?", (message_id,)).fetchone()[0]
+        for review in history:
+            review["stale"] = review["text_sha256"] != hashlib.sha256(text.encode()).hexdigest()
+        versions = [dict(r) for r in conn.execute(
+            "SELECT id,captured_at,text FROM message_versions WHERE message_id=? ORDER BY id DESC", (message_id,))] if "message_versions" in self._tables(conn) else []
+        return {"versions": versions, "message": message, "analyses": analyses, "classifications": classifications, "entity": entity,
+                'reviews': history, 'reviews_supported': available}
 
     def sources(self, conn):
         # storage saves the Vietnamese analysis category in analyses.category.

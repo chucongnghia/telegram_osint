@@ -3,9 +3,10 @@
 One manager owns one lazy worker thread/event loop and at most one connected
 client. ``connection_factory(session)`` may return a client (or ``(client, error)``)
 synchronously or asynchronously; it exists for offline tests/embedding. Clients
-must provide get_entity, iter_messages and disconnect, as Telethon does.
+must provide get_entity, iter_messages, get_messages and disconnect, as Telethon does.
 An advisory sidecar lease permits only one worker per store. Optional Telegram
-updates only wake that worker; polling remains the sole message ingestion path.
+updates only wake that worker. Polling is authoritative for new messages; scoped
+hints trigger rechecks.
 
 Collection runs use a deterministic import_key before the dashboard receipt is
 committed. If the process dies between those two databases, replay reuses the
@@ -17,8 +18,10 @@ from __future__ import annotations
 import asyncio
 from contextlib import closing
 import fcntl
+import hashlib
 import inspect
 import json
+import logging
 import math
 import os
 from pathlib import Path
@@ -32,6 +35,7 @@ from uuid import uuid4
 
 from .analyzer import ANALYZER_VERSION, analyze, clean_text
 from .storage import Database
+from .time_range import as_utc
 
 
 _ACTIVE = ("queued", "backfill", "watching", "pausing")
@@ -45,7 +49,7 @@ CREATE TABLE IF NOT EXISTS longterm_watches (
     last_message_at TEXT, last_message_id INTEGER, last_text TEXT NOT NULL DEFAULT '',
     collected_count INTEGER NOT NULL DEFAULT 0, cursor INTEGER NOT NULL DEFAULT 0,
     error TEXT, retry_at TEXT, retry_count INTEGER,
-    auto_resume INTEGER NOT NULL DEFAULT 0
+    auto_resume INTEGER NOT NULL DEFAULT 0, last_reconciled_at TEXT
 );
 CREATE INDEX IF NOT EXISTS longterm_watches_db ON longterm_watches(database_name);
 CREATE TABLE IF NOT EXISTS longterm_watch_receipts (
@@ -144,7 +148,8 @@ class WatchManager:
 
     def __init__(self, store_path, *, connection_factory=None, poll_seconds=3, event_poll_seconds=30,
                  auto_resume: bool = False, backoff=None, run_workers: bool = True,
-                 database_name: str | None = None, alert_databases=None, alert_config_path=None):
+                 database_name: str | None = None, alert_databases=None, alert_config_path=None,
+                 reconcile_seconds=6 * 3600, reconcile_days=7):
         # Management clients only mutate durable intent. They neither recover
         # interrupted rows nor claim the lease/start a Telegram connection.
         self._alert_config_path = alert_config_path
@@ -153,7 +158,11 @@ class WatchManager:
         self._database_name = database_name
         self._poll_seconds = float(poll_seconds)
         self._event_poll_seconds = float(event_poll_seconds)
-        for name, seconds in (("poll_seconds", self._poll_seconds),
+        self._reconcile_seconds = float(reconcile_seconds)
+        self._reconcile_days = float(reconcile_days)
+        for name, seconds in (("reconcile_seconds", self._reconcile_seconds),
+                              ("reconcile_days", self._reconcile_days),
+                              ("poll_seconds", self._poll_seconds),
                               ("event_poll_seconds", self._event_poll_seconds)):
             if not math.isfinite(seconds) or seconds <= 0:
                 raise ValueError(f"{name} must be positive and finite")
@@ -172,7 +181,7 @@ class WatchManager:
         self._store.executescript(_SCHEMA)
         with self._store:
             columns = {row["name"] for row in self._store.execute("PRAGMA table_info(longterm_watches)")}
-            for name, definition in (("retry_count", "INTEGER"),
+            for name, definition in (("last_reconciled_at", "TEXT"), ("retry_count", "INTEGER"),
                                      ("auto_resume", "INTEGER NOT NULL DEFAULT 0")):
                 if name not in columns:
                     self._store.execute(f"ALTER TABLE longterm_watches ADD COLUMN {name} {definition}")
@@ -188,10 +197,12 @@ class WatchManager:
         self._client_session = None
         self._disconnect_failed = False
         self._event_handler = None
-        self._event_builder = None
+        self._event_handlers = []
         self._resolved_peers = {}
         self._event_watches = {}
         self._event_pending = set()
+        self._recheck_pending = set()  # (watch_id, Telegram message id); no content
+        self._reconcile_pending = {}
         self._due = {}
         self._backoff = backoff or _backoff
         self._retry_counts = {row["id"]: row["retry_count"] or 0 for row in self._store.execute(
@@ -445,6 +456,8 @@ class WatchManager:
                 self._due.pop(watch_id, None)
                 self._resolved_peers.pop(watch_id, None)
                 self._event_pending.discard(watch_id)
+                self._recheck_pending = {(wid, mid) for wid, mid in self._recheck_pending if wid != watch_id}
+                self._reconcile_pending.pop(watch_id, None)
                 self._retry_counts.pop(watch_id, None)
                 return {"deleted": True, "id": watch_id}
             finally:
@@ -527,61 +540,72 @@ class WatchManager:
             return
         try:
             from telethon import events
-            builder = events.NewMessage()  # No static chat filter to become stale.
+            builders = [("new", events.NewMessage()), ("edit", events.MessageEdited()),
+                        ("delete", events.MessageDeleted())]
         except ImportError:
             return
 
-        async def hint(event):
+        token = object()
+
+        async def hint(event, kind="new"):
             try:
-                chat_id = event.chat_id  # Never inspect event.message or its content.
+                chat_id = event.chat_id
+                # Unscoped deletes are ambiguous across chats. Never infer a peer.
                 with self._lock:
-                    if self._closed or self._event_handler is not hint:
+                    if self._closed or self._event_handler is not token or chat_id not in self._event_watches:
                         return
-                    if chat_id not in self._event_watches:
-                        return
+                    ids = (() if kind == "new" else
+                           event.deleted_ids if kind == "delete" else (event.id,))
+                    ids = tuple(int(mid) for mid in ids if int(mid) > 0)
                     loop = self._loop
                 if loop is not None:
-                    loop.call_soon_threadsafe(wake_chat, chat_id)
+                    loop.call_soon_threadsafe(wake_chat, chat_id, ids)
             except Exception:
-                pass  # Update delivery must never fail because of a watch hint.
+                pass  # Optional update delivery must never fail the watch.
 
-        def wake_chat(chat_id):
+        def wake_chat(chat_id, ids):
             try:
                 with self._lock:
-                    if self._closed or self._event_handler is not hint:
+                    if self._closed or self._event_handler is not token:
                         return
                     for watch_id in self._event_watches.get(chat_id, ()):
                         row = self._store.execute(
                             "SELECT desired,status,retry_at FROM longterm_watches WHERE id=?", (watch_id,)).fetchone()
-                        # Recheck durable intent: pause/delete may have won the
-                        # race, including in another process. Preserve RPC waits.
-                        if row is not None and row["desired"] and row["status"] != "pausing" and not row["retry_at"]:
-                            self._due[watch_id] = 0
-                            self._event_pending.add(watch_id)
-                            if self._wake is not None:
-                                self._wake.set()
+                        if row is not None and row["desired"] and row["status"] != "pausing":
+                            self._recheck_pending.update((watch_id, mid) for mid in ids)
+                            # Keep hints during RPC waits without bypassing them.
+                            if not row["retry_at"]:
+                                self._due[watch_id] = 0
+                                self._event_pending.add(watch_id)
+                                if self._wake is not None:
+                                    self._wake.set()
             except Exception:
                 pass
 
         with self._lock:
-            self._event_handler, self._event_builder = hint, builder
+            self._event_handler = token
         try:
-            client.add_event_handler(hint, builder)
+            for kind, builder in builders:
+                async def handler(event, kind=kind):
+                    await hint(event, kind)
+                self._event_handlers.append((handler, builder))
+                client.add_event_handler(handler, builder)
         except Exception:
-            self._unregister_events()  # Poll normally if optional updates fail.
+            self._unregister_events()
 
     def _unregister_events(self):
         with self._lock:
-            handler, builder = self._event_handler, self._event_builder
-            self._event_handler, self._event_builder = None, None
+            handlers, self._event_handlers = self._event_handlers, []
+            self._event_handler = None
             self._resolved_peers.clear()
             self._event_watches.clear()
             self._event_pending.clear()
-        if handler is not None:
+            # Recheck IDs survive reconnect/backoff until a successful fetch.
+        for handler, builder in handlers:
             try:
                 self._client.remove_event_handler(handler, builder)
             except Exception:
-                pass  # A late callback is inert even if removal itself fails.
+                pass
 
     def _refresh_event_watches(self):
         with self._lock:
@@ -834,6 +858,9 @@ class WatchManager:
                 self._save(row, source, records, db, batch_cursor)
             # Pre-since messages only move the cursor, after any batch commit.
             self._update(watch_id, cursor=cursor)
+            # Poll/backfill first. Rechecks never publish receipts or cursor progress.
+            if seen < 100 and phase == "watching":
+                await self._recheck(row, source, entity, db)
         with self._lock:
             if not self._running(watch_id):
                 return False
@@ -843,7 +870,97 @@ class WatchManager:
             if seen < 100:
                 values.update(status="watching", phase="watching")
             self._update(watch_id, **values)
-        return seen >= 100
+        with self._lock:
+            more = any(wid == watch_id for wid, _ in self._recheck_pending)
+        return seen >= 100 or more or bool(self._reconcile_pending.get(watch_id))
+
+    async def _recheck(self, row, source, entity, db):
+        watch_id = row["id"]
+        # Original collection runs identify this watch's observations without
+        # extending the age window through later rechecks. Scope to the source.
+        last = row["last_reconciled_at"]
+        if watch_id not in self._reconcile_pending and (not last or
+                (datetime.now(timezone.utc) - _date(last)).total_seconds() >= self._reconcile_seconds):
+            cutoff = (datetime.now(timezone.utc) - timedelta(days=self._reconcile_days)).isoformat()
+            prefix = f"longterm-watch:{watch_id}:"
+            ids = db.conn.execute("""SELECT DISTINCT CAST(m.message_id AS INTEGER) AS mid
+                FROM messages m JOIN run_messages rm ON rm.message_id=m.id JOIN runs r ON r.id=rm.run_id
+                WHERE m.entity_id=? AND r.created_at>=? AND r.import_key LIKE ?
+                AND r.import_key NOT LIKE ? ORDER BY mid DESC LIMIT 1000""",
+                (source["id"], cutoff, prefix + "%", prefix + "recheck:%")).fetchall()
+            self._reconcile_pending[watch_id] = {r[0] for r in ids}
+        with self._lock:
+            hints = {mid for wid, mid in self._recheck_pending if wid == watch_id}
+        periodic = self._reconcile_pending.get(watch_id, set())
+        ids = sorted(hints | periodic)[:100]
+        if not ids:
+            if watch_id in self._reconcile_pending:
+                self._update(watch_id, last_reconciled_at=_now())
+                del self._reconcile_pending[watch_id]
+            return
+        placeholders = ",".join("?" for _ in ids)
+        existing = {int(r["message_id"]): r for r in db.conn.execute(
+            f"SELECT * FROM messages WHERE entity_id=? AND message_id IN ({placeholders})",
+            (source["id"], *map(str, ids)))}
+        # Unknown event IDs must not create new messages outside cursor polling.
+        wanted = [mid for mid in ids if mid in existing]
+        with self._lock:
+            consumed = {(watch_id, mid) for mid in ids} & self._recheck_pending
+            self._recheck_pending.difference_update(consumed)
+        try:
+            await self._recheck_batch(row, source, entity, db, ids, wanted, existing)
+        except BaseException:
+            with self._lock:
+                self._recheck_pending.update(consumed)
+            raise
+        if not self._running(watch_id):
+            with self._lock:
+                self._recheck_pending.update(consumed)
+            return
+        periodic.difference_update(ids)
+        if watch_id in self._reconcile_pending and not periodic:
+            self._update(watch_id, last_reconciled_at=_now())
+            del self._reconcile_pending[watch_id]
+
+    async def _recheck_batch(self, row, source, entity, db, ids, wanted, existing):
+        watch_id = row["id"]
+        records, deleted, restored = [], [], []
+        if wanted:
+            fetched = await asyncio.wait_for(self._client.get_messages(entity, ids=wanted), timeout=30)
+            # Fail closed on malformed/partial responses; only explicit None is a deletion.
+            if len(fetched) != len(wanted):
+                raise OSError("incomplete_recheck")
+            authors = {}
+            for mid, message in zip(wanted, fetched):
+                if message is None:
+                    if not existing[mid]["deleted_at"]:
+                        deleted.append(mid)
+                    continue
+                if int(message.id) != mid:
+                    raise OSError("mismatched_recheck")
+                record = self._record(row, source, entity, message, _date(message.date),
+                                     await self._author_for(message, entity, authors))
+                if record["text"] != existing[mid]["text"] or record["edited_at"] != existing[mid]["edited_at"]:
+                    records.append(record)
+                if existing[mid]["deleted_at"]:
+                    restored.append(mid)
+        if not self._running(watch_id):
+            return
+        # Synchronous writes; pause/delete waits for this writer as for ingestion.
+        self._preflight(row)
+        if records:
+            fingerprint = {"ids": ids, "versions": [(r["message_id"], r["edited_at"], r["text"]) for r in records]}
+            digest = hashlib.sha256(json.dumps(fingerprint, ensure_ascii=False).encode()).hexdigest()
+            self._save(row, source, records, db, None,
+                       import_key=f"longterm-watch:{watch_id}:recheck:{ids[0]}-{ids[-1]}:{digest}")
+        with db.conn:
+            for mid in deleted:
+                db.conn.execute("UPDATE messages SET deleted_at=? WHERE entity_id=? AND message_id=? AND deleted_at IS NULL",
+                                (_now(), source["id"], str(mid)))
+            for mid in restored:
+                db.conn.execute("UPDATE messages SET deleted_at=NULL WHERE entity_id=? AND message_id=?",
+                                (source["id"], str(mid)))
+                logging.getLogger(__name__).info("Telegram message restored watch=%s message=%s", watch_id, mid)
 
     async def _author_for(self, message, entity, cache):
         author = _author_of(message, entity)
@@ -870,6 +987,7 @@ class WatchManager:
     def _record(self, row, source, entity, message, posted, author):
         watch_id, mid = row["id"], int(message.id)
         text = clean_text(getattr(message, "message", None) or "")
+        edited = as_utc(getattr(message, "edit_date", None))
         username = str(getattr(entity, "username", None) or "")
         has_photo = getattr(message, "photo", None) is not None
         has_video = getattr(message, "video", None) is not None
@@ -880,6 +998,7 @@ class WatchManager:
                   "channel_title": str(getattr(entity, "title", None) or source.get("title") or ""),
                   "author": author,
                   "text": text, "posted_at": posted.isoformat(), "collected_at": _now(),
+                  "edited_at": edited.isoformat() if edited else None,
                   "url": f"https://t.me/{username}/{mid}" if username else "",
                   "source": "telegram-api", "watch_id": watch_id,
                   "has_media": bool(getattr(message, "media", None) is not None or media_types),
@@ -891,7 +1010,7 @@ class WatchManager:
         record["analysis"] = analyze(record)
         return record
 
-    def _save(self, row, source, records, db, cursor):
+    def _save(self, row, source, records, db, cursor, *, import_key=None):
         # Synchronous: cancellation cannot report 'paused' halfway through
         # this batch commit and its receipt in the separate watch database.
         watch_id = row["id"]
@@ -910,9 +1029,10 @@ class WatchManager:
             raise _SourceMismatch()
         run_id = db.save_payload({"backend": "telethon-longterm-watch", "posts": records},
                                  tool="longterm-watch", source="longterm-watch",
-                                 import_key=f"longterm-watch:{watch_id}:{cursor}:{records[0]['message_id']}-{records[-1]['message_id']}",
+                                 import_key=import_key or f"longterm-watch:{watch_id}:{cursor}:{records[0]['message_id']}-{records[-1]['message_id']}",
                                  analyzer_version=ANALYZER_VERSION)
-        self._receipt(watch_id, db, run_id)
+        if import_key is None:
+            self._receipt(watch_id, db, run_id)
 
     def _receipt(self, watch_id, db, run_id):
         # Read the immutable committed batch, including on crash replay. Never

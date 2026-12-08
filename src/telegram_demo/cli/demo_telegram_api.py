@@ -56,7 +56,7 @@ from ..analyzer import (NOUN_API, NOUN_WEB, RE_HASHTAG, USERNAME_RE, analysis_ca
 from ..analyzer import demo_posts as demo_posts_shared
 from ..private_io import write_private_json
 from ..storage import add_storage_arguments, configure_storage, persist_payload
-from ..time_range import in_range, older_than, parse_range, trim_range
+from ..time_range import as_utc, in_range, older_than, parse_range, trim_range
 
 # ---------------------------------------------------------------------------
 # 0. Import Telethon (báo lỗi rõ ràng nếu chưa cài)
@@ -349,6 +349,7 @@ def _peer_type(entity) -> str:
 
 def to_record(msg, entity) -> dict:
     text = clean_text(msg.message or "")
+    edited = as_utc(getattr(msg, "edit_date", None))
     has_media, kinds, _ = media_kind(msg)
     fwd_name = ""
     if getattr(msg, "forward", None) is not None:
@@ -387,6 +388,7 @@ def to_record(msg, entity) -> dict:
         "text": text,
         "hashtags": list(dict.fromkeys(h.lower() for h in RE_HASHTAG.findall(text))),
         "posted_at": msg.date.replace(tzinfo=timezone.utc).isoformat() if msg.date else None,
+        "edited_at": edited.isoformat() if edited else None,
         "views": getattr(msg, "views", 0) or 0,
         "forwards": getattr(msg, "forwards", 0) or 0,
         "replies": (getattr(msg.replies, "replies", 0) if getattr(msg, "replies", None) else 0),

@@ -80,6 +80,19 @@ FloodWait chờ theo thời gian Telegram trả về; lỗi mạng tạm thời 
 backoff có jitter (khoảng 5 s đến tối đa 15 phút), dừng sau 20 lỗi mạng liên tiếp.
 Lỗi phiên/quyền truy cập/nguồn cần xử lý nguyên nhân rồi `resume`.
 
+Watch dài hạn kiểm tra lại tin đã thu khi nhận gợi ý sửa/xoá có nguồn xác định.
+Sự kiện không mang chat ID bị bỏ qua; không đối chiếu ID tin giữa các chat.
+Ngoài ra mỗi watch đối soát định kỳ 6 giờ (`WatchManager.reconcile_seconds`),
+trên tin đã thu bởi watch trong 7 ngày gần nhất (`reconcile_days`), tối đa 1000 ID,
+mỗi lượt gọi Telegram tối đa 100 ID. Mốc đối soát lưu bền qua khởi động lại.
+Đối soát chạy sau backfill/tin mới, dùng cùng FloodWait và backoff; không tăng
+số tin đã thu, không đổi cursor hay tạo receipt. Có thể không bắt được các lần
+sửa trung gian; Telegram trả `None` thì lưu thời điểm phát hiện vào `deleted_at`,
+không phải thời điểm xoá thực tế. Nếu Telegram trả lại tin thì xoá dấu này và ghi log.
+`edited_at` là `edit_date` UTC của bản mới nhất. Schema v9 nâng cấp cộng thêm hai
+cột, giữ các bản chữ cũ trong `message_versions`; xóa/purge toàn diện vẫn xoá cả
+lịch sử này. Không tải thêm media hay gọi mô hình trong lượt kiểm tra lại.
+
 Dùng **`api --watch` cho chế độ trực tiếp/ngắn hạn** khi cần tài khoản bot,
 theo dõi mọi hội thoại, tải media/OCR/Jev ngay trên từng tin, hoặc
 `--watch-once`/`--cycles`. Chế độ này nhận sự kiện trong tiến trình, không dùng

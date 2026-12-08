@@ -69,6 +69,7 @@ except ImportError:                                   # pragma: no cover
         seconds = 0
 
 from ..paths import SESSIONS_DIR
+from ..time_range import as_utc
 from ..private_io import write_private_json
 from .demo_telegram_api import session_path as _shared_session_path
 
@@ -346,10 +347,12 @@ async def crawl_found(client, found: Found, limit: int, out_path: str) -> int:
             async for msg in client.iter_messages(entity, limit=limit):
                 if not msg or msg.action:
                     continue
+                edited = as_utc(getattr(msg, "edit_date", None))
                 msgs.append({
                     "message_id": str(msg.id),
                     "text": clean_text(msg.message or ""),
                     "posted_at": msg.date.replace(tzinfo=timezone.utc).isoformat() if msg.date else None,
+                    "edited_at": edited.isoformat() if edited else None,
                     "views": getattr(msg, "views", 0) or 0,
                     "forwards": getattr(msg, "forwards", 0) or 0,
                     "has_media": bool(msg.media),

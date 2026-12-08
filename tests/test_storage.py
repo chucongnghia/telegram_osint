@@ -150,6 +150,33 @@ class TestDatabase(unittest.TestCase):
             DROP INDEX idx_analyses_message_run;
             PRAGMA user_version=6;""")
 
+    def test_v8_to_v9_additive_migration_and_readonly_dashboard(self):
+        from telegram_demo.dashboard_core.queries import QueriesMixin
+        self.db.save_payload({"posts": [post(text="original v8 text")]})
+        before = [tuple(r) for r in self.db.conn.execute("SELECT * FROM runs")]
+        self.db.conn.executescript("""DROP INDEX idx_messages_deleted;
+            ALTER TABLE messages DROP COLUMN deleted_at;
+            ALTER TABLE messages DROP COLUMN edited_at;
+            PRAGMA user_version=8;""")
+        self.db.close()
+        query = QueriesMixin()
+        with closing(sqlite3.connect(self.path.as_uri() + '?mode=ro', uri=True)) as conn:
+            conn.row_factory = sqlite3.Row
+            row = dict(conn.execute(query._message_select(conn)).fetchone())
+            self.assertIsNone(row['deleted_at'])
+            self.assertIsNone(row['edited_at'])
+            self.assertEqual(row['versions_count'], 0)
+        self.db = Database(self.path)
+        row = self.db.conn.execute('SELECT * FROM messages').fetchone()
+        self.assertEqual(row['text'], 'original v8 text')
+        self.assertIsNone(row['deleted_at'])
+        self.assertIsNone(row['edited_at'])
+        self.assertEqual([tuple(r) for r in self.db.conn.execute('SELECT * FROM runs')], before)
+        self.assertEqual(self.db.conn.execute('PRAGMA user_version').fetchone()[0], 9)
+        self.db.save_payload({'posts': [post(text='new v9 text', edited_at='2026-12-08T00:00:00+00:00')]})
+        self.assertEqual(self.db.conn.execute('SELECT edited_at FROM messages').fetchone()[0], '2026-12-08T00:00:00+00:00')
+        self.assertEqual(self.db.message_versions(row['id'])[0]['text'], 'original v8 text')
+
     def test_v6_migration_rebuilds_fts_and_preserves_data(self):
         self.require_fts()
         self.db.save_payload({"posts": [post(text="Đầu tư migration"), post(mid="2", text="other")]})

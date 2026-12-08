@@ -165,7 +165,7 @@ vm.runInContext(source.replace(/^export (?=(?:async )?function|const|let|class)/
   globalThis.clientTest = {
     renderReviews, reviewCards, reviewForm, openReview, saveReview, handleReviewKeydown, rememberReviewer, reviewerName,
     accountsEnabled, canAdmin, canReview, actionAllowed, formAllowed, applyPermissions, adminSection, renderIdentity, logout, openPasswordDialog, accountForm,
-    state, api, showPageError, renderOverview, renderMessages, renderSources,
+    state, api, showPageError, telegramBadges, messageVersions, reviewChip, renderOverview, renderMessages, renderSources,
     renderCollection, renderProfiles, renderVideo, renderImage, mediaSeconds, mediaTimestamp, mediaStageNote, imageDetails, videoDetails, videoEvidence, confirmJob, renderJobs,
     renderSettings, alertSettingsPanel, externalUrl, mediaUrl, safeMediaUrl, labelBadge, messageRows, messageParts, messagePartsDetail, messageTable,
     jobDetail, jobParamsShort, jobsMarkup, submitForm, schedulePoll, stopPoll, sourceDisplay, messageSourceSelect,
@@ -2406,3 +2406,33 @@ client.renderIdentity(); assert(document.querySelector('#account-footer').hidden
 console.log('PASS account roles, login identity, admin users/audit, password validation and CSRF logout');
 
 console.log('All dashboard client contract tests passed.');
+
+// Telegram state is shared by list, review cards and detail; history stays escaped.
+{
+  const saved = fixtures.messages;
+  const params = client.state.params;
+  const edited = { ...message, edited_at: '2026-12-08T01:00:00Z', deleted_at: '2026-12-08T02:00:00Z', versions_count: 2,
+    review: { status: 'confirmed', reviewer: hostile, stale: true } };
+  const badges = client.telegramBadges(edited);
+  assert(badges.includes('Đã bị xoá trên Telegram') && badges.includes('badge danger'));
+  assert(badges.includes('Đã sửa · 2 bản trước') && badges.includes('data-action="message"'));
+  assert(!client.telegramBadges({ id: 1 }));
+  assert(client.messageTable([edited]).includes('Nội dung đã thay đổi sau khi duyệt'));
+  const versions = client.messageVersions({ message: edited, versions: [{ captured_at: '2026-12-08', text: hostile }] });
+  assert(versions.includes('message-versions') && versions.includes(' open'));
+  assert(versions.includes('&lt;') && !versions.includes('<script>'));
+  const cards = client.reviewCards([edited]);
+  assert(cards.includes('Đã bị xoá trên Telegram') && cards.includes('Đã sửa'));
+  assert(cards.includes('Nội dung đã thay đổi sau khi duyệt'));
+  fixtures.messages = { ...saved, items: [edited] };
+  client.state.params = new URLSearchParams('telegram_status=deleted');
+  const html = await client.renderMessages();
+  assert(html.includes('Trạng thái trên Telegram'));
+  assert(html.includes('value="deleted" selected'));
+  const before = requests.length;
+  await client.selectAllMessages();
+  assert(requests.slice(before).some(request => request.url.searchParams.get('telegram_status') === 'deleted'));
+  fixtures.messages = saved;
+  client.state.params = params;
+}
+console.log('PASS Telegram edit/delete badges, escaped versions, stale reviews and status-filter selection');

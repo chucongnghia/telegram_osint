@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'src'))
 
 from telegram_demo import dashboard_service as ds, evaluation, incitement, paths, reviews
-from telegram_demo.storage import Database
+from telegram_demo.storage import Database, SCHEMA_VERSION
 from telegram_demo.text_classifier import ClassifierStore
 
 
@@ -62,7 +62,7 @@ class ReviewTests(unittest.TestCase):
         before = list(self.db.conn.iterdump())
         self.db.close()
         self.db = Database(self.path)
-        self.assertEqual(self.db.conn.execute('PRAGMA user_version').fetchone()[0], 8)
+        self.assertEqual(self.db.conn.execute('PRAGMA user_version').fetchone()[0], SCHEMA_VERSION)
         self.assertTrue(reviews.supported(self.db.conn))
         # Remove the addition to compare all previous schema/data verbatim.
         self.db.conn.executescript('DROP TABLE message_reviews; PRAGMA user_version=7;')
@@ -342,12 +342,12 @@ class ReviewDashboardTests(unittest.TestCase):
         self.assertEqual(code, 200, result)
         self.assertEqual(result['review_stats']['pending'], 0)
         self.assertEqual(self.request('GET', '/api/reviews')[1]['items'], [])
-        self.assertEqual(self.request('GET', '/api/reviews?status=confirmed')[1]['items'][0]['review'], result['review'])
+        self.assertEqual(self.request('GET', '/api/reviews?status=confirmed')[1]['items'][0]['review'], {**result['review'], 'stale': False})
         detail = self.request('GET', '/api/message?id=1')[1]
-        self.assertEqual(detail['reviews'], [result['review']])
-        self.assertEqual(detail['message']['review'], result['review'])
+        self.assertEqual(detail['reviews'], [{**result['review'], 'stale': False}])
+        self.assertEqual(detail['message']['review'], {**result['review'], 'stale': False})
         listed = self.request('GET', '/api/messages')[1]['items']
-        self.assertEqual(next(row for row in listed if row['id'] == 1)['review'], result['review'])
+        self.assertEqual(next(row for row in listed if row['id'] == 1)['review'], {**result['review'], 'stale': False})
         self.assertEqual(queue['all_total'], len(messages))
         self.assertEqual(self.request('GET', '/api/bootstrap')[1]['labels_vi'], incitement.LABELS_VI)
         self.assertEqual(self.request('GET', '/api/messages/1')[1]['reviews'], detail['reviews'])
@@ -372,7 +372,50 @@ class ReviewDashboardTests(unittest.TestCase):
         self.assertEqual(code, 200, result)
         self.assertTrue(result['reviews_supported'])
         with closing(sqlite3.connect(self.path)) as conn:
-            self.assertEqual(conn.execute('PRAGMA user_version').fetchone()[0], 8)
+            self.assertEqual(conn.execute('PRAGMA user_version').fetchone()[0], SCHEMA_VERSION)
+
+    def test_telegram_status_fields_filters_versions_and_stale_reviews(self):
+        with Database(self.path) as db:
+            db.add_review(1, status='confirmed', reviewer='fixture')
+            db.save_payload({'posts': [post(1, text='Edited <script> text', edited_at='2026-12-08T01:00:00+00:00')]})
+            with db.conn:
+                db.conn.execute("UPDATE messages SET deleted_at='2026-12-08T02:00:00+00:00' WHERE id=1")
+        code, rows = self.request('GET', '/api/messages?telegram_status=edited')
+        self.assertEqual(code, 200)
+        self.assertEqual([r['id'] for r in rows['items']], [1])
+        message = rows['items'][0]
+        self.assertEqual(message['edited_at'], '2026-12-08T01:00:00+00:00')
+        self.assertEqual(message['deleted_at'], '2026-12-08T02:00:00+00:00')
+        self.assertEqual(message['versions_count'], 1)
+        self.assertTrue(message['review']['stale'])
+        self.assertEqual(self.request('GET', '/api/messages?telegram_status=deleted&ids_only=1')[1]['ids'], [1])
+        detail = self.request('GET', '/api/messages/1')[1]
+        self.assertEqual(detail['versions'][0]['text'], 'Fixture text 1')
+        self.assertTrue(detail['versions'][0]['captured_at'])
+        self.assertTrue(detail['reviews'][0]['stale'])
+        queue = self.request('GET', '/api/reviews?status=confirmed')[1]['items'][0]
+        self.assertEqual((queue['edited_at'], queue['deleted_at'], queue['versions_count']),
+                         (message['edited_at'], message['deleted_at'], 1))
+        self.assertEqual(self.request('GET', '/api/messages?telegram_status=invalid')[0], 400)
+
+    def test_v8_readonly_messages_detail_and_filters_treat_missing_columns_as_null(self):
+        with closing(sqlite3.connect(self.path)) as conn:
+            conn.executescript("""DROP INDEX idx_messages_deleted;
+                ALTER TABLE messages DROP COLUMN deleted_at;
+                ALTER TABLE messages DROP COLUMN edited_at;
+                PRAGMA user_version=8;""")
+        before = self.path.read_bytes()
+        for path in ('/api/messages', '/api/messages/1', '/api/reviews?status=all'):
+            code, data = self.request('GET', path)
+            self.assertEqual(code, 200, data)
+            messages = data.get('items', [data.get('message')])
+            for message in messages:
+                self.assertIsNone(message['edited_at'])
+                self.assertIsNone(message['deleted_at'])
+                self.assertEqual(message['versions_count'], 0)
+        for status in ('edited', 'deleted'):
+            self.assertEqual(self.request('GET', '/api/messages?telegram_status=' + status)[1]['items'], [])
+        self.assertEqual(self.path.read_bytes(), before)
 
     def test_post_auth_csrf_origin_and_strict_validation(self):
         body = {'db': self.path.name, 'message_id': 1, 'status': 'confirmed', 'reviewer': 'a'}

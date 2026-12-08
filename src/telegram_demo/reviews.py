@@ -1,6 +1,8 @@
 """Human review validation and queries shared by storage and read-only clients."""
 from __future__ import annotations
 
+import hashlib
+
 from . import incitement
 
 STATUSES = ('confirmed', 'false_positive', 'needs_more_info', 'escalated', 'dismissed')
@@ -54,14 +56,22 @@ def history(conn, message_row_id):
         'SELECT * FROM message_reviews WHERE message_row_id=? ORDER BY id DESC', (message_row_id,))]
 
 
-def current_reviews(conn, message_ids):
+def current_reviews(conn, message_ids, *, include_stale=False):
     if not message_ids or not supported(conn):
         return {}
     placeholders = ','.join('?' for _ in message_ids)
-    return {row['message_row_id']: dict(row) for row in conn.execute(f"""
-        SELECT r.* FROM message_reviews r WHERE r.message_row_id IN ({placeholders})
+    rows = conn.execute(f"""
+        SELECT r.*,m.text AS current_text FROM message_reviews r JOIN messages m ON m.id=r.message_row_id WHERE r.message_row_id IN ({placeholders})
         AND r.id=(SELECT MAX(r2.id) FROM message_reviews r2 WHERE r2.message_row_id=r.message_row_id)
-        """, message_ids)}
+        """, message_ids)
+    result = {}
+    for raw in rows:
+        row = dict(raw)
+        text = row.pop('current_text')
+        if include_stale:
+            row['stale'] = row['text_sha256'] != hashlib.sha256(text.encode()).hexdigest()
+        result[row['message_row_id']] = row
+    return result
 
 
 def _joins(conn):

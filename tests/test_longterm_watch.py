@@ -87,6 +87,9 @@ class FakeClient:
         finally:
             self.fetch_active -= 1
 
+    async def get_messages(self, peer, *, ids):
+        return [next((m for m in self.messages[peer.id] if m.id == mid), None) for mid in ids]
+
     async def disconnect(self):
         self.disconnected += 1
 
@@ -1163,6 +1166,20 @@ class DefaultConnectionTests(unittest.TestCase):
         patcher = patch.object(lw.Path, 'is_file', return_value=True)
         patcher.start()
         self.addCleanup(patcher.stop)
+
+    def test_cli_and_watch_records_capture_edit_date_in_utc(self):
+        manager = object.__new__(lw.WatchManager)
+        msg = message(1)
+        msg.media = None
+        for edit_date, expected in (
+                (None, None),
+                (datetime(2026, 1, 1, 15, tzinfo=timezone(timedelta(hours=3))), '2026-01-01T12:00:00+00:00'),
+                (datetime(2026, 1, 1, 12), '2026-01-01T12:00:00+00:00')):
+            msg.edit_date = edit_date
+            cli = self.api.to_record(msg, entity())
+            watch = manager._record({'id': 'fixture'}, {'peer_type': 'channel'}, entity(), msg, msg.date, '')
+            self.assertEqual(cli['edited_at'], expected)
+            self.assertEqual(watch['edited_at'], expected)
 
     def test_default_factory_uses_authorized_existing_client_without_login(self):
         client = asyncio.run(lw._connect('fixture-session'))

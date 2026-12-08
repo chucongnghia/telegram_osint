@@ -214,5 +214,16 @@ export function formError(form, message) {
 
 export const REVIEW_STATUSES = Object.freeze({ pending: 'Chờ duyệt', all: 'Tất cả', confirmed: 'Xác nhận', false_positive: 'Báo nhầm', needs_more_info: 'Cần thêm thông tin', escalated: 'Chuyển cấp trên', dismissed: 'Bỏ qua' });
 export function reviewChip(review) {
-  return review ? badge(`${REVIEW_STATUSES[review.status] || review.status} · ${review.reviewer || ''} · ${date(review.created_at)}`, 'blue') : '';
+  return review ? badge(`${REVIEW_STATUSES[review.status] || review.status} · ${review.reviewer || ''} · ${date(review.created_at)}`, 'blue') + (review.stale ? badge('Nội dung đã thay đổi sau khi duyệt', 'warning') : '') : '';
+}
+
+export function telegramBadges(message, detail = false) {
+  const deleted = message.deleted_at ? badge(`Đã bị xoá trên Telegram · ${date(message.deleted_at)}`, 'danger') : '';
+  const count = Number(message.versions_count) || 0;
+  const edited = message.edited_at || count ? `<button type="button" class="badge warning" data-action="message" data-id="${esc(message.id)}"${detail ? ' data-versions="true"' : ''}>${esc(`Đã sửa · ${count} bản trước${message.edited_at ? ` · ${date(message.edited_at)}` : ''}`)}</button>` : '';
+  return deleted + edited;
+}
+export function messageVersions(data) {
+  const rows = list(data.versions);
+  return `<details id="message-versions"${rows.length ? ' open' : ''}><summary>Lịch sử phiên bản (${number(data.message?.versions_count || 0)})</summary>${rows.map(row => `<div class="detail-block"><time>${esc(date(row.captured_at))}</time><pre class="detail-text">${esc(row.text)}</pre></div>`).join('') || '<p class="muted">Chưa có phiên bản trước.</p>'}</details>`;
 }

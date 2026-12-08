@@ -63,7 +63,7 @@ class EventWatchTests(_WatchFixture, unittest.TestCase):
         self.mark_peer = Mock(side_effect=lambda peer: {
             "channel": -1_000_000_000_000 - peer[1], "chat": -peer[1], "user": peer[1]}[peer[0]])
         patcher = patch.dict(sys.modules, {
-            "telethon": SimpleNamespace(events=SimpleNamespace(NewMessage=self.new_message)),
+            "telethon": SimpleNamespace(events=SimpleNamespace(NewMessage=self.new_message, MessageEdited=Mock(), MessageDeleted=Mock())),
             "telethon.utils": SimpleNamespace(get_peer_id=self.mark_peer),
         })
         patcher.start()
@@ -89,7 +89,7 @@ class EventWatchTests(_WatchFixture, unittest.TestCase):
         watch = self.create(manager)
         self.watching(manager, watch["id"], 0)
         self.assertEqual(len(self.client.calls), 1)
-        self.assertEqual(len(self.client.handlers), 1)
+        self.assertEqual(len(self.client.handlers), 3)
         self.new_message.assert_called_once_with()
         self.mark_peer.assert_called_with(("channel", 10))
         self.assertEqual(manager._event_watches, {-1_000_000_000_010: {watch["id"]}})
@@ -148,14 +148,14 @@ class EventWatchTests(_WatchFixture, unittest.TestCase):
         stale = self.client.handlers[0][0]
         second = self.create(manager, source={**self.source, "id": 2, "telegram_id": "20", "username": "second"})
         self.watching(manager, second["id"], 0)
-        self.assertEqual(len(self.client.added), 1)
+        self.assertEqual(len(self.client.added), 3)
         self.assertIn(-1_000_000_000_020, manager._event_watches)
         self.pause(manager, first["id"])
         self.assertNotIn(-1_000_000_000_010, manager._event_watches)
         manager.delete(second["id"], "collection")
         self.wait(lambda: not self.client.handlers)
         self.assertEqual(manager._event_watches, {})
-        self.assertEqual(self.client.lifecycle, ["add", "remove", "disconnect"])
+        self.assertEqual(self.client.lifecycle, ["add"] * 3 + ["remove"] * 3 + ["disconnect"])
         calls = len(self.client.calls)
         self.emit(manager, -1_000_000_000_010, stale)
         self.emit(manager, -1_000_000_000_020, stale)
@@ -163,7 +163,7 @@ class EventWatchTests(_WatchFixture, unittest.TestCase):
         manager.resume(first["id"], "collection")
         self.wait(lambda: len(self.client.calls) > calls)
         self.watching(manager, first["id"], 0)
-        self.assertEqual(len(self.client.handlers), 1)
+        self.assertEqual(len(self.client.handlers), 3)
         calls = len(self.client.calls)
         self.emit(manager, -1_000_000_000_010, stale)
         time.sleep(0.05)
@@ -181,7 +181,7 @@ class EventWatchTests(_WatchFixture, unittest.TestCase):
         self.pause(manager, watch["id"])
         self.wait(lambda: self.client.disconnected == 1)
         self.assertEqual(self.client.handlers, [])
-        self.assertEqual(self.client.lifecycle, ["add", "remove", "disconnect"])
+        self.assertEqual(self.client.lifecycle, ["add"] * 3 + ["remove"] * 3 + ["disconnect"])
 
     def test_client_replacement_and_failed_disconnect_remove_handlers(self):
         manager = self.manager()
@@ -194,15 +194,15 @@ class EventWatchTests(_WatchFixture, unittest.TestCase):
         second = self.create(manager, session="another-session")
         self.watching(manager, second["id"])
         self.assertEqual(old.handlers, [])
-        self.assertEqual(len(old.removed), 1)
-        self.assertEqual(len(replacement.handlers), 1)
+        self.assertEqual(len(old.removed), 3)
+        self.assertEqual(len(replacement.handlers), 3)
         async def fail_disconnect():
             self.assertEqual(replacement.handlers, [])
             raise RuntimeError("disconnect failed")
         replacement.disconnect = fail_disconnect
         manager.close()
         self.assertEqual(replacement.handlers, [])
-        self.assertEqual(len(replacement.removed), 1)
+        self.assertEqual(len(replacement.removed), 3)
 
     def test_hint_during_inflight_fetch_is_not_overwritten(self):
         manager = self.manager(event_poll_seconds=30)
@@ -242,7 +242,7 @@ class EventWatchTests(_WatchFixture, unittest.TestCase):
         first, second = self.create(manager), self.create(manager)
         self.watching(manager, first["id"])
         self.watching(manager, second["id"])
-        self.assertEqual(len(self.client.added), 1)
+        self.assertEqual(len(self.client.added), 3)
         self.assertEqual(manager._event_watches[-1_000_000_000_010], {first["id"], second["id"]})
         self.emit(manager, -1_000_000_000_010)
         self.wait(lambda: len(self.client.calls) == 4, timeout=1)
@@ -273,7 +273,7 @@ class EventWatchTests(_WatchFixture, unittest.TestCase):
         self.wait(lambda: self.snapshot(manager, watch["id"])["error"] == "network_retry")
         self.wait(lambda: self.client.disconnected == 1)
         self.assertEqual(self.client.handlers, [])
-        self.assertEqual(self.client.lifecycle, ["add", "remove", "disconnect"])
+        self.assertEqual(self.client.lifecycle, ["add"] * 3 + ["remove"] * 3 + ["disconnect"])
         self.client.failure = None
         self.client.add_event_handler = Mock(side_effect=RuntimeError("updates unavailable"))
         manager.resume(watch["id"], "collection")  # Already desired: its retry stays in force.
@@ -292,6 +292,150 @@ class EventWatchTests(_WatchFixture, unittest.TestCase):
         for event in (object(), SimpleNamespace(chat_id=[])):
             asyncio.run_coroutine_threadsafe(handler(event), manager._loop).result(timeout=2)
         self.assertEqual(len(self.client.calls), 1)
+
+    def emit_change(self, manager, kind, ids=(1,), chat_id=-1_000_000_000_010):
+        class Hint:
+            @property
+            def message(self):
+                raise AssertionError("content in event handler")
+        event = Hint()
+        event.chat_id, event.deleted_ids, event.id = chat_id, ids, ids[0]
+        handler = self.client.handlers[1 if kind == 'edit' else 2][0]
+        asyncio.run_coroutine_threadsafe(handler(event), manager._loop).result(timeout=2)
+
+    def stored_message(self):
+        with closing(sqlite3.connect(self.database)) as conn:
+            conn.row_factory = sqlite3.Row
+            return dict(conn.execute('SELECT * FROM messages WHERE message_id="1"').fetchone())
+
+    def start_collected(self, **kwargs):
+        self.client.messages[10] = [fixture.message(1, text='original text')]
+        manager = self.manager(**kwargs)
+        watch = self.create(manager)
+        self.watching(manager, watch['id'], 1)
+        return manager, watch
+
+    def test_edit_event_captures_version_without_progress_or_receipts(self):
+        manager, watch = self.start_collected(event_poll_seconds=30)
+        self.client.messages[10][0].message = 'changed text'
+        self.client.messages[10][0].edit_date = fixture.SINCE + fixture.timedelta(hours=1)
+        self.emit_change(manager, 'edit')
+        self.wait(lambda: self.stored_message()['edited_at'])
+        self.assertEqual(self.stored_message()['text'], 'changed text')
+        progress = self.snapshot(manager, watch['id'])
+        self.assertEqual((progress['cursor'], progress['collected_count'], progress['last_text']), (1, 1, 'original text'))
+        with fixture.Database(self.database) as db:
+            versions = db.message_versions(self.stored_message()['id'])
+            self.assertEqual([v['text'] for v in versions], ['original text'])
+            keys = [r[0] for r in db.conn.execute('SELECT import_key FROM runs WHERE tool="longterm-watch"')]
+            self.assertEqual(len(keys), 2)
+            self.assertTrue(any(':recheck:' in key for key in keys))
+        with closing(sqlite3.connect(self.store)) as conn:
+            self.assertEqual(conn.execute('SELECT COUNT(*) FROM longterm_watch_receipts').fetchone()[0], 1)
+
+    def test_delete_event_and_restore_require_telegram_result(self):
+        manager, watch = self.start_collected(event_poll_seconds=30)
+        self.client.messages[10] = []
+        self.emit_change(manager, 'delete')
+        self.wait(lambda: self.stored_message()['deleted_at'])
+        detected = self.stored_message()['deleted_at']
+        self.emit_change(manager, 'delete')
+        self.wait(lambda: len(self.client.calls) >= 3)
+        self.assertEqual(self.stored_message()['deleted_at'], detected)
+        self.client.messages[10] = [fixture.message(1, text='original text')]
+        with self.assertLogs('telegram_demo.longterm_watch', level='INFO') as logs:
+            self.emit_change(manager, 'edit')
+            self.wait(lambda: self.stored_message()['deleted_at'] is None)
+        self.assertIn('restored', logs.output[0])
+        self.assertEqual(self.snapshot(manager, watch['id'])['collected_count'], 1)
+
+    def test_periodic_reconcile_detects_delete_without_events(self):
+        manager, watch = self.start_collected(event_poll_seconds=0.03, reconcile_seconds=0.08)
+        self.wait(lambda: watch['id'] not in manager._reconcile_pending and
+                  manager._store.execute('SELECT last_reconciled_at FROM longterm_watches').fetchone()[0])
+        self.client.messages[10] = []
+        self.wait(lambda: self.stored_message()['deleted_at'])
+        self.assertEqual(self.snapshot(manager, watch['id'])['cursor'], 1)
+
+    def test_unscoped_delete_ignored_and_unknown_id_never_ingested(self):
+        manager, watch = self.start_collected(event_poll_seconds=30)
+        calls = len(self.client.calls)
+        self.client.messages[10] = []
+        self.emit_change(manager, 'delete', chat_id=None)
+        time.sleep(0.08)
+        self.assertEqual(len(self.client.calls), calls)
+        self.assertIsNone(self.stored_message()['deleted_at'])
+        self.client.messages[10] = [fixture.message(1, text='original text')]
+        self.emit_change(manager, 'edit', ids=(999,))
+        self.wait(lambda: len(self.client.calls) > calls)
+        with fixture.Database(self.database) as db:
+            self.assertEqual(db.stats()['messages'], 1)
+
+    def test_recheck_flood_wait_preserves_ids_and_deadline(self):
+        manager, watch = self.start_collected(event_poll_seconds=30)
+        calls = []
+        original = self.client.get_messages
+        async def flood(peer, *, ids):
+            calls.append(ids)
+            raise fixture.FloodWaitError(1)
+        self.client.get_messages = flood
+        self.emit_change(manager, 'edit')
+        self.wait(lambda: self.snapshot(manager, watch['id'])['error'] == 'flood_wait')
+        due = manager._due[watch['id']]
+        self.client.messages[10][0].message = 'after flood wait'
+        self.client.get_messages = original
+        self.emit_change(manager, 'edit')
+        self.emit_change(manager, 'delete')
+        self.assertEqual(manager._due[watch['id']], due)
+        self.assertEqual(len(calls), 1)
+        self.wait(lambda: self.stored_message()['text'] == 'after flood wait', timeout=3)
+        self.wait(lambda: self.snapshot(manager, watch['id'])['error'] is None)
+        self.assertEqual(self.snapshot(manager, watch['id'])['collected_count'], 1)
+
+    def test_periodic_reconcile_caps_ids_and_batches_after_backfill(self):
+        self.client.messages[10] = [fixture.message(mid) for mid in range(1, 1106)]
+        calls = []
+        original = self.client.get_messages
+        async def capture(peer, *, ids):
+            calls.append(list(ids))
+            return await original(peer, ids=ids)
+        self.client.get_messages = capture
+        manager = self.manager(event_poll_seconds=0.02)
+        watch = self.create(manager)
+        self.watching(manager, watch['id'], 1105)
+        self.wait(lambda: len(calls) == 10)
+        self.wait(lambda: watch['id'] not in manager._reconcile_pending)
+        self.assertEqual([len(ids) for ids in calls], [100] * 10)
+        self.assertEqual(sorted(mid for ids in calls for mid in ids), list(range(106, 1106)))
+        self.assertEqual(self.snapshot(manager, watch['id'])['cursor'], 1105)
+        self.assertEqual(self.snapshot(manager, watch['id'])['collected_count'], 1105)
+
+    def test_reconcile_days_uses_original_watch_collection_time(self):
+        manager, watch = self.start_collected(event_poll_seconds=30)
+        with fixture.Database(self.database) as db:
+            with db.conn:
+                db.conn.execute("UPDATE runs SET created_at='2000-01-01T00:00:00+00:00'")
+        self.client.get_messages = fixture.AsyncMock(side_effect=AssertionError('outside reconcile window'))
+        self.emit(manager, -1_000_000_000_010)
+        self.wait(lambda: len(self.client.calls) >= 2)
+        self.watching(manager, watch['id'], 1)
+        self.client.get_messages.assert_not_awaited()
+
+    def test_recheck_network_retry_retains_hint_across_reconnect(self):
+        manager, watch = self.start_collected(event_poll_seconds=30, backoff=lambda attempt: 0.1)
+        original = self.client.get_messages
+        async def offline(peer, *, ids):
+            raise OSError('offline recheck')
+        self.client.get_messages = offline
+        self.emit_change(manager, 'edit')
+        self.wait(lambda: self.snapshot(manager, watch['id'])['error'] == 'network_retry')
+        self.client.messages[10][0].message = 'after reconnect'
+        self.client.get_messages = original
+        self.wait(lambda: self.stored_message()['text'] == 'after reconnect')
+        self.wait(lambda: self.snapshot(manager, watch['id'])['error'] is None)
+        self.assertGreaterEqual(len(self.factory_calls), 2)
+        self.assertEqual(self.snapshot(manager, watch['id'])['collected_count'], 1)
+        self.assertEqual(self.snapshot(manager, watch['id'])['cursor'], 1)
 
     def test_event_interval_validation(self):
         for value in (0, -1, float("inf"), float("nan")):
