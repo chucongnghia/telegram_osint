@@ -140,3 +140,46 @@ node tests/test_dashboard_client.mjs
 ```
 
 Suite không gọi Telegram hay API mô hình thật, không ghi DB/session thật. Đánh giá giao diện và giới hạn bộ kiểm tra Taste được ghi riêng trong [DASHBOARD_QA](<DASHBOARD_QA.md>).
+
+## Duyệt tin
+
+Mở **Duyệt** ở thanh bên; badge là số tin chờ duyệt của database hiện tại.
+Hàng đợi mặc định ưu tiên điểm cao, chỉ gồm tin có tín hiệu cần duyệt chưa có
+phiếu đánh giá. Dùng các tab trạng thái, nguồn, điểm tối thiểu và thứ tự để lọc.
+Số trên các tab là tổng toàn database; danh sách áp dụng bộ lọc đang chọn.
+
+Nhập **Người duyệt** (bắt buộc, tối đa 64 ký tự). Trình duyệt chỉ nhớ tên này
+trong localStorage; nếu lưu trữ bị chặn vẫn có thể nhập và duyệt trong phiên.
+Mở một thẻ để đọc toàn văn, tín hiệu heuristic, kết quả Jev và lịch sử duyệt.
+Chọn trạng thái, nhãn, cờ Có/Không đáng gắn cờ và ghi chú tối đa 2000 ký tự,
+rồi **Lưu lượt duyệt**. Nhãn và cờ có thể để chưa quyết định. Mỗi lần lưu thêm
+một bản ghi lịch sử; trạng thái mới nhất hiển thị trên thẻ và trong kho tin nhắn.
+Lưu thành công sẽ cập nhật số đếm và mở tin chờ duyệt tiếp theo trong bộ lọc.
+Có thể mở cùng panel bằng **Duyệt tin này** trong chi tiết tin nhắn.
+
+Khi trang Duyệt đang mở và con trỏ ở ngoài ô nhập liệu:
+
+| Phím | Thao tác |
+| --- | --- |
+| j / k | Chọn tin sau / trước trên trang hiện tại |
+| Enter | Mở tin đang chọn |
+| 1–5 | Xác nhận / Báo nhầm / Cần thêm thông tin / Chuyển cấp trên / Bỏ qua |
+| f / n | Có / Không đáng gắn cờ |
+| s | Lưu lượt duyệt |
+| Esc | Đóng panel |
+
+Mục **Phím tắt** cũng hiển thị hướng dẫn này. Với database trước schema v8,
+chỉ xem được hàng đợi; nâng cấp đúng database bằng
+`python3 main.py db --db data/telegram.sqlite3 init`, rồi tải lại trang.
+GET không tự nâng cấp database.
+
+Phiếu có nhãn và cờ đầy đủ được dùng làm dữ liệu đánh giá:
+
+```sh
+python3 main.py eval run --from-db data/telegram.sqlite3 --out json_folder/eval_report.json
+```
+
+Lệnh lấy phiếu mới nhất của từng cặp (tin, người duyệt), bỏ phiếu thiếu nhãn,
+thiếu cờ hoặc có văn bản đã thay đổi. Các phiếu trong hàng đợi có thiên lệch
+chọn mẫu và người duyệt đã thấy kết quả máy; xem [EVALUATION.md](EVALUATION.md)
+để biết bộ lọc và cách đọc kết quả.

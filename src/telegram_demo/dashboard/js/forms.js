@@ -1,3 +1,4 @@
+import { saveReview } from './reviews.js';
 import { $, MAX_COLLECT_LIMIT, formError, lines, list, number, state, toast, values } from './common.js';
 import { bootstrap, loadView, navigate } from '../app.js';
 import { closeAnalyzeBatch, collectAnalyzeParams, saveMediaDefaults, submitMessageAnalysis } from './media.js';
@@ -16,6 +17,12 @@ export async function submitForm(event) {
   if (['collect', 'lookup', 'search', 'collect-search', 'download'].includes(kind)) {
     // Ignore stale controls; Telegram connection choices belong to the server.
     delete params.backend; delete params.session;
+  }
+  if (kind === 'review-save') { await saveReview(form, params); return; }
+  if (kind === 'reviews-filter') {
+    params.status = state.params.get('status') || 'pending';
+    Object.keys(params).forEach(key => { if (params[key] === '') delete params[key]; });
+    await navigate('reviews', params); return;
   }
   if (kind === 'messages-filter' || kind === 'profiles-filter') {
     Object.keys(params).forEach((key) => { if (params[key] === '') delete params[key]; });

@@ -1,3 +1,4 @@
+import { handleReviewKeydown, openReview, refreshReviewBadge, rememberReviewer, renderReviews, reviewFilter } from './js/reviews.js';
 import { $, $$, VIEWS, WORKSPACE_TABS, button, connection, esc, info, list, number, panel, state, toast } from './js/common.js';
 import { api } from './js/api.js';
 import { activeJob, confirmJob, createJob, jobResultTarget, jobsMarkup, pollJobs, postJob, renderJobs, schedulePoll, stopPoll, updateJobs } from './js/jobs.js';
@@ -90,8 +91,9 @@ export async function loadView({ quiet = false } = {}) {
   if (!quiet) root.innerHTML = '<div class="section-stack" role="status" aria-label="Đang tải dữ liệu"><div class="skeleton" style="height:140px"></div><div class="skeleton" style="height:320px"></div></div>';
   try {
     if (!state.bootstrap) await bootstrap();
-    const renderers = { overview: renderOverview, messages: renderMessages, sources: renderSources, collection: renderCollection, profiles: renderProfiles, video: renderVideo, image: renderImage, jobs: renderJobs, settings: renderSettings };
+    const renderers = { overview: renderOverview, reviews: renderReviews, messages: renderMessages, sources: renderSources, collection: renderCollection, profiles: renderProfiles, video: renderVideo, image: renderImage, jobs: renderJobs, settings: renderSettings };
     const html = await renderers[state.view](signal);
+    if (state.view !== 'reviews') await refreshReviewBadge(signal);
     if (revision !== state.revision) return;
     // A quiet refresh keeps forms live while awaiting the API; keep edits made meanwhile.
     rememberMediaDrafts();
@@ -132,6 +134,9 @@ async function handleAction(event) {
   const action = target.dataset.action;
   try {
     if (Object.hasOwn(VIEWS, action)) { await navigate(action); return; }
+    if (action === 'review-open') { await openReview(target.dataset.id, target); return; }
+    if (action === 'review-status') { await reviewFilter(target.dataset.status); return; }
+    if (action === 'review-page') { await reviewFilter(null, target.dataset.offset); return; }
     if (action === 'collect') { await navigate('collection'); return; }
     if (action === 'watch-create') { openWatchCreate(target); return; }
     if (action === 'watch-create-close') { closeWatchCreate(); return; }
@@ -358,8 +363,15 @@ function bindShell() {
   }, true);
   document.addEventListener('click', handleAction);
   document.addEventListener('keydown', handleWorkspaceTabKeydown);
+  document.addEventListener('keydown', handleReviewKeydown);
   document.addEventListener('submit', submitForm);
   document.addEventListener('input', (event) => {
+    if (['reviewer-name', 'review-panel-reviewer'].includes(event.target.id)) {
+      rememberReviewer(event.target.value);
+      const other = $(event.target.id === 'reviewer-name' ? '#review-panel-reviewer' : '#reviewer-name');
+      if (other) other.value = event.target.value;
+    }
+    if (event.target.id === 'review-note') $('#review-note-count').textContent = `${event.target.value.length} / 2000`;
     if (event.target.closest('form[data-form="collect"],form[data-form="watch"]')) syncFormOptions();
     const source = event.target.dataset?.collectSource;
     if (source) setCollectSourceLimit(source, event.target.value);
@@ -421,7 +433,7 @@ function bindShell() {
   });
   $('#drawer-close')?.addEventListener('click', closeDrawer);
   $('#drawer')?.addEventListener('click', (event) => { if (event.target === $('#drawer')) { const bounds = $('#drawer').getBoundingClientRect(); if (event.clientX < bounds.left || event.clientX > bounds.right || event.clientY < bounds.top || event.clientY > bounds.bottom) closeDrawer(); } });
-  $('#drawer')?.addEventListener('close', () => { ++state.drawerRevision; state.drawerTrigger?.focus({ preventScroll: true }); });
+  $('#drawer')?.addEventListener('close', () => { state.reviewPanel = null; ++state.drawerRevision; state.drawerTrigger?.focus({ preventScroll: true }); });
   window.addEventListener('hashchange', handleRouteChange);
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) { stopPoll(); stopWatchPoll(); }

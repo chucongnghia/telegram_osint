@@ -86,6 +86,7 @@ const message = {
   classification_model: hostile, score: 29, level: 'High-risk', url: 'javascript:alert(1)',
 };
 const fixtures = {
+  reviews: { items: [], total: 0, all_total: 3, offset: 0, review_stats: { pending: 0 }, reviews_supported: true },
   bootstrap: {
     token: 'fixture-dashboard-token', databases: [{ name: 'fixture.db', label: hostile }],
     active_database: 'fixture.db', config: { jev_configured: false, sessions: [] }, jobs: [],
@@ -162,6 +163,7 @@ const context = vm.createContext({
 // Remove module declaration keywords only in the isolated copy. Production source is unchanged.
 vm.runInContext(source.replace(/^export (?=(?:async )?function|const|let|class)/gm, '') + `
   globalThis.clientTest = {
+    renderReviews, reviewCards, reviewForm, openReview, saveReview, handleReviewKeydown, rememberReviewer, reviewerName,
     state, api, showPageError, renderOverview, renderMessages, renderSources,
     renderCollection, renderProfiles, renderVideo, renderImage, mediaSeconds, mediaTimestamp, mediaStageNote, imageDetails, videoDetails, videoEvidence, confirmJob, renderJobs,
     renderSettings, externalUrl, mediaUrl, safeMediaUrl, labelBadge, messageRows, messageParts, messagePartsDetail, messageTable,
@@ -564,7 +566,10 @@ const requestCount = requests.length;
 await client.submitForm({ target: keyForm, preventDefault() {} });
 assert.equal(password.value, '', 'password is cleared even when confirmation is cancelled');
 assert.equal(requests.length, requestCount, 'cancelled confirmation sends no key');
-assert(!/\blocalStorage\s*(?:\.\s*(?:setItem|getItem|removeItem|clear)\b|\[)/.test(source), 'client never persists secrets in localStorage');
+for (const [url, module] of modules) {
+  if (!url.endsWith('/reviews.js')) assert(!/\blocalStorage\s*(?:\.\s*(?:setItem|getItem|removeItem|clear)\b|\[)/.test(module), 'only review module stores the reviewer name');
+}
+assert(source.includes('localStorage.setItem(REVIEWER_KEY, state.reviewer)'), 'only reviewer name is persisted');
 console.log('PASS obsolete watch form rejection, historic watch rendering, and cleared password');
 
 // Vision settings: fields, labels, placement, status rows, and provider behavior.
@@ -2197,4 +2202,86 @@ console.log('PASS visible-only 2-second job polling lifecycle');
   client.stopWatchPoll(); client.state.db = oldDb; client.state.view = oldView; client.state.params = oldParams;
   console.log('PASS longterm watches: saved progress, source/time dialog, create/pause/resume, errors, DB isolation and polling');
 }
+
+
+// Review queue: real render/save/router functions with a deterministic API transport.
+{
+  const oldFetch = context.fetch, oldView = client.state.view, oldParams = client.state.params;
+  const oldHash = location.hash, oldQueue = fixtures.reviews;
+  client.state.view = 'reviews'; client.state.db = 'fixture.db';
+  client.state.params = new URLSearchParams(); location.hash = '#reviews';
+  const review = { status: 'confirmed', reviewer: hostile, created_at: '2026-12-01', note: hostile, label: 'threat', flag: 1 };
+  const items = [{ ...message, id: 101, text: hostile + 'x'.repeat(450), has_photo: true }, { ...message, id: 102, review: null }];
+  fixtures.reviews = { items, total: 2, offset: 0, all_total: 7, reviews_supported: true, review_stats: { pending: 2, confirmed: 1 } };
+  let saved = null;
+  context.fetch = async (url, options) => {
+    const parsed = new URL(url);
+    if (parsed.pathname === '/api/review') {
+      saved = JSON.parse(options.body);
+      assert.equal(options.headers['X-Dashboard-Token'], 'fixture-dashboard-token');
+      fixtures.reviews = { ...fixtures.reviews, items: items.slice(1), total: 1, review_stats: { pending: 1, confirmed: 2 } };
+      return { ok: true, status: 200, json: async () => ({ review, review_stats: fixtures.reviews.review_stats, reviews_supported: true }) };
+    }
+    if (/^\/api\/messages\/\d+$/.test(parsed.pathname)) {
+      const id = Number(parsed.pathname.split('/').at(-1));
+      return { ok: true, status: 200, json: async () => ({ message: items.find(item => item.id === id), reviews: [review], analyses: [{ score: 80, signals: [{ label: hostile, matched: [hostile] }] }], reviews_supported: fixtures.reviews.reviews_supported }) };
+    }
+    return oldFetch(url, options);
+  };
+  client.rememberReviewer('Mai'); assert.equal(client.reviewerName(), 'Mai', 'disabled localStorage is harmless');
+  let html = await client.renderReviews();
+  for (const text of ['Chờ duyệt', 'Báo nhầm', 'Cần thêm thông tin', 'Chuyển cấp trên', 'Phím tắt', 'Mai', 'Ảnh', '…']) assert(html.includes(text));
+  assert(html.includes('data-status="all" aria-pressed="false">Tất cả <span>7</span>'));
+  assert(html.includes('&lt;script id=pwn&gt;') && !html.includes('<script id=pwn>'));
+  assert.equal(document.querySelector('#review-pending-count').hidden, false);
+  assert(client.messageTable([{ ...message, review }]).includes('Xác nhận'));
+  fixtures.reviews = { ...fixtures.reviews, items: [], total: 0, review_stats: { pending: 0 } };
+  assert((await client.renderReviews()).includes('Không có tin cần duyệt'));
+  assert.equal(document.querySelector('#review-pending-count').hidden, true);
+  fixtures.reviews = { ...fixtures.reviews, items, reviews_supported: false };
+  assert((await client.renderReviews()).includes('Database cần nâng cấp lên v8'));
+  await client.openReview(101);
+  assert(!document.querySelector('#drawer-content').innerHTML.includes('data-form="review-save"'));
+  fixtures.reviews = { ...fixtures.reviews, items, reviews_supported: true, total: 2 };
+  await client.renderReviews(); await client.openReview(101);
+  html = document.querySelector('#drawer-content').innerHTML;
+  assert(html.includes('Lịch sử duyệt') && html.includes('maxlength="2000"') && html.includes('&lt;script id=pwn&gt;') && !html.includes('<script id=pwn>'));
+  assert.equal((html.match(/type="radio"/g) || []).length, 5);
+  const reviewError = element(), saveButton = element(), reviewFormNode = element();
+  reviewFormNode.querySelector = selector => selector === '[data-form-error]' ? reviewError : selector === 'button[type="submit"]' ? saveButton : null;
+  const raw = { status: 'confirmed', label: 'threat', flag: '0', note: 'Đã đối chiếu', reviewer: '' };
+  await client.saveReview(reviewFormNode, raw);
+  assert.equal(saved, null); assert(reviewError.textContent.includes('Người duyệt'));
+  const radio = element();
+  reviewFormNode.querySelector = selector => selector.startsWith('input[name="status"]') ? radio : selector === '[data-form-error]' ? reviewError : saveButton;
+  nodes.set('#review-form', reviewFormNode);
+  let submitRequests = 0; reviewFormNode.requestSubmit = () => { submitRequests += 1; };
+  // Dispatch through the handler actually registered by bindShell.
+  document.dispatchEvent = async event => listeners.get(event.type)?.(event);
+  const dispatchKeydown = async (key, target = element(), extra = {}) => {
+    let prevented = false;
+    await document.dispatchEvent({ type: 'keydown', key, target, preventDefault() { prevented = true; }, ...extra });
+    return prevented;
+  };
+  await dispatchKeydown('2'); assert.equal(radio.checked, true);
+  await dispatchKeydown('f'); assert.equal(document.querySelector('#review-flag').value, '1');
+  await dispatchKeydown('n'); assert.equal(document.querySelector('#review-flag').value, '0');
+  await dispatchKeydown('s'); assert.equal(submitRequests, 1);
+  const input = element(); input.closest = () => input;
+  await dispatchKeydown('s', input); await dispatchKeydown('s', element(), { ctrlKey: true });
+  assert.equal(submitRequests, 1, 'typing and modified shortcuts are ignored');
+  await dispatchKeydown('Escape'); assert.equal(document.querySelector('#drawer').open, false);
+  client.state.reviewSelected = 101;
+  await dispatchKeydown('j'); assert.equal(client.state.reviewSelected, 102);
+  await dispatchKeydown('k'); assert.equal(client.state.reviewSelected, 101);
+  await dispatchKeydown('Enter'); assert.equal(client.state.reviewPanel.id, 101);
+  await client.saveReview(reviewFormNode, { ...raw, reviewer: ' Mai ' });
+  assert.deepEqual(saved, { db: 'fixture.db', message_id: 101, status: 'confirmed', label: 'threat', flag: false, note: 'Đã đối chiếu', reviewer: 'Mai' });
+  assert.equal(client.state.reviewPanel.id, 102, 'save opens the next pending message');
+  assert.equal(document.querySelector('#review-pending-count').textContent, '1');
+  assert.equal(saveButton.disabled, false);
+  context.fetch = oldFetch; fixtures.reviews = oldQueue; client.state.view = oldView; client.state.params = oldParams; location.hash = oldHash;
+  console.log('PASS review queue: populated/empty/unsupported, escaping, reviewer validation, registered keydown dispatch, CSRF/body, counts and auto-advance');
+}
+
 console.log('All dashboard client contract tests passed.');

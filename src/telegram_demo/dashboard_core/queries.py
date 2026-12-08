@@ -172,6 +172,9 @@ class QueriesMixin:
             entity_kind = row.pop("entity_kind", "") or ""
             # Channels post as themselves; groups need a real sender or nothing.
             row["sender"] = author or (row["channel"] if entity_kind in ("channel", "bot") else "")
+        current = reviews.current_reviews(conn, [row["id"] for row in rows])
+        for row in rows:
+            row["review"] = current.get(row["id"])
         attach_message_parts(conn, rows)
 
     def review_queue(self, conn, *, status='pending', source='', min_score=None,
@@ -191,11 +194,9 @@ class QueriesMixin:
             ' WHERE m.id IN (' + selected + ') ORDER BY ' + ordering + ' LIMIT ? OFFSET ?',
             [*args, limit, offset])]
         self._prepare_message_rows(conn, rows)
-        current = reviews.current_reviews(conn, [row['id'] for row in rows])
-        for row in rows:
-            row['review'] = current.get(row['id'])
         return {'items': rows, 'total': total, 'limit': limit, 'offset': offset,
-                'review_stats': reviews.stats(conn), 'reviews_supported': reviews.supported(conn)}
+                'review_stats': reviews.stats(conn), 'reviews_supported': reviews.supported(conn),
+                'all_total': conn.execute('SELECT COUNT(*) FROM messages').fetchone()[0]}
 
     def message_ids(self, conn, query="", label="", level="", username="", ids="", source="", limit=5000, kind=""):
         """Select every message matching the filters, capped so one click stays bounded."""
@@ -252,6 +253,7 @@ class QueriesMixin:
                 item["stale"] = item["input_sha256"] != hashlib.sha256(current.encode()).hexdigest()
                 classifications.append(item)
         available = reviews.supported(conn)
+        message["review"] = reviews.current_reviews(conn, [message_id]).get(message_id)
         return {"message": message, "analyses": analyses, "classifications": classifications, "entity": entity,
                 'reviews': reviews.history(conn, message_id) if available else [], 'reviews_supported': available}
 

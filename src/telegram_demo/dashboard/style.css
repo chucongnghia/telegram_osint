@@ -787,3 +787,23 @@ h3 { font-size: 14px; line-height: 20px; letter-spacing: 0; font-weight: 500; }
   .media-evidence-grid { grid-template-columns: minmax(0, 1fr); }
   .media-disclosure-state { float: none; display: block; margin: 4px 0 0 14px; }
 }
+
+/* Human review queue shares the message drawer and existing control tokens. */
+.review-list { display: grid; gap: 12px; margin-top: 20px; }
+.review-card { padding: 16px; border: 1px solid var(--border, #e5e7eb); background: var(--surface, #fff); border-radius: 6px; min-width: 0; }
+.review-card.is-selected { border-color: #4c4cff; box-shadow: inset 3px 0 #4c4cff; }
+.review-card-heading { display: flex; justify-content: space-between; gap: 12px; margin-bottom: 10px; overflow-wrap: anywhere; }
+.review-card-heading time { color: var(--muted, #667085); font-size: 12px; }
+.review-card-text { display: block; width: 100%; margin: 12px 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.review-card-text .source-meta { display: block; margin-top: 8px; }
+.review-status-options { display: grid; gap: 10px; padding: 16px; margin: 0 0 16px; border: 1px solid var(--border, #e5e7eb); border-radius: 6px; }
+.review-status-options label { display: flex; gap: 8px; align-items: center; min-height: 32px; }
+.review-status-options input { width: 16px; height: 16px; accent-color: #4c4cff; }
+.review-shortcuts { position: relative; margin: 12px 0; font-size: 12px; }
+.review-shortcuts summary { cursor: pointer; width: fit-content; min-height: 32px; display: flex; align-items: center; }
+.review-shortcuts[open] > div { position: absolute; z-index: 3; top: 32px; left: 0; width: min(380px, 75vw); padding: 16px; border: 1px solid var(--border, #e5e7eb); border-radius: 6px; background: #fff; box-shadow: 0 4px 16px #00000014; }
+#review-pending-count { margin-left: auto; }
+#review-pending-count[hidden] { display: none; }
+#review-form textarea { min-height: 100px; resize: vertical; }
+.review-card .badge { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+@media (max-width: 600px) { .review-card-heading { flex-direction: column; gap: 4px; } }

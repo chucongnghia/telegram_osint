@@ -334,7 +334,7 @@ class ReviewDashboardTests(unittest.TestCase):
         self.assertEqual([r['id'] for r in queue['items']], [1])
         self.assertIsNone(queue['items'][0]['review'])
         messages = self.request('GET', '/api/messages')[1]['items']
-        self.assertEqual({k: v for k, v in queue['items'][0].items() if k != 'review'},
+        self.assertEqual(queue['items'][0],
                          next(row for row in messages if row['id'] == 1))
         body = {'db': self.path.name, 'message_id': 1, 'status': 'confirmed',
                 'label': 'threat', 'reviewer': 'a', 'note': 'Review fixture'}
@@ -345,6 +345,11 @@ class ReviewDashboardTests(unittest.TestCase):
         self.assertEqual(self.request('GET', '/api/reviews?status=confirmed')[1]['items'][0]['review'], result['review'])
         detail = self.request('GET', '/api/message?id=1')[1]
         self.assertEqual(detail['reviews'], [result['review']])
+        self.assertEqual(detail['message']['review'], result['review'])
+        listed = self.request('GET', '/api/messages')[1]['items']
+        self.assertEqual(next(row for row in listed if row['id'] == 1)['review'], result['review'])
+        self.assertEqual(queue['all_total'], len(messages))
+        self.assertEqual(self.request('GET', '/api/bootstrap')[1]['labels_vi'], incitement.LABELS_VI)
         self.assertEqual(self.request('GET', '/api/messages/1')[1]['reviews'], detail['reviews'])
         self.assertEqual(self.request('GET', '/api/overview')[1]['review_stats'], result['review_stats'])
 

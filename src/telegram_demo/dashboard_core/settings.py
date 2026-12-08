@@ -8,6 +8,8 @@ import re
 import shutil
 from urllib.parse import urlsplit
 
+from ..incitement import LABELS_VI
+
 from .common import (
     DashboardError,
     _is_loopback_host,
@@ -144,7 +146,7 @@ class SettingsMixin:
                 "api_configured": api_id is not None, "api_id": api_id}
 
     def bootstrap(self, token):
-        return {"token": token, "databases": [{"name": name, "label": name} for name in self.databases()],
+        return {"token": token, "labels_vi": LABELS_VI, "databases": [{"name": name, "label": name} for name in self.databases()],
                 "active_database": self.db_path.name, "config": self.config(), "version": "1.0", "jobs": self.jobs()}
 
     def settings(self, data):

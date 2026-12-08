@@ -1,4 +1,4 @@
-import { $, $$, LABELS, LEVEL_LABELS, badge, button, date, demoBadge, empty, esc, externalUrl, field, icon, info, labelBadge, levelLabel, list, number, panel, pretty, selectOptions, state, statusBadge, textInput, toast } from './common.js';
+import { $, $$, LABELS, LEVEL_LABELS, badge, button, date, demoBadge, empty, esc, externalUrl, field, icon, info, labelBadge, levelLabel, list, number, panel, pretty, selectOptions, state, reviewChip, statusBadge, textInput, toast } from './common.js';
 import { activeJob, createJob } from './jobs.js';
 import { api } from './api.js';
 import { loadView, showPageError } from '../app.js';
@@ -68,7 +68,7 @@ function messageRows(items) {
         <td data-label="Nguồn"><div class="source-name">${esc(message.channel || message.username || 'Không rõ nguồn')}</div><div class="source-meta">${esc(message.username ? `@${String(message.username).replace(/^@/, '')}` : '')} ${demoBadge(message.namespace)}</div><span class="message-origin">Tin #${esc(message.id)}${parts.length > 1 ? ` · ${parts.length} phần` : ''}</span></td>
         <td data-label="Người gửi" class="sender-cell">${message.sender ? `<span class="sender-name" title="${esc(message.sender)}">${esc(message.sender)}</span>` : '<span class="muted" title="Tin thu trước khi lưu người gửi; thu thập lại nguồn để điền.">Không rõ</span>'}</td>
         <td data-label="Loại"><span class="message-type message-type--${part.kind}">${MESSAGE_TYPES[part.kind]}</span></td>
-        <td data-label="Nội dung" class="text-cell">${detail}${notice ? `<div class="part-notice${part.status === 'error' ? ' part-notice--error' : ''}" role="status">${esc(notice)}</div>` : ''}${part.provider ? `<span class="part-provider">${esc(part.provider)}</span>` : ''}</td>
+        <td data-label="Nội dung" class="text-cell">${detail}${index === 0 ? reviewChip(message.review) : ''}${notice ? `<div class="part-notice${part.status === 'error' ? ' part-notice--error' : ''}" role="status">${esc(notice)}</div>` : ''}${part.provider ? `<span class="part-provider">${esc(part.provider)}</span>` : ''}</td>
         <td data-label="Jev">${labelBadge(part.label, part.classification_stale ? 'stale' : part.classification_status)}${part.classification_model ? `<div class="source-meta">${esc(part.classification_model)}</div>` : ''}</td>
         <td data-label="Heuristic">${heuristic}</td>
         <td data-label="Thời gian" class="source-meta">${esc(date(message.posted_at || message.collected_at))}</td>
@@ -163,7 +163,7 @@ export function messageSourceLabel(source) {
   if (title) return handle && title.toLowerCase() !== username.toLowerCase() ? `${title} · @${username}` : title;
   return username ? (handle ? `@${username}` : username) : `Nguồn #${source?.id}`;
 }
-function messageSourceSelect(data) {
+export function messageSourceSelect(data, id = 'messages-source') {
   const sources = list(data.sources).filter((source) => source && source.id);
   const labels = sources.map(messageSourceLabel);
   const counts = new Map();
@@ -176,7 +176,7 @@ function messageSourceSelect(data) {
     if (match) selected = String(match.id);
   }
   if (selected && !options.some(([value]) => value === selected)) options.push([selected, `Nguồn #${selected}`]);
-  return `<select id="messages-source" name="source">${selectOptions([['', 'Mọi nguồn'], ...options], selected)}</select>`;
+  return `<select id="${esc(id)}" name="source">${selectOptions([['', 'Mọi nguồn'], ...options], selected)}</select>`;
 }
 export async function renderMessages(signal) {
   const params = new URLSearchParams(state.params);
@@ -197,6 +197,7 @@ export function classifyMessageParams(id) {
   return { message_ids: [Number(id)], limit: 1 };
 }
 export function closeDrawer() {
+  state.reviewPanel = null;
   ++state.drawerRevision;
   const drawer = $('#drawer');
   if (drawer?.open) drawer.close();
@@ -228,7 +229,7 @@ function heuristicVersion(latest) {
   return [rubric ? `Rubric ${rubric}` : '',
     analyzer ? `bộ chấm ${match ? match[2].slice(0, 12) : analyzer}` : ''].filter(Boolean).join(' · ');
 }
-function heuristicPanel(analyses) {
+export function heuristicPanel(analyses) {
   const rows = list(analyses);
   const subtitle = 'Điểm theo quy tắc, tách khỏi Jev; không phải kết luận pháp lý.';
   if (!rows.length) return panel('Phân tích heuristic', subtitle, '<p class="muted">Tin này chưa có phân tích heuristic.</p>');
@@ -246,6 +247,7 @@ function messagePartsDetail(message, selectedKind = '') {
   return messageParts(message).map((part) => `<section class="message-part-detail${part.kind === selectedKind ? ' is-selected' : ''}"><h3>${MESSAGE_TYPES[part.kind]}</h3><div class="quick-actions">${labelBadge(part.label, part.classification_stale ? 'stale' : part.classification_status)}${part.provider ? `<span class="part-provider">${esc(part.provider)}</span>` : ''}</div>${part.content ? `<pre class="detail-text">${esc(part.content)}</pre>` : ''}${messagePartNotice(part) ? `<p class="part-notice${part.status === 'error' ? ' part-notice--error' : ''}">${esc(messagePartNotice(part))}</p>` : ''}${part.content_truncated ? `<p class="part-notice">Nội dung hiển thị đã rút gọn.${part.analysis_id ? ' Mở bản phân tích để xem đầy đủ.' : ''}</p>` : ''}${part.analysis_id ? button('Mở bản phân tích', 'message-part-result', `data-part-type="${part.kind}" data-analysis-id="${esc(part.analysis_id)}"`) : ''}${messagePartActions(message, part)}</section>`).join('');
 }
 export async function openMessage(id, trigger, selectedKind = '') {
+  state.reviewPanel = null;
   const revision = ++state.drawerRevision;
   const db = state.db;
   state.drawerTrigger = trigger;
@@ -260,7 +262,7 @@ export async function openMessage(id, trigger, selectedKind = '') {
     if (revision !== state.drawerRevision || db !== state.db || !drawer.open) return;
     const message = data.message || {};
     const url = externalUrl(message.url);
-    content.innerHTML = `<div class="section-stack"><div><p class="section-heading">Tin nhắn #${esc(message.id || id)}</p><h2 id="message-detail-title">${esc(message.channel || message.username || 'Chi tiết nội dung')}</h2><div class="quick-actions">${demoBadge(message.namespace)}<span class="message-origin">${messageParts(message).length} phần xử lý riêng</span></div></div>${messagePartsDetail(message, selectedKind)}<dl class="meta-list"><dt>Username</dt><dd>${esc(message.username || '—')}</dd><dt>Đăng lúc</dt><dd>${esc(date(message.posted_at))}</dd><dt>Thu thập lúc</dt><dd>${esc(date(message.collected_at))}</dd><dt>Telegram message ID</dt><dd>${esc(message.message_id ?? '—')}</dd><dt>Heuristic (không phải Jev)</dt><dd>${number(message.score)} · ${esc(levelLabel(message.level))} · ${esc(message.heuristic_category || '')}</dd><dt>Mô hình Jev</dt><dd>${esc(message.classification_model || 'Chưa có')}</dd></dl>${url ? `<a class="btn btn--secondary" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${icon('external', 16)} Mở tin nhắn gốc</a>` : ''}${panel('Lịch sử phân loại Jev', 'Bản ghi từ cơ sở dữ liệu; nhãn là tín hiệu cần người duyệt, không phải kết luận pháp lý.', list(data.classifications).length ? list(data.classifications).map((classification) => `<div class="detail-block">${statusBadge(classification.status)} ${labelBadge(classification.label, classification.status)}<pre class="detail-text">${esc(pretty(classification))}</pre></div>`).join('') : '<p class="muted">Chưa có lịch sử phân loại.</p>')}${heuristicPanel(data.analyses)}${data.entity ? panel('Nguồn đã lưu', '', `<pre class="detail-text">${esc(pretty(data.entity))}</pre>`) : ''}</div>`;
+    content.innerHTML = `<div class="section-stack"><div><p class="section-heading">Tin nhắn #${esc(message.id || id)}</p><h2 id="message-detail-title">${esc(message.channel || message.username || 'Chi tiết nội dung')}</h2><div class="quick-actions">${demoBadge(message.namespace)}<span class="message-origin">${messageParts(message).length} phần xử lý riêng</span></div></div>${reviewChip(message.review)}${button('Duyệt tin này', 'review-open', `data-id="${esc(message.id || id)}"`)}${messagePartsDetail(message, selectedKind)}<dl class="meta-list"><dt>Username</dt><dd>${esc(message.username || '—')}</dd><dt>Đăng lúc</dt><dd>${esc(date(message.posted_at))}</dd><dt>Thu thập lúc</dt><dd>${esc(date(message.collected_at))}</dd><dt>Telegram message ID</dt><dd>${esc(message.message_id ?? '—')}</dd><dt>Heuristic (không phải Jev)</dt><dd>${number(message.score)} · ${esc(levelLabel(message.level))} · ${esc(message.heuristic_category || '')}</dd><dt>Mô hình Jev</dt><dd>${esc(message.classification_model || 'Chưa có')}</dd></dl>${url ? `<a class="btn btn--secondary" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${icon('external', 16)} Mở tin nhắn gốc</a>` : ''}${panel('Lịch sử phân loại Jev', 'Bản ghi từ cơ sở dữ liệu; nhãn là tín hiệu cần người duyệt, không phải kết luận pháp lý.', list(data.classifications).length ? list(data.classifications).map((classification) => `<div class="detail-block">${statusBadge(classification.status)} ${labelBadge(classification.label, classification.status)}<pre class="detail-text">${esc(pretty(classification))}</pre></div>`).join('') : '<p class="muted">Chưa có lịch sử phân loại.</p>')}${heuristicPanel(data.analyses)}${data.entity ? panel('Nguồn đã lưu', '', `<pre class="detail-text">${esc(pretty(data.entity))}</pre>`) : ''}</div>`;
     drawer.setAttribute('aria-labelledby', 'message-detail-title');
   } catch (error) { if (revision === state.drawerRevision) content.innerHTML = `<div role="alert">${info(error.message)}</div>`; }
 }

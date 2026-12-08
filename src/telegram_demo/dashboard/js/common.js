@@ -1,4 +1,4 @@
-/* Local dashboard client. No data, credentials, or synthetic metrics are persisted here. */
+/* Local dashboard client. Only the review module remembers a reviewer name; credentials stay server-side. */
 export const $ = (selector, scope = document) => scope.querySelector(selector);
 export const $$ = (selector, scope = document) => [...scope.querySelectorAll(selector)];
 export const esc = (value) => String(value ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -35,6 +35,7 @@ export const levelLabel = (level) => LEVEL_LABELS[level] || level || 'Chưa ch�
 export const VIEWS = Object.freeze({
   overview: ['Tổng quan', 'Dữ liệu Telegram, trong một góc nhìn.'],
   messages: ['Tin nhắn', 'Tìm nội dung kêu gọi/kích động hành vi phạm pháp và xem tín hiệu cần người duyệt.'],
+  reviews: ['Duyệt', 'Đối chiếu bằng chứng và lưu đánh giá của người duyệt.'],
   sources: ['Nguồn dữ liệu', 'Các kênh và nhóm đã có trong cơ sở dữ liệu.'],
   collection: ['Thu thập dữ liệu', 'Chọn nguồn công khai và giới hạn trước khi bắt đầu.'],
   image: ['Ảnh và OCR', 'Đọc chữ trong ảnh cục bộ, đối chiếu bằng chứng và giữ riêng đánh giá Jev.'],
@@ -193,4 +194,9 @@ export function lines(value) { return String(value || '').split(/[\n,]+/).map((i
 export function formError(form, message) {
   const target = $('[data-form-error]', form);
   if (target) { target.hidden = false; target.textContent = message; }
+}
+
+export const REVIEW_STATUSES = Object.freeze({ pending: 'Chờ duyệt', all: 'Tất cả', confirmed: 'Xác nhận', false_positive: 'Báo nhầm', needs_more_info: 'Cần thêm thông tin', escalated: 'Chuyển cấp trên', dismissed: 'Bỏ qua' });
+export function reviewChip(review) {
+  return review ? badge(`${REVIEW_STATUSES[review.status] || review.status} · ${review.reviewer || ''} · ${date(review.created_at)}`, 'blue') : '';
 }
