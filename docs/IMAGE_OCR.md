@@ -81,6 +81,21 @@ python3 main.py image --db data/image-check.sqlite3 analyze media/anh-can-kiem-t
 
 Với Gemini cần `GEMINI_API_KEY`, `--vision-provider gemini --vision-model TEN_MODEL_THUC_TE --allow-remote`. API OpenAI-compatible từ xa dùng `VISION_API_KEY`, endpoint HTTPS và `--allow-remote`. Chỉ cấp key cho endpoint tin cậy. Không coi `--vision` là đồng ý upload từ xa ngầm. CLI cho phép `--skip-ocr`, nhưng bước bỏ qua vẫn được ghi gap và cần `--allow-partial` khi phân loại.
 
+#### DeepSeek
+
+DeepSeek dùng API kiểu OpenAI tại endpoint chính thức `https://api.deepseek.com/chat/completions` (không nhận URL tự đặt, để key DeepSeek không bị gửi đi nơi khác). Model nhận ảnh: **`deepseek-flash`**; `deepseek-v4-pro` chỉ nhận text (tài liệu API DeepSeek, 12/2026 — kiểm tra lại bằng `GET https://api.deepseek.com/models`, trường `input_modalities`).
+
+```bash
+export DEEPSEEK_API_KEY=...   # lấy tại platform.deepseek.com
+python3 main.py image analyze media/anh.png \
+  --vision --vision-provider deepseek --vision-model deepseek-flash --allow-remote
+```
+
+- Dashboard: **Cài đặt → Đặt khóa thị giác**, chọn **DeepSeek API**, model tự điền `deepseek-flash`, nhập khóa. Chọn model chỉ nhận text sẽ hiện cảnh báo.
+- Mỗi nhà cung cấp chỉ dùng khóa của chính nó: đổi từ Gemini sang DeepSeek phải nhập khóa DeepSeek mới (biến môi trường `DEEPSEEK_API_KEY`, không dùng `GEMINI_API_KEY`/`VISION_API_KEY`).
+- Quyền riêng tư và chi phí: khung ảnh (≤640px) được gửi lên máy chủ DeepSeek; ảnh tính như token đầu vào (tối đa khoảng 1024 token/ảnh). Vẫn cần `--allow-remote`/xác nhận gửi ảnh.
+- Tự thử lại khi quá tải/giới hạn tốc độ giống Gemini.
+
 #### Chọn tên model Gemini
 
 Tên model phải là model **đang mở cho tài khoản của bạn**. Ngày 18/11/2026 trên key của project này:

@@ -241,6 +241,15 @@ def _image_info(data):
     _fail("input", "Vision input must be a supported PNG, JPEG, or WebP still image.")
 
 
+VISION_PROVIDERS = ("openai", "gemini", "deepseek")
+# Providers that speak the OpenAI chat/completions request/response shape.
+OPENAI_STYLE = ("openai", "deepseek")
+VISION_KEY_ENV = {"openai": "VISION_API_KEY", "gemini": "GEMINI_API_KEY", "deepseek": "DEEPSEEK_API_KEY"}
+DEEPSEEK_ENDPOINT = "https://api.deepseek.com/chat/completions"
+# deepseek-flash nhận ảnh; deepseek-v4-pro chỉ nhận text (api-docs.deepseek.com, 12/2026).
+DEEPSEEK_VISION_MODELS = ("deepseek-flash", "deepseek-v4-flash", "deepseek-v4-flash-vision-exp")
+
+
 class VisionClient:
     """OpenAI-compatible or official Gemini vision; explicit remote opt-in.
 
@@ -267,7 +276,7 @@ class VisionClient:
         self._local = False
 
     def _configure(self):
-        if (self.provider not in ("openai", "gemini")
+        if (self.provider not in VISION_PROVIDERS
                 or not isinstance(self.model, str) or not self.model.strip()
                 or len(self.model) > 256 or any(ord(c) < 32 or ord(c) == 127 for c in self.model)
                 or not _number(self.timeout) or not 0 < self.timeout <= 300
@@ -281,6 +290,13 @@ class VisionClient:
             endpoint = self._configured_endpoint or official
             if endpoint != official:
                 _fail("configuration", "Gemini requires the official generateContent endpoint.")
+        elif self.provider == "deepseek":
+            # Official host only: a DeepSeek key is never sent to a custom endpoint.
+            if not re.fullmatch(r"[A-Za-z0-9_.:-]+", self.model):
+                _fail("configuration", "Invalid DeepSeek model identifier.")
+            endpoint = self._configured_endpoint or DEEPSEEK_ENDPOINT
+            if endpoint != DEEPSEEK_ENDPOINT:
+                _fail("configuration", "DeepSeek requires the official chat/completions endpoint.")
         else:
             endpoint = self._configured_endpoint or "https://api.openai.com/v1/chat/completions"
         try:
@@ -315,7 +331,7 @@ class VisionClient:
             _fail("remote_disabled", "Remote vision requires explicit allow_remote=True.")
         key = self._api_key
         if key is None:
-            key = os.environ.get("GEMINI_API_KEY" if self.provider == "gemini" else "VISION_API_KEY")
+            key = os.environ.get(VISION_KEY_ENV[self.provider])
         if key is not None and (not isinstance(key, str) or not key or any(not 33 <= ord(c) <= 126 for c in key)):
             _fail("configuration", "Invalid vision API credentials.")
         if not local and not key:
@@ -416,7 +432,7 @@ class VisionClient:
                 waited += delay
 
     def _request_once(self, mime, encoded, key):
-        if self.provider == "openai":
+        if self.provider in OPENAI_STYLE:
             body = {"model": self.model, "temperature": 0, "max_tokens": 4096,
                     "response_format": {"type": "json_object"},
                     "messages": [{"role": "system", "content": _PROMPT},
@@ -471,7 +487,7 @@ class VisionClient:
         try:
             if not isinstance(response, dict):
                 raise ValueError()
-            if self.provider == "openai":
+            if self.provider in OPENAI_STYLE:
                 choices = response["choices"]
                 if not isinstance(choices, list) or len(choices) != 1:
                     raise ValueError()
@@ -510,7 +526,7 @@ class VisionClient:
                     or not isinstance(observation["ocr_text"], str)
                     or len(observation["description"]) > 4000 or len(observation["ocr_text"]) > 8000):
                 raise ValueError()
-            resolved = response.get("model" if self.provider == "openai" else "modelVersion")
+            resolved = response.get("model" if self.provider in OPENAI_STYLE else "modelVersion")
             if resolved is not None and (not isinstance(resolved, str) or len(resolved) > 256):
                 raise ValueError()
             return observation, resolved

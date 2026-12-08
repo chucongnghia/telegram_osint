@@ -248,3 +248,11 @@ export function visionErrorText(code, diagnostics = {}) {
   const text = VISION_ERRORS[code] || `Không hoàn tất phân tích (${code || 'lỗi chưa rõ'})`;
   return `${text}${detail}.${['rate_limited', 'provider_unavailable', 'vision_timeout', 'network_error'].includes(code) ? ' Lỗi tạm thời: đợi vài phút rồi bấm Phân tích lại.' : ''}`;
 }
+
+// Nhà cung cấp thị giác dùng chung cho form Cài đặt và nhãn trạng thái.
+export const VISION_PROVIDER_LABELS = { gemini: 'Gemini', deepseek: 'DeepSeek', openai: 'OpenAI-compatible' };
+export const VISION_MODEL_PLACEHOLDER = { gemini: 'vd: gemini-2.5-flash', deepseek: 'deepseek-flash', openai: 'vd: qwen2.5-vl' };
+// deepseek-flash nhận ảnh; deepseek-v4-pro chỉ nhận text (tài liệu API DeepSeek, 12/2026).
+const DEEPSEEK_VISION_MODELS = new Set(['deepseek-flash', 'deepseek-v4-flash', 'deepseek-v4-flash-vision-exp']);
+export const visionProvider = (value) => (['openai', 'deepseek'].includes(value) ? value : 'gemini');
+export const deepseekModelWarning = (provider, model) => provider === 'deepseek' && Boolean(String(model || '').trim()) && !DEEPSEEK_VISION_MODELS.has(String(model).trim());

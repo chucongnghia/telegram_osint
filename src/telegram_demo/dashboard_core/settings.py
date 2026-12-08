@@ -20,6 +20,17 @@ from .common import (
 )
 
 
+VISION_PROVIDERS = ("gemini", "deepseek", "openai")
+# Nhà cung cấp chỉ dùng endpoint chính thức (không nhận URL tự đặt).
+OFFICIAL_PROVIDERS = ("gemini", "deepseek")
+_VISION_KEY_ENV = {"gemini": "GEMINI_API_KEY", "deepseek": "DEEPSEEK_API_KEY", "openai": "VISION_API_KEY"}
+
+
+def _env_vision_key(provider):
+    """Only the selected provider's own environment key; never another provider's."""
+    return os.environ.get(_VISION_KEY_ENV.get(provider, "VISION_API_KEY"))
+
+
 class SettingsMixin:
     def health(self):
         from .. import dashboard_service as ds
@@ -61,13 +72,13 @@ class SettingsMixin:
         vision = data.get("vision")
         if not isinstance(vision, dict):
             return
-        if vision.get("provider") in ("gemini", "openai"):
+        if vision.get("provider") in VISION_PROVIDERS:
             self._vision_provider = vision["provider"]
         try:
             self._vision_model = _vision_model_name(vision["model"])
         except (KeyError, DashboardError):
             pass
-        if self._vision_provider != "gemini":
+        if self._vision_provider not in OFFICIAL_PROVIDERS:
             try:
                 self._vision_url = _vision_endpoint(vision["url"])
             except (KeyError, DashboardError):
@@ -99,7 +110,7 @@ class SettingsMixin:
         if self._jev_key:
             payload["jev_key"] = self._jev_key
         vision = {"provider": self._vision_provider, "model": self._vision_model,
-                  "url": None if self._vision_provider == "gemini" else self._vision_url,
+                  "url": None if self._vision_provider in OFFICIAL_PROVIDERS else self._vision_url,
                   "key": self._vision_key}
         vision = {name: value for name, value in vision.items() if value}
         if vision:
@@ -121,11 +132,13 @@ class SettingsMixin:
     def _vision(self):
         """Merged, non-secret view of vision configuration; the key stays in memory."""
         provider = self._vision_provider or os.environ.get("VISION_PROVIDER") or "gemini"
+        if provider not in VISION_PROVIDERS:
+            provider = "gemini"
         model = self._vision_model or os.environ.get("VISION_MODEL")
-        url = self._vision_url or os.environ.get("VISION_API_URL")
-        key = self._vision_key or os.environ.get("GEMINI_API_KEY") or os.environ.get("VISION_API_KEY")
-        remote = provider == "gemini" or bool(url and not _is_loopback_host(urlsplit(url).hostname))
-        if provider == "gemini":
+        url = None if provider in OFFICIAL_PROVIDERS else (self._vision_url or os.environ.get("VISION_API_URL"))
+        key = self._vision_key or _env_vision_key(provider)
+        remote = provider in OFFICIAL_PROVIDERS or bool(url and not _is_loopback_host(urlsplit(url).hostname))
+        if provider in OFFICIAL_PROVIDERS:
             ready = bool(model) and bool(key)
         else:
             ready = bool(model and url) and (bool(key) or not remote)
@@ -141,7 +154,7 @@ class SettingsMixin:
         state = self._vision()
         if not state["ready"]:
             raise DashboardError(
-                "Chưa cấu hình thị giác. Mở Cài đặt để nhập key Gemini và tên model, "
+                "Chưa cấu hình thị giác. Mở Cài đặt để nhập key (Gemini/DeepSeek/OpenAI-compatible) và tên model, "
                 "hoặc chọn bỏ qua thị giác (kết quả sẽ thiếu một phần).", "configuration", 409)
         if state["remote"] and not consent:
             raise DashboardError(
@@ -266,24 +279,27 @@ class SettingsMixin:
         with self._lock:
             provider = _text(data["vision_provider"], "vision provider", 20, True) if "vision_provider" in data else self._vision_provider
             provider = provider or (os.environ.get("VISION_PROVIDER") or "gemini")
-            if provider not in ("gemini", "openai"):
-                raise DashboardError("vision_provider chỉ nhận gemini hoặc openai.")
+            if provider not in VISION_PROVIDERS:
+                raise DashboardError("vision_provider chỉ nhận gemini, deepseek hoặc openai.")
             model = _vision_model_name(data["vision_model"]) if "vision_model" in data else self._vision_model
             model = model or os.environ.get("VISION_MODEL")
             url = _vision_endpoint(data["vision_url"]) if "vision_url" in data else self._vision_url
             url = url or os.environ.get("VISION_API_URL")
             key = _secret_key(data["vision_key"], "Khóa thị giác") if "vision_key" in data else None
-            key = key or self._vision_key or os.environ.get("GEMINI_API_KEY") or os.environ.get("VISION_API_KEY")
-            if provider == "gemini":
-                # Gemini uses its official endpoint; never keep a stale OpenAI-compatible URL.
+            # Đổi nhà cung cấp mà không nhập key mới: không mang key của nhà cung cấp cũ
+            # sang (ví dụ key Gemini không được gửi tới DeepSeek); chỉ dùng biến môi trường riêng.
+            switched = provider != (self._vision_provider or os.environ.get("VISION_PROVIDER") or "gemini")
+            key = key or (None if switched else self._vision_key) or _env_vision_key(provider)
+            if provider in OFFICIAL_PROVIDERS:
+                # Gemini/DeepSeek use their official endpoint; never keep a stale OpenAI-compatible URL.
                 url = None
             if provider == "openai" and not url:
                 raise DashboardError("Với provider openai cần URL endpoint (loopback cho Qwen-VL cục bộ, hoặc HTTPS từ xa).")
-            remote = provider == "gemini" or bool(url and not _is_loopback_host(urlsplit(url).hostname))
-            ready = (bool(model) and bool(key)) if provider == "gemini" else bool(model and url) and (bool(key) or not remote)
+            remote = provider in OFFICIAL_PROVIDERS or bool(url and not _is_loopback_host(urlsplit(url).hostname))
+            ready = (bool(model) and bool(key)) if provider in OFFICIAL_PROVIDERS else bool(model and url) and (bool(key) or not remote)
             if not ready:
                 raise DashboardError(
-                    "Cần đủ model và API key" + ("" if provider == "gemini" else " (endpoint từ xa cũng cần key)")
+                    "Cần đủ model và API key" + ("" if provider in OFFICIAL_PROVIDERS else " (endpoint từ xa cũng cần key)")
                     + " để bật thị giác; nếu chưa có, hãy để trống và chọn bỏ qua thị giác.",
                     "configuration", 409)
             if key and len(self._redactions) >= 40:
@@ -293,8 +309,9 @@ class SettingsMixin:
             if "vision_model" in data:
                 self._vision_model = model
             self._vision_url = url
-            if key:
+            if key or switched:
                 self._vision_key = key
+            if key:
                 self._redactions.add(key)
             self._save_secrets()
         return {"config": self.config()}

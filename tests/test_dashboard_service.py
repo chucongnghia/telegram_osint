@@ -2880,6 +2880,57 @@ class DashboardTest(unittest.TestCase):
             self.assertEqual(argv[argv.index("--vision-url") + 1], "https://api.example.com/v1/chat/completions")
             self.assertNotIn("openai-remote-key", " ".join(argv))
 
+    def test_deepseek_vision_settings_argv_and_child_env(self):
+        class FakeProcess:
+            pid = 999999998
+            def __init__(self, *args, **kwargs):
+                self.stdout = io.BufferedReader(io.BytesIO(b"ok\n"))
+                self.returncode = None
+            def wait(self, timeout=None):
+                self.returncode = 0
+                return 0
+            def poll(self):
+                return self.returncode
+        self.image_fixture()
+        with patch.dict(os.environ, {}, clear=True):
+            self.app.settings({"vision_provider": "gemini", "vision_model": "gemini-2.5-flash", "vision_key": "gemini-only-key"})
+            # Switching provider without a new key must not reuse the Gemini key for DeepSeek.
+            with self.assertRaises(ds.DashboardError):
+                self.app.settings({"vision_provider": "deepseek", "vision_model": "deepseek-flash"})
+            self.assertEqual(self.app.config()["vision_provider"], "gemini")
+            # A custom URL is ignored: DeepSeek uses its official endpoint only.
+            self.app.settings({"vision_provider": "deepseek", "vision_model": "deepseek-flash",
+                               "vision_key": "deepseek-child-key", "vision_url": "https://evil.example/v1"})
+            config = self.app.config()
+            self.assertEqual((config["vision_provider"], config["vision_model"]), ("deepseek", "deepseek-flash"))
+            self.assertTrue(config["vision_configured"] and config["vision_remote"])
+            secrets = json.loads(ds._secrets_path().read_text())
+            self.assertEqual(secrets["vision"]["provider"], "deepseek")
+            self.assertNotIn("url", secrets["vision"])
+            argv = self.app._vision_argv(True)
+            self.assertEqual(argv[argv.index("--vision-provider") + 1], "deepseek")
+            self.assertNotIn("--vision-url", argv)
+            self.assertIn("--allow-remote", argv)
+            with self.assertRaises(ds.DashboardError):
+                self.app._vision_argv(False)
+            with patch.object(ds.subprocess, "Popen", side_effect=[FakeProcess()]) as popen:
+                job = self.app.submit({"kind": "image_analyze",
+                                       "params": {"path": "poster.png", "vision": True, "allow_remote": True}})
+                self.app._queues["short"].join()
+            self.assertEqual(self.app.job(job["id"])["status"], "succeeded")
+            env = popen.call_args.kwargs["env"]
+            self.assertEqual(env["DEEPSEEK_API_KEY"], "deepseek-child-key")
+            self.assertNotIn("GEMINI_API_KEY", env)
+            self.assertNotIn("VISION_API_KEY", env)
+            self.assertNotIn("deepseek-child-key", " ".join(popen.call_args.args[0]))
+            self.assertNotIn("deepseek-child-key", json.dumps(self.app.job(job["id"])))
+        with patch.dict(os.environ, {"VISION_PROVIDER": "deepseek", "VISION_MODEL": "deepseek-flash",
+                                     "DEEPSEEK_API_KEY": "env-deepseek"}, clear=True):
+            fresh = ds.DashboardApp(self.dbpath)
+            fresh._vision_provider = fresh._vision_model = fresh._vision_key = fresh._vision_url = None
+            state = fresh._vision()
+            self.assertEqual((state["provider"], state["key"], state["ready"]), ("deepseek", "env-deepseek", True))
+
     def test_worker_injects_vision_key_only_into_child_environment(self):
         class FakeProcess:
             pid = 999999999

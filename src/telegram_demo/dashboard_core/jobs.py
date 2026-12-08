@@ -379,7 +379,8 @@ class JobsMixin:
             vision = self._vision()
         if vision["key"]:
             # Keys travel only in the child environment, never in argv or logs.
-            env["GEMINI_API_KEY" if vision["provider"] == "gemini" else "VISION_API_KEY"] = vision["key"]
+            from .settings import _VISION_KEY_ENV
+            env[_VISION_KEY_ENV.get(vision["provider"], "VISION_API_KEY")] = vision["key"]
         env["PYTHONUNBUFFERED"] = "1"
         process = subprocess.Popen(argv, cwd=str(ds.PROJECT_ROOT), env=env, stdin=subprocess.DEVNULL,
                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)

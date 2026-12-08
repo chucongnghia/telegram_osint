@@ -1,4 +1,5 @@
 import { adminSection } from './accounts.js';
+import { VISION_MODEL_PLACEHOLDER, VISION_PROVIDER_LABELS, deepseekModelWarning, visionProvider } from './common.js';
 import { $, $$, LABELS, SOURCE_KINDS, canAdmin, badge, button, check, empty, esc, field, formEnd, icon, info, list, number, panel, selectOptions, state, textInput } from './common.js';
 import { api } from './api.js';
 import { messageTable } from './messages.js';
@@ -119,16 +120,17 @@ export async function renderProfiles(signal) {
 }
 function visionStatusMeta(config) {
   if (!config.vision_configured) return '<div class="source-meta">Chưa cấu hình. Nhập khóa và model bên dưới hoặc dùng biến môi trường máy chủ.</div>';
-  const label = config.vision_provider === 'openai' ? 'OpenAI-compatible' : 'Gemini';
+  const label = VISION_PROVIDER_LABELS[visionProvider(config.vision_provider)];
   const model = typeof config.vision_model === 'string' && config.vision_model ? config.vision_model : 'chưa có model';
   const scope = config.vision_remote ? 'gửi ảnh ra ngoài, có thể tính phí' : 'endpoint cục bộ, ảnh không rời máy này';
   return `<div class="source-meta">${esc(`${label} · ${model}`)} · ${esc(scope)}</div>`;
 }
 function visionSettingsPanel(config) {
-  const provider = config.vision_provider === 'openai' ? 'openai' : 'gemini';
+  const provider = visionProvider(config.vision_provider);
   const model = typeof config.vision_model === 'string' ? config.vision_model : '';
-  const urlAttrs = `maxlength="400" placeholder="http://127.0.0.1:11434/v1/chat/completions"${provider === 'gemini' ? ' disabled' : ''}`;
-  return panel('Đặt khóa thị giác (Gemini / OpenAI-compatible)', 'Khóa chỉ được gửi khi bạn xác nhận. Máy chủ lưu cấu hình vào file riêng trên máy (quyền 0600, không mã hoá).', `<form data-form="vision"><div class="form-grid">${field('vision-provider', 'Nhà cung cấp thị giác', `<select id="vision-provider" name="vision_provider">${selectOptions([['gemini', 'Gemini API'], ['openai', 'OpenAI-compatible / Qwen-VL cục bộ']], provider)}</select>`)}${field('vision-model', 'Tên model', textInput('vision-model', 'vision_model', model, 'required maxlength="200" placeholder="vd: gemini-2.5-flash"'))}${field('vision-key', 'Khóa API thị giác (lưu file cục bộ 0600)', '<input id="vision-key" name="vision_key" type="password" autocomplete="off" spellcheck="false" maxlength="512">', 'Lưu vào json_folder/dashboard_secrets.json (0600, không mã hoá), không hiển thị lại. Để trống nếu endpoint loopback không cần khóa.', true)}${field('vision-url', 'URL endpoint (OpenAI-compatible)', textInput('vision-url', 'vision_url', '', urlAttrs), 'Chỉ dùng HTTP cho loopback (127.0.0.1, localhost, ::1); endpoint từ xa phải dùng HTTPS và cần khóa.', true)}</div>${formEnd('Lưu cấu hình thị giác', 'Lưu cấu hình không xác thực khóa; chỉ lần chạy thật mới cho biết khóa hợp lệ và có thể bị tính phí.')}</form><div class="divider"></div>${button('Xóa cấu hình thị giác', 'clear-vision')}`);
+  const urlAttrs = `maxlength="400" placeholder="http://127.0.0.1:11434/v1/chat/completions"${provider !== 'openai' ? ' disabled' : ''}`;
+  const note = `<p class="muted" data-vision-model-note${deepseekModelWarning(provider, model) ? '' : ' hidden'}>Model này có thể không nhận ảnh; với DeepSeek hãy dùng deepseek-flash (deepseek-v4-pro chỉ nhận text).</p>`;
+  return panel('Đặt khóa thị giác (Gemini / DeepSeek / OpenAI-compatible)', 'Khóa chỉ được gửi khi bạn xác nhận. Máy chủ lưu cấu hình vào file riêng trên máy (quyền 0600, không mã hoá).', `<form data-form="vision"><div class="form-grid">${field('vision-provider', 'Nhà cung cấp thị giác', `<select id="vision-provider" name="vision_provider">${selectOptions([['gemini', 'Gemini API'], ['deepseek', 'DeepSeek API'], ['openai', 'OpenAI-compatible / Qwen-VL cục bộ']], provider)}</select>`)}${field('vision-model', 'Tên model', textInput('vision-model', 'vision_model', model, `required maxlength="200" placeholder="${VISION_MODEL_PLACEHOLDER[provider]}"`))}${field('vision-key', 'Khóa API thị giác (lưu file cục bộ 0600)', '<input id="vision-key" name="vision_key" type="password" autocomplete="off" spellcheck="false" maxlength="512">', 'Lưu vào json_folder/dashboard_secrets.json (0600, không mã hoá), không hiển thị lại. Để trống nếu endpoint loopback không cần khóa.', true)}${field('vision-url', 'URL endpoint (OpenAI-compatible)', textInput('vision-url', 'vision_url', '', urlAttrs), 'Chỉ dùng HTTP cho loopback (127.0.0.1, localhost, ::1); endpoint từ xa phải dùng HTTPS và cần khóa.', true)}</div>${note}${formEnd('Lưu cấu hình thị giác', 'Lưu cấu hình không xác thực khóa; chỉ lần chạy thật mới cho biết khóa hợp lệ và có thể bị tính phí.')}</form><div class="divider"></div>${button('Xóa cấu hình thị giác', 'clear-vision')}`);
 }
 function telegramApiStatus(config) {
   if (!config.api_configured) return '<div class="source-meta">Chưa cấu hình — API cần api_id/api_hash.</div>';

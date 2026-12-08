@@ -160,7 +160,7 @@ def main(argv=None):
             sub.add_argument('--tesseract', default=None, help='binary Tesseract; mặc định TESSERACT_COMMAND hoặc PATH')
             sub.add_argument('--threads', type=positive, default=2)
             sub.add_argument('--allow-model-download', action='store_true', help='cho phép tải weights Whisper lần đầu')
-            sub.add_argument('--vision-provider', choices=('openai', 'gemini'), default='openai')
+            sub.add_argument('--vision-provider', choices=('openai', 'gemini', 'deepseek'), default='openai')
             sub.add_argument('--vision-model', default=os.environ.get('VISION_MODEL'))
             sub.add_argument('--vision-url', default=None, help='OpenAI-compatible /v1/chat/completions; hỗ trợ Qwen-VL local')
             sub.add_argument('--allow-remote', action='store_true', help='đồng ý gửi khung hình đến API thị giác HTTPS có thể tính phí')

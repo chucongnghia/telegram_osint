@@ -153,7 +153,7 @@ def main(argv=None):
             sub.add_argument('--message-id', type=positive, help='row ID nội bộ SQLite của tin Telegram')
             sub.add_argument('--skip-ocr', action='store_true', help='bỏ OCR, trạng thái partial')
             sub.add_argument('--vision', action='store_true', help='bật mô tả ngữ nghĩa bằng vision API/model')
-            sub.add_argument('--vision-provider', choices=('openai', 'gemini'), default=None)
+            sub.add_argument('--vision-provider', choices=('openai', 'gemini', 'deepseek'), default=None)
             sub.add_argument('--vision-model', default=None)
             sub.add_argument('--vision-url', default=None, help='OpenAI-compatible endpoint, gồm model local')
             sub.add_argument('--allow-remote', action='store_true', help='đồng ý gửi ảnh JPEG thu nhỏ tới API HTTPS có thể tính phí')

@@ -2,7 +2,7 @@ import { spreadForm } from './spread.js';
 import { maintenanceForm } from './health.js';
 import { caseForm } from './cases.js';
 import { accountForm } from './accounts.js';
-import { formAllowed } from './common.js';
+import { VISION_MODEL_PLACEHOLDER, VISION_PROVIDER_LABELS, deepseekModelWarning, formAllowed, visionProvider } from './common.js';
 import { saveReview } from './reviews.js';
 import { $, MAX_COLLECT_LIMIT, formError, lines, list, number, state, toast, values } from './common.js';
 import { bootstrap, loadView, navigate } from '../app.js';
@@ -67,14 +67,14 @@ export async function submitForm(event) {
     if (!window.confirm('Gửi khóa Jev đến máy chủ dashboard cục bộ? Khóa được lưu vào file cục bộ 0600 (không mã hoá) để dùng cho các lần sau.')) return;
     params.jev_key = key;
   } else if (kind === 'vision') {
-    const provider = String(params.vision_provider || '').trim() === 'openai' ? 'openai' : 'gemini';
+    const provider = visionProvider(String(params.vision_provider || '').trim());
     const model = String(params.vision_model || '').trim();
     const key = String(params.vision_key || '').trim();
     const url = String(params.vision_url || '').trim();
     const keyInput = $('[name="vision_key"]', form);
     if (keyInput) keyInput.value = '';
     if (!model) { formError(form, 'Nhập tên model thị giác.'); return; }
-    if (provider === 'gemini' && !key) { formError(form, 'Gemini cần API key; khóa sẽ được lưu vào file cục bộ 0600.'); return; }
+    if (provider !== 'openai' && !key) { formError(form, `${VISION_PROVIDER_LABELS[provider]} cần API key; khóa sẽ được lưu vào file cục bộ 0600.`); return; }
     if (provider === 'openai' && !url) { formError(form, 'Provider openai cần URL endpoint: loopback cho Qwen-VL cục bộ, hoặc HTTPS từ xa.'); return; }
     if (provider === 'openai') {
       let endpoint;
@@ -286,9 +286,17 @@ export function syncFormOptions() {
 }
 export function syncVisionForm(form = $('form[data-form="vision"]')) {
   if (!form) return;
-  const provider = $('[name="vision_provider"]', form)?.value === 'openai' ? 'openai' : 'gemini';
+  const provider = visionProvider($('[name="vision_provider"]', form)?.value);
+  const modelInput = $('[name="vision_model"]', form);
+  if (modelInput) {
+    modelInput.placeholder = VISION_MODEL_PLACEHOLDER[provider];
+    // Chọn DeepSeek khi ô model trống hoặc đang là model Gemini: điền sẵn model nhận ảnh.
+    if (provider === 'deepseek' && (!modelInput.value.trim() || /^gemini/i.test(modelInput.value.trim()))) modelInput.value = 'deepseek-flash';
+  }
+  const note = $('[data-vision-model-note]', form);
+  if (note) note.hidden = !deepseekModelWarning(provider, modelInput?.value);
   const urlInput = $('[name="vision_url"]', form);
   if (!urlInput) return;
-  urlInput.disabled = provider === 'gemini';
-  if (provider === 'gemini') urlInput.value = '';
+  urlInput.disabled = provider !== 'openai';
+  if (provider !== 'openai') urlInput.value = '';
 }
