@@ -36,6 +36,12 @@ ROUTE_ROLES = (
 )
 
 
+def _login_asset(route):
+    """Public presentation assets only; application scripts still require a session."""
+    return (route in ("/style.css", "/logo.svg", "/assets/fonts/fonts.css", "/assets/fonts/inter.css")
+            or re.fullmatch(r"/assets/fonts/[A-Za-z0-9_.-]+\.woff2?", route) is not None)
+
+
 def minimum_role(method, route):
     method = "GET" if method == "HEAD" else method
     return next((role for verb, pattern, role in ROUTE_ROLES
@@ -111,6 +117,8 @@ class HttpMixin:
 
             def _authorize(self, route):
                 if app.accounts_enabled:
+                    if self.command in ("GET", "HEAD") and _login_asset(route):
+                        return
                     user = getattr(self, "dashboard_user", None)
                     if not user:
                         raise DashboardError("Cần đăng nhập.", "unauthorized", 401)
@@ -372,16 +380,16 @@ class HttpMixin:
             def _share_gate(self):
                 if app.accounts_enabled:
                     self._guard()
+                    route = urlsplit(self.path).path
+                    if self.command in ("GET", "HEAD") and _login_asset(route):
+                        return True
                     self.dashboard_user = app._accounts.session(self._cookie("dashboard_session"))
                     if self.dashboard_user:
                         return True
-                    if urlsplit(self.path).path.startswith("/api/"):
-                        self._reply({"error": "Cần đăng nhập.", "code": "unauthorized"}, 401)
+                    if self.command in ("GET", "HEAD") and not route.startswith("/api/"):
+                        self._headers(302, "text/plain", 0, {"Location": "/login"})
                     else:
-                        status, body = _login_page(401, accounts=True)
-                        self._headers(status, "text/html; charset=utf-8", len(body))
-                        if self.command != "HEAD":
-                            self.wfile.write(body)
+                        self._reply({"error": "Cần đăng nhập.", "code": "unauthorized"}, 401)
                     return False
                 if app._share_key is None or ds.loopback_client(self.client_address[0]):
                     return True
@@ -489,7 +497,7 @@ class HttpMixin:
                     self._headers(302, "text/plain", 0, {"Location": "/", "Set-Cookie":
                                   f"dashboard_session={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=604800"})
                 else:
-                    status, page = _login_page(status, accounts=True)
+                    status, page = _login_page(status, accounts=True, login_failed=True)
                     self._headers(status, "text/html; charset=utf-8", len(page))
                     self.wfile.write(page)
 
@@ -564,7 +572,7 @@ class HttpMixin:
         return ("login", 401)
 
 
-def _login_page(status=401, accounts=False):
+def _login_page(status=401, accounts=False, *, login_failed=False):
     body = (
         "<!doctype html><html lang=\"vi\"><head><meta charset=\"utf-8\">"
         "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
@@ -579,12 +587,18 @@ def _login_page(status=401, accounts=False):
         "</main></body></html>"
     ).encode("utf-8")
     if accounts:
+        message = ("Đã thử đăng nhập quá nhiều lần. Vui lòng thử lại sau." if status == 429 else
+                   "Thông tin đăng nhập không hợp lệ.") if login_failed else ""
         body = ("<!doctype html><html lang=\"vi\"><head><meta charset=\"utf-8\">"
                 "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
-                "<title>Đăng nhập dashboard</title></head><body><main><h1>Đăng nhập dashboard</h1>"
-                + ("<p>Thông tin đăng nhập không hợp lệ hoặc đã thử quá nhiều lần. Vui lòng thử lại sau.</p>" if status in (401, 429) else "")
-                + "<form method=\"post\" action=\"/login\"><label>Tên tài khoản "
-                "<input name=\"username\" autocomplete=\"username\" required maxlength=\"64\"></label>"
-                "<label>Mật khẩu <input name=\"password\" type=\"password\" autocomplete=\"current-password\" required></label>"
-                "<button type=\"submit\">Đăng nhập</button></form></main></body></html>").encode()
+                "<title>Đăng nhập dashboard</title><link rel=\"stylesheet\" href=\"/style.css\">"
+                "<link rel=\"stylesheet\" href=\"/assets/fonts/fonts.css\">"
+                "<link rel=\"stylesheet\" href=\"/assets/fonts/inter.css\"></head><body class=\"auth-body\"><main class=\"auth-card\"><h1>Telegram OSINT System</h1>"
+                "<p>Đăng nhập tài khoản để mở dashboard.</p>"
+                + (f'<p class="field-error" role="alert">{message}</p>' if message else "")
+                + '<form method="post" action="/login"><label for="username">Tên tài khoản</label>'
+                '<input id="username" name="username" autocomplete="username" required maxlength="64" autofocus>'
+                '<label for="password">Mật khẩu</label>'
+                '<input id="password" name="password" type="password" autocomplete="current-password" required>'
+                '<button class="btn btn--primary" type="submit">Đăng nhập</button></form></main></body></html>').encode()
     return status, body

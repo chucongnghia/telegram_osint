@@ -1,3 +1,4 @@
+import { accountsEnabled, canReview } from './common.js';
 import { $, $$, LABELS, REVIEW_STATUSES, badge, button, date, empty, esc, field, formError, info, labelBadge, levelLabel, list, number, panel, reviewChip, selectOptions, state, textInput, toast } from './common.js';
 import { api } from './api.js';
 import { loadView, navigate } from '../app.js';
@@ -7,6 +8,7 @@ const REVIEWER_KEY = 'telegram-dashboard-reviewer-v1';
 const REVIEW_CHOICES = Object.entries(REVIEW_STATUSES).filter(([key]) => !['pending', 'all'].includes(key));
 const UPGRADE_REVIEW = 'Database cần nâng cấp lên v8 để lưu lượt duyệt — chạy python3 main.py db init';
 export function reviewerName() {
+  if (accountsEnabled()) return state.me?.username || '';
   if (state.reviewer !== undefined) return state.reviewer;
   try { state.reviewer = localStorage.getItem(REVIEWER_KEY) || ''; } catch { state.reviewer = ''; }
   return state.reviewer;
@@ -53,11 +55,15 @@ export async function renderReviews(signal) {
   updateReviewBadge(data);
   const stats = data.review_stats || {};
   const tabs = Object.entries(REVIEW_STATUSES).map(([key, label]) => `<button type="button" class="filter-tab${params.get('status') === key ? ' active' : ''}" data-action="review-status" data-status="${key}" aria-pressed="${params.get('status') === key}">${esc(label)} <span>${number(key === 'all' ? data.all_total : stats[key] || 0)}</span></button>`).join('');
-  return `<div class="section-stack">${panel('Duyệt tin', 'Đánh giá được lưu cùng lịch sử, tách khỏi nhãn Jev.', `${field('reviewer-name', 'Người duyệt', textInput('reviewer-name', 'reviewer', reviewerName(), 'maxlength="64" required autocomplete="name"'))}<details class="review-shortcuts"><summary>Phím tắt</summary><div>j / k: tin sau / trước · Enter: mở tin · 1–5: Xác nhận / Báo nhầm / Cần thêm thông tin / Chuyển cấp trên / Bỏ qua · f / n: có / không gắn cờ · s: lưu · Esc: đóng. Phím tắt hoạt động ngoài ô nhập liệu.</div></details><div class="filter-tabs" aria-label="Trạng thái duyệt">${tabs}</div><form class="toolbar" data-form="reviews-filter">${field('reviews-source', 'Nguồn', messageSourceSelect({ sources: sources.items }, 'reviews-source'))}${field('reviews-score', 'Điểm tối thiểu', textInput('reviews-score', 'min_score', params.get('min_score') || '', 'type="number" min="0" max="100" step="1"'))}${field('reviews-order', 'Thứ tự', `<select id="reviews-order" name="order">${selectOptions([['score', 'Điểm cao trước'], ['recent', 'Mới nhất']], params.get('order') || 'score')}</select>`)}<button class="btn btn--secondary" type="submit">Lọc tin</button></form>${data.reviews_supported ? '' : info(UPGRADE_REVIEW)}${reviewCards(data.items)}<div class="pagination"><span>${number(data.total)} tin phù hợp</span><div class="quick-actions">${button('Trang trước', 'review-page', `data-offset="${Math.max(0, Number(data.offset || 0) - 20)}"${!data.offset ? ' disabled' : ''}`)}${button('Trang sau', 'review-page', `data-offset="${Number(data.offset || 0) + 20}"${Number(data.offset || 0) + 20 >= data.total ? ' disabled' : ''}`)}</div></div>`)}</div>`;
+  return `<div class="section-stack">${panel('Duyệt tin', 'Đánh giá được lưu cùng lịch sử, tách khỏi nhãn Jev.', `${reviewerField('reviewer-name')}<details class="review-shortcuts"><summary>Phím tắt</summary><div>j / k: tin sau / trước · Enter: mở tin · 1–5: Xác nhận / Báo nhầm / Cần thêm thông tin / Chuyển cấp trên / Bỏ qua · f / n: có / không gắn cờ · s: lưu · Esc: đóng. Phím tắt hoạt động ngoài ô nhập liệu.</div></details><div class="filter-tabs" aria-label="Trạng thái duyệt">${tabs}</div><form class="toolbar" data-form="reviews-filter">${field('reviews-source', 'Nguồn', messageSourceSelect({ sources: sources.items }, 'reviews-source'))}${field('reviews-score', 'Điểm tối thiểu', textInput('reviews-score', 'min_score', params.get('min_score') || '', 'type="number" min="0" max="100" step="1"'))}${field('reviews-order', 'Thứ tự', `<select id="reviews-order" name="order">${selectOptions([['score', 'Điểm cao trước'], ['recent', 'Mới nhất']], params.get('order') || 'score')}</select>`)}<button class="btn btn--secondary" type="submit">Lọc tin</button></form>${data.reviews_supported ? '' : info(UPGRADE_REVIEW)}${reviewCards(data.items)}<div class="pagination"><span>${number(data.total)} tin phù hợp</span><div class="quick-actions">${button('Trang trước', 'review-page', `data-offset="${Math.max(0, Number(data.offset || 0) - 20)}"${!data.offset ? ' disabled' : ''}`)}${button('Trang sau', 'review-page', `data-offset="${Number(data.offset || 0) + 20}"${Number(data.offset || 0) + 20 >= data.total ? ' disabled' : ''}`)}</div></div>`)}</div>`;
+}
+export function reviewerField(id) {
+  return accountsEnabled() ? `<p class="hint">Người duyệt: <strong>${esc(reviewerName())}</strong></p>` : field(id, 'Người duyệt', textInput(id, 'reviewer', reviewerName(), 'maxlength="64" required autocomplete="name"'));
 }
 export function reviewForm(data) {
+  if (!canReview()) return info('Tài khoản Người xem chỉ được đọc lịch sử duyệt.');
   const current = list(data.reviews)[0] || {};
-  return `<form id="review-form" data-form="review-save"><fieldset class="review-status-options"><legend>Trạng thái duyệt</legend>${REVIEW_CHOICES.map(([key, label]) => `<label><input type="radio" name="status" value="${key}"${(current.status || 'confirmed') === key ? ' checked' : ''} required> ${esc(label)}</label>`).join('')}</fieldset>${field('review-label', 'Nhãn duyệt', `<select id="review-label" name="label">${selectOptions([['', 'Chưa chọn nhãn'], ...Object.entries(state.bootstrap?.labels_vi || LABELS)], current.label || '')}</select>`)}${field('review-flag', 'Đáng gắn cờ', `<select id="review-flag" name="flag">${selectOptions([['', 'Chưa quyết định'], ['1', 'Có đáng gắn cờ'], ['0', 'Không đáng gắn cờ']], current.flag == null ? '' : Number(current.flag))}</select>`)}${field('review-panel-reviewer', 'Người duyệt', textInput('review-panel-reviewer', 'reviewer', reviewerName(), 'maxlength="64" required autocomplete="name"'))}${field('review-note', 'Ghi chú', '<textarea id="review-note" name="note" maxlength="2000" rows="4" aria-describedby="review-note-count"></textarea>')}<p id="review-note-count" class="hint" aria-live="polite">0 / 2000</p><p data-form-error class="field-error" role="alert" hidden></p><button type="submit" class="btn btn--primary">Lưu lượt duyệt</button></form>`;
+  return `<form id="review-form" data-form="review-save"><fieldset class="review-status-options"><legend>Trạng thái duyệt</legend>${REVIEW_CHOICES.map(([key, label]) => `<label><input type="radio" name="status" value="${key}"${(current.status || 'confirmed') === key ? ' checked' : ''} required> ${esc(label)}</label>`).join('')}</fieldset>${field('review-label', 'Nhãn duyệt', `<select id="review-label" name="label">${selectOptions([['', 'Chưa chọn nhãn'], ...Object.entries(state.bootstrap?.labels_vi || LABELS)], current.label || '')}</select>`)}${field('review-flag', 'Đáng gắn cờ', `<select id="review-flag" name="flag">${selectOptions([['', 'Chưa quyết định'], ['1', 'Có đáng gắn cờ'], ['0', 'Không đáng gắn cờ']], current.flag == null ? '' : Number(current.flag))}</select>`)}${reviewerField('review-panel-reviewer')}${field('review-note', 'Ghi chú', '<textarea id="review-note" name="note" maxlength="2000" rows="4" aria-describedby="review-note-count"></textarea>')}<p id="review-note-count" class="hint" aria-live="polite">0 / 2000</p><p data-form-error class="field-error" role="alert" hidden></p><button type="submit" class="btn btn--primary">Lưu lượt duyệt</button></form>`;
 }
 export async function openReview(id, trigger) {
   if (!Number.isSafeInteger(Number(id)) || Number(id) < 1) return;
@@ -84,16 +90,17 @@ function selectReviewCard(id) {
   $$('[data-review-card]').find(node => Number(node.dataset.reviewCard) === Number(id))?.scrollIntoView({ block: 'nearest' });
 }
 export async function saveReview(form, values) {
+  if (!canReview()) { toast('Tài khoản không đủ quyền.', true); return; }
   const selected = state.reviewPanel;
   if (!selected?.supported || selected.db !== state.db || form.dataset.busy === 'true') return;
-  const reviewer = String(values.reviewer || '').trim();
+  const reviewer = String(accountsEnabled() ? reviewerName() : values.reviewer || '').trim();
   if (!reviewer) { formError(form, 'Nhập tên Người duyệt trước khi lưu.'); return; }
   if (reviewer.length > 64 || !REVIEW_CHOICES.some(([key]) => key === values.status) || String(values.note || '').length > 2000) { formError(form, 'Kiểm tra trạng thái, tên người duyệt và ghi chú (tối đa 2000 ký tự).'); return; }
   form.dataset.busy = 'true';
   const submit = $('button[type="submit"]', form); if (submit) submit.disabled = true;
   try {
-    const result = await api('review', { method: 'POST', db: false, body: { db: selected.db, message_id: selected.id, status: values.status, label: values.label || null, flag: values.flag === '1' ? true : values.flag === '0' ? false : null, note: values.note || '', reviewer } });
-    rememberReviewer(reviewer);
+    const result = await api('review', { method: 'POST', db: false, body: { db: selected.db, message_id: selected.id, status: values.status, label: values.label || null, flag: values.flag === '1' ? true : values.flag === '0' ? false : null, note: values.note || '', ...(accountsEnabled() ? {} : { reviewer }) } });
+    if (!accountsEnabled()) rememberReviewer(reviewer);
     if (state.db !== selected.db) return;
     updateReviewBadge(result); toast('Đã lưu lượt duyệt.');
     if (state.reviewPanel !== selected) return;

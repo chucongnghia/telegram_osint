@@ -132,7 +132,23 @@ export function demoBadge(namespace) { return namespace === 'demo' ? badge('Dữ
 export function panel(title, subtitle, content, action = '') {
   return `<section class="panel"><div class="panel-header"><div><h2 class="panel-title">${esc(title)}</h2>${subtitle ? `<p class="panel-subtitle">${esc(subtitle)}</p>` : ''}</div>${action}</div><div class="panel-body">${content}</div></section>`;
 }
+export function accountsEnabled() { return state.bootstrap?.accounts_enabled === true; }
+export function canAdmin() { return !accountsEnabled() || state.me?.role === 'admin'; }
+export function canReview() { return !accountsEnabled() || ['admin', 'reviewer'].includes(state.me?.role); }
+const ADMIN_ACTIONS = new Set(['collect', 'watch-create', 'watch-pause', 'watch-resume', 'watch-delete', 'collect-analyze', 'collect-find-groups', 'collect-add-manual', 'collect-add', 'collect-selected', 'source-collect', 'delete-source', 'delete-message', 'batch-delete', 'batch-classify', 'batch-analyze-image', 'batch-analyze-video', 'classify-message', 'extract-message-part', 'classify-message-part', 'cancel-job', 'clear-key', 'clear-vision', 'backup']);
+export function actionAllowed(action) { return !ADMIN_ACTIONS.has(action) || canAdmin(); }
+export function formAllowed(kind) {
+  if (kind === 'review-save') return canReview();
+  return ['reviews-filter', 'messages-filter', 'profiles-filter', 'audit-filter'].includes(kind) || canAdmin();
+}
+export function applyPermissions(root = document) {
+  root.querySelectorAll('[data-action]').forEach(node => { if (!actionAllowed(node.dataset.action)) { node.hidden = true; node.disabled = true; } });
+  root.querySelectorAll('form[data-form]').forEach(form => {
+    if (!formAllowed(form.dataset.form)) form.querySelectorAll('input, select, textarea, button').forEach(node => { node.disabled = true; });
+  });
+}
 export function button(label, action, extra = '', primary = false, variant = '', raw = false) {
+  if (!actionAllowed(action)) return '';
   return `<button type="button" class="btn ${primary ? 'btn--primary' : 'btn--secondary'}${variant ? ` ${esc(variant)}` : ''}" data-action="${esc(action)}" ${extra}>${raw ? label : esc(label)}</button>`;
 }
 export function iconAction(action, name, label, disabled = '', primary = false) {

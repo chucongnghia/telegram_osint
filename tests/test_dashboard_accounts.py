@@ -5,6 +5,7 @@ import hashlib
 import io
 import json
 from pathlib import Path
+import re
 import sqlite3
 import stat
 import sys
@@ -78,6 +79,108 @@ class AccountsTest(unittest.TestCase):
         return (handler.send_response.call_args.args[0], dict(call.args for call in handler.send_header.call_args_list),
                 handler.wfile.getvalue())
 
+    def test_login_pages_and_public_login_assets(self):
+        for accounts in (False, True):
+            status, body = ds._login_page(200, accounts=accounts)
+            text = body.decode()
+            self.assertEqual(status, 200)
+            self.assertIn('href="/style.css"', text)
+            self.assertIn('class="auth-card"', text)
+            self.assertNotIn('<style', text)
+            self.assertNotIn('<script', text)
+            self.assertNotIn('onclick', text)
+            self.assertIn('autocomplete="current-password"', text)
+            self.assertEqual('name="username"' in text, accounts)
+            self.assertEqual('name="password"' in text, accounts)
+            self.assertEqual('name="key"' in text, not accounts)
+            if accounts:
+                self.assertIn('autocomplete="username"', text)
+                self.assertIn('href="/assets/fonts/inter.css"', text)
+        for status in (200, 401, 429):
+            self.assertNotIn('role="alert"', ds._login_page(status, accounts=True)[1].decode())
+        invalid = ds._login_page(401, accounts=True, login_failed=True)[1].decode()
+        limited = ds._login_page(429, accounts=True, login_failed=True)[1].decode()
+        self.assertIn('Thông tin đăng nhập không hợp lệ.', invalid)
+        self.assertIn('Đã thử đăng nhập quá nhiều lần.', limited)
+        self.enable()
+        (self.root / "static/style.css").write_text("body {}")
+        fonts = self.root / "static/assets/fonts"
+        fonts.mkdir(parents=True)
+        (fonts / "test.woff2").write_bytes(b"FONT")
+        (fonts / "test.woff").write_bytes(b"FONT")
+        (fonts / "fonts.css").write_text("@font-face {}")
+        (fonts / "inter.css").write_text("@font-face {}")
+        for path in ("/style.css", "/assets/fonts/fonts.css", "/assets/fonts/inter.css",
+                     "/assets/fonts/test.woff2", "/assets/fonts/test.woff"):
+            for method in ("GET", "HEAD"):
+                status, headers, body = self.request(method, path)
+                self.assertEqual(status, 200)
+                self.assertIn("script-src 'self'", headers["Content-Security-Policy"])
+                if method == "HEAD":
+                    self.assertEqual(body, b"")
+
+    def test_first_visit_redirects_without_login_error_and_api_stays_unauthorized(self):
+        self.enable()
+        for method in ("GET", "HEAD"):
+            for path in ("/", "/index.html", "/app.js", "/js/accounts.js", "/?next=/api/me"):
+                with self.subTest(method=method, path=path):
+                    status, headers, body = self.request(method, path)
+                    self.assertEqual(status, 302)
+                    self.assertEqual(headers["Location"], "/login")
+                    self.assertEqual(body, b"")
+            status, _, body = self.request(method, "/login")
+            self.assertEqual(status, 200)
+            self.assertNotIn('Thông tin đăng nhập không hợp lệ.', body.decode())
+            self.assertNotIn(b'role="alert"', body)
+            if method == "GET":
+                self.assertIn(b'name="username"', body)
+            for path in ("/api/me", "/api/bootstrap", "/api/unknown"):
+                status, headers, body = self.request(method, path)
+                self.assertEqual(status, 401)
+                self.assertNotIn("Location", headers)
+                self.assertEqual(headers["Content-Type"], "application/json; charset=utf-8")
+                if method == "GET":
+                    self.assertEqual(json.loads(body)["code"], "unauthorized")
+                else:
+                    self.assertEqual(body, b"")
+
+    def test_login_font_stylesheets_and_their_fonts_are_public(self):
+        self.enable()
+        with patch.object(ds, "STATIC_DIR", ROOT / "src/telegram_demo/dashboard"):
+            for stylesheet in ("fonts.css", "inter.css"):
+                status, headers, raw = self.request("GET", "/assets/fonts/" + stylesheet)
+                self.assertEqual(status, 200)
+                self.assertTrue(headers["Content-Type"].startswith("text/css"))
+                text = raw.decode()
+                if stylesheet == "inter.css":
+                    self.assertIn("font-family: 'Inter'", text)
+                fonts = set(re.findall(r"url\(([^)]+)\)", text))
+                self.assertTrue(fonts)
+                for font in fonts:
+                    for method in ("GET", "HEAD"):
+                        status, headers, body = self.request(method, "/assets/fonts/" + font)
+                        self.assertEqual(status, 200, font)
+                        self.assertGreater(int(headers["Content-Length"]), 0)
+                        self.assertEqual(bool(body), method == "GET")
+
+    def test_public_fonts_keep_static_path_checks_and_require_auth_for_writes(self):
+        self.enable()
+        fonts = self.root / "static/assets/fonts"
+        fonts.mkdir(parents=True)
+        outside = self.root / "private.woff2"
+        outside.write_bytes(b"PRIVATE_FONT_MARKER")
+        (fonts / "linked.woff2").symlink_to(outside)
+        (fonts / "script.js").write_text("PRIVATE_SCRIPT_MARKER")
+        for path in ("/assets/fonts/linked.woff2", "/assets/fonts/../private.woff2",
+                     "/assets/fonts/%2e%2e/private.woff2", "/assets/fonts/script.js",
+                     "/assets/fonts/test.woff2%2f..%2f..%2fprivate.woff2"):
+            for method in ("GET", "HEAD"):
+                status, _, body = self.request(method, path)
+                self.assertIn(status, (302, 404), path)
+                self.assertNotIn(b"PRIVATE_", body)
+        for path in ("/assets/fonts/inter.css", "/assets/fonts/test.woff2"):
+            self.assertEqual(self.request("POST", path)[0], 401)
+
     def login(self, name="admin", password="PRIVATE_PASSWORD_MARKER", **kwargs):
         return self.request("POST", "/login", {"username": name, "password": password}, form=True, **kwargs)
 
@@ -127,7 +230,7 @@ class AccountsTest(unittest.TestCase):
         with patch.object(ds, "DashboardApp", return_value=application), \
                 patch.object(ds, "lan_addresses", return_value={"192.168.1.2"}), patch("sys.stdout", output):
             ds.serve_dashboard(share_key="PRIVATE_SHARE_MARKER", show_key=True)
-        self.assertIn("accounts supersede", output.getvalue())
+        self.assertIn("tài khoản thay thế --share/--share-key", output.getvalue())
         self.assertNotIn("PRIVATE_SHARE_MARKER", output.getvalue())
         self.assertIn("http://192.168.1.2:8765/", output.getvalue())
 
@@ -159,7 +262,7 @@ class AccountsTest(unittest.TestCase):
         self.enable()
         self.assertEqual(self.request("GET", "/api/bootstrap")[0], 401)
         self.assertEqual(self.request("GET", "/api/me", headers={"Cookie": f"dashboard_access={self.app._access_token}"})[0], 401)
-        self.assertEqual(self.request("GET", "/")[0], 401)
+        self.assertEqual(self.request("GET", "/")[0], 302)
         self.assertIn(b'name="username"', self.request("GET", "/login")[2])
         token = self.token("ADMIN")
         me = json.loads(self.request("GET", "/api/me", token=token)[2])
@@ -182,10 +285,14 @@ class AccountsTest(unittest.TestCase):
         one = self.login("admin", "wrong")[2]
         two = self.login("does-not-exist", "wrong")[2]
         self.assertEqual(one, two)
+        self.assertIn('Thông tin đăng nhập không hợp lệ.', one.decode())
+        self.assertIn(b'role="alert"', one)
         for _ in range(8):
             self.assertEqual(self.login("admin", "wrong")[0], 401)
         with patch.object(ds.secrets, "compare_digest", wraps=ds.secrets.compare_digest) as compare:
-            self.assertEqual(self.login()[0], 429)
+            status, _, body = self.login()
+            self.assertEqual(status, 429)
+            self.assertIn('Đã thử đăng nhập quá nhiều lần.', body.decode())
             compare.assert_not_called()
         self.assertEqual(self.login(address="192.168.0.2")[0], 302)
         rows = self.store.audit_rows(action="login_failed")

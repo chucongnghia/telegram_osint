@@ -807,3 +807,22 @@ h3 { font-size: 14px; line-height: 20px; letter-spacing: 0; font-weight: 500; }
 #review-form textarea { min-height: 100px; resize: vertical; }
 .review-card .badge { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
 @media (max-width: 600px) { .review-card-heading { flex-direction: column; gap: 4px; } }
+
+/* Account controls share the dashboard's surfaces, fields and buttons. */
+[hidden] { display: none !important; }
+.account-footer { display: grid; gap: 8px; padding: 12px; border-top: 1px solid var(--line); }
+.account-name { overflow-wrap: anywhere; font-weight: 600; }
+.account-footer .badge { justify-self: start; }
+.account-dialog { width: min(540px, calc(100vw - 32px)); padding: 24px; border: 1px solid var(--line); border-radius: var(--r-md); color: var(--ink); background: var(--surface); }
+.account-dialog::backdrop { background: rgb(25 38 56 / 40%); }
+.auth-body { min-height: 100vh; display: grid; place-items: center; padding: 24px; }
+.auth-card { width: min(100%, 440px); padding: 32px; border: 1px solid var(--line); border-radius: var(--r-lg); background: var(--surface); }
+.auth-card h1 { font-size: 24px; }
+.auth-card form { display: grid; gap: 12px; }
+.auth-card input { width: 100%; min-width: 0; min-height: 44px; padding: 10px 12px; border: 1px solid var(--line-strong); border-radius: var(--r-btn); background: var(--surface); color: var(--ink); }
+@media (min-width: 768px) {
+  body.sidebar-collapsed .account-footer { padding: 8px 0; gap: 6px; }
+  body.sidebar-collapsed .account-name { font-size: 10px; text-align: center; }
+  body.sidebar-collapsed .account-footer .badge { font-size: 9px; white-space: normal; max-width: 44px; }
+  body.sidebar-collapsed .account-footer .btn { min-width: 0; padding: 4px; font-size: 10px; white-space: normal; }
+}

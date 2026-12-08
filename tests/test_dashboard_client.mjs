@@ -164,6 +164,7 @@ const context = vm.createContext({
 vm.runInContext(source.replace(/^export (?=(?:async )?function|const|let|class)/gm, '') + `
   globalThis.clientTest = {
     renderReviews, reviewCards, reviewForm, openReview, saveReview, handleReviewKeydown, rememberReviewer, reviewerName,
+    accountsEnabled, canAdmin, canReview, actionAllowed, formAllowed, applyPermissions, adminSection, renderIdentity, logout, openPasswordDialog, accountForm,
     state, api, showPageError, renderOverview, renderMessages, renderSources,
     renderCollection, renderProfiles, renderVideo, renderImage, mediaSeconds, mediaTimestamp, mediaStageNote, imageDetails, videoDetails, videoEvidence, confirmJob, renderJobs,
     renderSettings, externalUrl, mediaUrl, safeMediaUrl, labelBadge, messageRows, messageParts, messagePartsDetail, messageTable,
@@ -475,7 +476,9 @@ for (const status of [401, 403, 500]) {
   responseError = hostile;
   await assert.rejects(() => client.api('overview'), error => {
     assert.equal(error.status, status);
-    assert(error.message.includes(hostile));
+    assert.equal(error.message, status === 401 ? 'Cần đăng nhập.' : status === 403 ? 'Tài khoản không đủ quyền.' : 'Máy chủ gặp lỗi. ' + hostile);
+    if (status === 401) assert.equal(location.href, '/login');
+    if (status === 403) assert.equal(document.querySelector('#toast').textContent, 'Tài khoản không đủ quyền.');
     client.showPageError(error);
     const html = document.querySelector('#view-root').innerHTML;
     assert(html.includes('role="alert"'));
@@ -2283,5 +2286,93 @@ console.log('PASS visible-only 2-second job polling lifecycle');
   context.fetch = oldFetch; fixtures.reviews = oldQueue; client.state.view = oldView; client.state.params = oldParams; location.hash = oldHash;
   console.log('PASS review queue: populated/empty/unsupported, escaping, reviewer validation, registered keydown dispatch, CSRF/body, counts and auto-advance');
 }
+
+
+// Account UI contracts: every role, DOM permissions, identity, administration and logout.
+const beforeAccounts = client.state.bootstrap;
+client.state.bootstrap = { ...beforeAccounts, accounts_enabled: true };
+for (const role of ['viewer', 'reviewer', 'admin']) {
+  client.state.me = { username: hostile, role };
+  assert.equal(client.canAdmin(), role === 'admin');
+  assert.equal(client.canReview(), role !== 'viewer');
+  for (const action of ['delete-message', 'delete-source', 'watch-create', 'watch-pause', 'watch-resume', 'watch-delete', 'backup', 'batch-classify', 'collect', 'cancel-job']) assert.equal(client.actionAllowed(action), role === 'admin', action);
+  for (const kind of ['settings', 'vision', 'telegram-api', 'collect', 'image_analyze', 'lookup', 'watch-create']) assert.equal(client.formAllowed(kind), role === 'admin', kind);
+  assert.equal(client.formAllowed('review-save'), role !== 'viewer');
+  assert(client.formAllowed('messages-filter'));
+  const actionNode = { dataset: { action: 'delete-message' } };
+  const input = {};
+  const form = { dataset: { form: 'settings' }, querySelectorAll: () => [input] };
+  client.applyPermissions({ querySelectorAll: selector => selector === '[data-action]' ? [actionNode] : [form] });
+  assert.equal(Boolean(actionNode.hidden), role !== 'admin');
+  assert.equal(Boolean(input.disabled), role !== 'admin');
+  const review = client.reviewForm({ message: {}, reviews_supported: true });
+  assert(!review.includes('name="reviewer"'));
+  assert(!review.includes('<script id=pwn>'));
+  if (role !== 'viewer') assert(review.includes('&lt;script'));
+  client.renderIdentity();
+  const footer = document.querySelector('#account-footer');
+  assert.equal(footer.hidden, false);
+  assert(footer.innerHTML.includes('Đăng xuất'));
+  assert(!footer.innerHTML.includes('<script id=pwn>'));
+  if (role !== 'admin') assert.equal(await client.adminSection(), '');
+}
+fixtures.users = { items: [{ id: 1, username: hostile, role: 'admin', disabled: 0 }, { id: 2, username: 'disabled', role: 'viewer', disabled: 1 }] };
+fixtures.audit = { items: Array.from({ length: 21 }, (_, id) => ({ id, at: '2026-12-08T00:00:00Z', username: hostile, role: 'admin', action: hostile, target: hostile, client: hostile })) };
+client.state.me = { username: 'admin', role: 'admin' };
+client.state.auditFilter = { username: 'admin', action: 'login_ok', offset: 20 };
+const adminHtml = await client.adminSection();
+assert(adminHtml.includes('Quản trị tài khoản') && adminHtml.includes('Nhật ký kiểm toán'));
+assert(adminHtml.includes('data-form="user-role"') && adminHtml.includes('data-form="user-add"'));
+assert(adminHtml.includes('data-operation="disable"') && adminHtml.includes('data-operation="enable"'));
+assert(!adminHtml.includes('<script id=pwn>'));
+assert.equal((adminHtml.match(/<tr>/g) || []).length, 24, 'audit shows only 20 events plus two users and the table headers');
+const auditRequest = requests.findLast(req => req.url.pathname === '/api/audit');
+assert.equal(auditRequest.url.searchParams.get('username'), 'admin');
+assert.equal(auditRequest.url.searchParams.get('action'), 'login_ok');
+assert.equal(auditRequest.url.searchParams.get('offset'), '20');
+assert.equal(auditRequest.url.searchParams.has('db'), false);
+client.openPasswordDialog('1');
+const passwordDialog = document.querySelector('#account-password');
+assert(passwordDialog.open);
+assert.equal((passwordDialog.innerHTML.match(/minlength="10"/g) || []).length, 2);
+assert(!passwordDialog.innerHTML.includes('onclick'));
+const passwordForm = element(); passwordForm.dataset = { form: 'user-password', id: '1' };
+const beforeInvalidPassword = requests.length;
+await client.accountForm(passwordForm, { password: 'short', confirm: 'short' });
+await client.accountForm(passwordForm, { password: 'long-password', confirm: 'different-password' });
+assert.equal(requests.length, beforeInvalidPassword);
+let reloaded = false; location.reload = () => { reloaded = true; };
+await client.logout();
+const logoutRequest = requests.at(-1);
+assert.equal(logoutRequest.url.pathname, '/logout');
+assert.equal(logoutRequest.options.method, 'POST');
+assert.equal(logoutRequest.options.headers['X-Dashboard-Token'], client.state.bootstrap.token);
+assert(reloaded);
+// The authenticated review ignores a forged free-text reviewer and sends no reviewer key.
+const accountFetch = context.fetch;
+let authenticatedReview = null;
+context.fetch = async (url, options) => {
+  if (new URL(url).pathname === '/api/review') {
+    authenticatedReview = JSON.parse(options.body);
+    client.state.reviewPanel = null;
+    return { ok: true, status: 200, json: async () => ({}) };
+  }
+  return accountFetch(url, options);
+};
+client.state.me = { username: 'reviewer', role: 'reviewer' };
+client.state.reviewPanel = { id: 101, db: client.state.db, supported: true };
+await client.saveReview(element(), { status: 'confirmed', reviewer: 'forged', note: '', label: '', flag: '' });
+assert(authenticatedReview);
+assert.equal(Object.hasOwn(authenticatedReview, 'reviewer'), false);
+client.state.me = { username: 'viewer', role: 'viewer' };
+authenticatedReview = null;
+client.state.reviewPanel = { id: 101, db: client.state.db, supported: true };
+await client.saveReview(element(), { status: 'confirmed', reviewer: 'forged' });
+assert.equal(authenticatedReview, null, 'viewer cannot save from a stale review form');
+context.fetch = accountFetch;
+client.state.bootstrap = beforeAccounts;
+assert((await client.adminSection()).includes('python3 main.py users add admin --role admin'));
+client.renderIdentity(); assert(document.querySelector('#account-footer').hidden);
+console.log('PASS account roles, login identity, admin users/audit, password validation and CSRF logout');
 
 console.log('All dashboard client contract tests passed.');

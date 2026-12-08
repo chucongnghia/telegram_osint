@@ -48,6 +48,7 @@
         <a href="#jobs" class="nav-link" data-view="jobs"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h4l3-8 4 16 3-8h4"/></svg><span>Nhật ký tác vụ</span><span class="nav-job-count" id="job-count" hidden>0</span></a>
       </nav>
       <div class="sidebar-bottom">
+        <div id="account-footer" class="account-footer" hidden></div>
         <a href="#settings" class="nav-link" data-view="settings"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 3-.5 3-2 .9L4 5.8 2 9l2.2 2-.2 2-2 2 2 3.2 2.5-1 2 .9L9 21h4l.5-2.9 2-.9 2.5 1 2-3.2-2-2-.2-2L20 9l-2-3.2-2.5 1.1-2-.9L13 3H9Z"/><circle cx="11" cy="12" r="3"/></svg><span>Cài đặt</span></a>
       </div>
     </aside>
@@ -73,5 +74,6 @@
   <script type="module" src="/assets/motion/motion.js"></script>
   <script type="module" src="/app.js"></script>
   <script src="/shell.js" defer></script>
+<dialog id="account-password" class="account-dialog" aria-labelledby="account-password-title"></dialog>
 </body>
 </html>

@@ -1,10 +1,10 @@
-import { connection, state } from './common.js';
+import { connection, state, toast } from './common.js';
 
 export class ApiError extends Error {
   constructor(message, status, code) { super(message); this.status = status; this.code = code; }
 }
 export async function api(path, { method = 'GET', body, signal, db = true } = {}) {
-  const url = new URL(`/api/${path}`, location.origin);
+  const url = new URL(path === '/logout' ? path : `/api/${path}`, location.origin);
   if (method === 'GET' && db && state.db) url.searchParams.set('db', state.db);
   const headers = { Accept: 'application/json' };
   if (method === 'POST') {
@@ -19,6 +19,14 @@ export async function api(path, { method = 'GET', body, signal, db = true } = {}
     if (error.name === 'AbortError') throw error;
     connection('Mất kết nối', true);
     throw new ApiError('Không kết nối được máy chủ cục bộ. Hãy kiểm tra tiến trình dashboard.', 0, 'network_error');
+  }
+  if (response.status === 401) {
+    location.href = '/login';
+    throw new ApiError('Cần đăng nhập.', 401, 'unauthorized');
+  }
+  if (response.status === 403) {
+    toast('Tài khoản không đủ quyền.', true);
+    throw new ApiError('Tài khoản không đủ quyền.', 403, 'forbidden');
   }
   let data;
   try { data = await response.json(); } catch { throw new ApiError(`Máy chủ trả về dữ liệu không hợp lệ (HTTP ${response.status}).`, response.status, 'invalid_response'); }

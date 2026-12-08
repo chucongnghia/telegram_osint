@@ -1,3 +1,5 @@
+import { accountAction, renderIdentity } from './js/accounts.js';
+import { actionAllowed, applyPermissions } from './js/common.js';
 import { handleReviewKeydown, openReview, refreshReviewBadge, rememberReviewer, renderReviews, reviewFilter } from './js/reviews.js';
 import { $, $$, VIEWS, WORKSPACE_TABS, button, connection, esc, info, list, number, panel, state, toast } from './js/common.js';
 import { api } from './js/api.js';
@@ -53,6 +55,9 @@ function setHeader() {
 export async function bootstrap() {
   const data = await api('bootstrap', { db: false });
   state.bootstrap = data;
+  state.me = data.accounts_enabled ? await api('me', { db: false }) : null;
+  renderIdentity();
+  applyPermissions();
   const databases = list(data.databases);
   if (!databases.some((item) => item.name === state.db)) state.db = data.active_database || databases[0]?.name || '';
   const select = $('#database-select');
@@ -98,6 +103,7 @@ export async function loadView({ quiet = false } = {}) {
     // A quiet refresh keeps forms live while awaiting the API; keep edits made meanwhile.
     rememberMediaDrafts();
     root.innerHTML = html;
+    applyPermissions(root);
     root.dataset.view = state.view;
     root.dataset.db = state.db;
     root.dataset.analysis = state.params.get('analysis') || '';
@@ -133,6 +139,8 @@ async function handleAction(event) {
   if (!target || target.disabled || target.tagName === 'SELECT') return;
   const action = target.dataset.action;
   try {
+    if (!actionAllowed(action)) { toast('Tài khoản không đủ quyền.', true); return; }
+    if (await accountAction(action, target)) return;
     if (Object.hasOwn(VIEWS, action)) { await navigate(action); return; }
     if (action === 'review-open') { await openReview(target.dataset.id, target); return; }
     if (action === 'review-status') { await reviewFilter(target.dataset.status); return; }
@@ -351,6 +359,7 @@ async function handleAction(event) {
   } catch (error) { target.disabled = false; toast(error.message, true); }
 }
 function bindShell() {
+  if (typeof MutationObserver !== 'undefined') new MutationObserver(() => applyPermissions()).observe(document.body, { childList: true, subtree: true });
   if ($('#global-query')) $('#global-query').maxLength = 256;
   document.addEventListener('click', (event) => {
     // Ctrl/Cmd+click anywhere on a message row toggles it instead of opening the part.
@@ -409,6 +418,7 @@ function bindShell() {
     const open = document.body.classList.toggle('nav-open');
     $('#mobile-menu').setAttribute('aria-expanded', String(open));
   });
+  $('#account-password')?.addEventListener('close', () => { $('#account-password').innerHTML = ''; });
   $('#watch-create-close')?.addEventListener('click', closeWatchCreate);
   $('#watch-create')?.addEventListener('click', (event) => { if (event.target === $('#watch-create')) closeWatchCreate(); });
   $('#watch-create')?.addEventListener('close', () => {

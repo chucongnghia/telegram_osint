@@ -233,7 +233,7 @@ def serve_dashboard(db_path=DEFAULT_DB, port=8765, open_browser=False, host="127
     url = f"http://127.0.0.1:{server.server_port}"
     if app.accounts_enabled is True:
         print(f"Dashboard: {url}")
-        print("Tài khoản và phân quyền đang bật; accounts supersede --share/--share-key: khóa chia sẻ không còn cấp quyền truy cập.")
+        print("Tài khoản và phân quyền đang bật; tài khoản thay thế --share/--share-key: khóa chia sẻ không còn cấp quyền truy cập.")
         if share_key:
             for name in sorted(lan_addresses()):
                 print(f"Dashboard trong LAN: http://{name}:{server.server_port}/")
