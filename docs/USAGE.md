@@ -694,6 +694,65 @@ username được gặp vì `@nhắc` / `link t.me` / `nguồn forward` / `bài 
 | `--record-noun bài\|tin` | cách gọi đơn vị trong câu thống kê, để in lại dữ liệu cũ dùng chữ "tin" |
 | `--compact` / `--full` | in gọn mỗi username một dòng, hoặc in đầy đủ chi tiết (mặc định: gọn khi chỉ có kết quả tìm kiếm, đầy đủ khi có bài để chấm điểm) |
 
+### Hồ sơ vụ việc và gói bằng chứng
+
+`case` gom tin nhắn và nguồn trong database thu thập (schema v10) thành hồ sơ
+có lịch sử. Mở DB bằng CLI sẽ nâng cấp bổ sung, giữ nguyên dữ liệu cũ.
+ID tin và nguồn dưới đây là **ID nội bộ SQLite**, không phải ID Telegram.
+Người thao tác CLI lấy từ `getpass.getuser()`.
+
+```bash
+python3 main.py case new "Vụ việc tháng 12" --description "Phạm vi rà soát"
+python3 main.py case list --status open
+python3 main.py case show 1
+python3 main.py case add 1 --message 42 43
+python3 main.py case add 1 --source 12
+python3 main.py case note 1 "Cần đối chiếu nguồn độc lập"
+python3 main.py case status 1 in_progress
+python3 main.py case remove 1 --message 43
+python3 main.py case export 1
+python3 main.py case export-messages 42 43 --out /duong/dan/ban-giao
+python3 main.py case verify /duong/dan/case-1-20261208T010203123456Z.zip
+```
+
+Thêm `--db FILE` trước hoặc sau lệnh con để chọn DB khác. Trạng thái gồm
+`open`, `in_progress`, `closed`. Tiêu đề tối đa 200 ký tự, mô tả/ghi chú hồ sơ
+tối đa 5000; ghi chú mục tối đa 2000. Thêm nguồn giữ liên kết đến nguồn;
+khi xuất, gói chụp tất cả tin của nguồn còn trong DB lúc đó.
+
+Mặc định ZIP được ghi trong `json_folder/exports/` (0700), tên
+`case-<id>-<UTC timestamp>.zip` hoặc `case-messages-<UTC timestamp>.zip`, quyền
+0600. `--out DIR` đổi thư mục đích cho CLI. Gói chứa `manifest.json`,
+`SHA256SUMS` và các file media theo tên hash: `media/<sha256>.<ext>`.
+Manifest ghi phiên bản định dạng, thời điểm UTC, người xuất, phiên bản analyzer/rubric,
+tên file DB, hồ sơ và lịch sử, nguyên văn tin, metadata nguồn, trạng thái sửa/xóa
+Telegram, heuristic mới nhất, lịch sử Jev/duyệt/phiên bản tin và run/import key.
+File media thiếu được ghi `missing`; symlink và đường dẫn ngoài thư mục media
+của dự án bị từ chối. Tổng media trên 2 GB bị từ chối trừ khi CLI thêm `--allow-large`.
+Manifest giới hạn 64 MB, danh sách checksum 16 MB để xác minh an toàn với bộ nhớ
+có hạn; chia nhỏ bằng `export-messages` nếu hồ sơ vượt các giới hạn này.
+
+Lệnh `case verify FILE` không giải nén: kiểm tra cấu trúc manifest, danh sách
+file, SHA256 từng file và metadata media. Mã thoát 0 khi hợp lệ, 1 khi xác minh
+thất bại (2 khi dùng lệnh sai). Có thể giải nén vào thư mục riêng rồi chạy:
+
+```bash
+sha256sum -c SHA256SUMS
+```
+
+Checksum kiểm tra tính toàn vẹn, không xác nhận tác giả hay tính đúng của nội dung.
+Giữ SHA256 của **toàn bộ ZIP** được lệnh export trả về để đối chiếu qua kênh tin cậy;
+SHA256 này còn được ghi vào lịch sử hồ sơ. Sự kiện xuất hiện tại không nằm trong
+chính gói đó (hash ZIP chỉ có sau khi ghi xong), nhưng có trong lần xuất tiếp theo.
+
+Xóa tin/nguồn hoặc purge vẫn xóa nội dung theo chính sách riêng tư. Hồ sơ giữ
+tombstone và sự kiện `item_source_deleted` chỉ chứa ID; không chép nội dung tin
+vào bảng hồ sơ. Ghi chú do người dùng tự viết được giữ. ZIP, backup và JSON đã
+xuất trước đó là bản sao độc lập, cần quản lý/xóa riêng.
+
+**Gói bằng chứng chứa dữ liệu cá nhân:** lưu trữ và chuyển giao an toàn, giới hạn
+người nhận; quyền 0600 không mã hóa file ZIP.
+
 ### Xóa dữ liệu (không thể hoàn tác)
 
 ```bash

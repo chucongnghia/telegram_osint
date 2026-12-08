@@ -92,6 +92,7 @@ from .dashboard_core.common import (
 )
 from .dashboard_core.jobs import JobStore as JobStore, JobsMixin
 from .dashboard_core.job_builder import JobBuilderMixin
+from .dashboard_core.cases import CasesMixin
 from .dashboard_core.database import DatabaseMixin
 from .dashboard_core.queries import QueriesMixin
 from .dashboard_core.media import (
@@ -196,7 +197,7 @@ def _api_credentials() -> tuple[int | None, str | None]:
 
 
 class DashboardApp(JobsMixin, JobBuilderMixin, MediaMixin, QueriesMixin, AccountsMixin,
-                   DatabaseMixin, WatchesMixin, SettingsMixin, HttpMixin):
+                   CasesMixin, DatabaseMixin, WatchesMixin, SettingsMixin, HttpMixin):
     def __init__(self, db_path=DEFAULT_DB, share_key=None):
         self.db_path = Path(db_path).expanduser().absolute()
         self._share_key = share_key

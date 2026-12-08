@@ -24,6 +24,7 @@ from .paths import DATA_DIR
 from .video_schema import VIDEO_SCHEMA
 from .image_schema import IMAGE_SCHEMA
 from . import reviews
+from .cases import CASE_SCHEMA, CasesMixin
 
 if TYPE_CHECKING:
     from .collection_jev import CollectionJev
@@ -36,7 +37,7 @@ class StorageConfig:
     jev: CollectionJev | None
 
 
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 10
 APPLICATION_ID = 0x54475343  # TGSC; never mistake a Telethon session for app data
 DEFAULT_DB = DATA_DIR / "telegram.sqlite3"
 _config: StorageConfig | None = None
@@ -164,7 +165,7 @@ CREATE TABLE IF NOT EXISTS invite_links (
 CREATE INDEX IF NOT EXISTS idx_messages_time ON messages(posted_at);
 CREATE INDEX IF NOT EXISTS idx_analyses_score ON analyses(score);
 CREATE INDEX IF NOT EXISTS idx_entities_username ON entities(username COLLATE NOCASE);
-""" + CLASSIFICATION_SCHEMA + VIDEO_SCHEMA + IMAGE_SCHEMA + IDENTITY_AUDIT_SCHEMA + MESSAGE_VERSIONS_SCHEMA + reviews.REVIEW_SCHEMA
+""" + CLASSIFICATION_SCHEMA + VIDEO_SCHEMA + IMAGE_SCHEMA + IDENTITY_AUDIT_SCHEMA + MESSAGE_VERSIONS_SCHEMA + reviews.REVIEW_SCHEMA + CASE_SCHEMA
 
 
 def now() -> str:
@@ -264,7 +265,7 @@ def persist_payload(payload: dict | list, source: str = "", *, classify: bool = 
     return run_id
 
 
-class Database:
+class Database(CasesMixin):
     def __init__(self, path: str | Path = DEFAULT_DB, *, readonly: bool = False):
         self.path = str(path)
         self.conn: sqlite3.Connection | None = None
@@ -293,7 +294,7 @@ class Database:
             self.conn.execute("PRAGMA foreign_keys=ON")
             version = self.conn.execute("PRAGMA user_version").fetchone()[0]
             app_id = self.conn.execute("PRAGMA application_id").fetchone()[0]
-            if version not in (0, 1, 2, 3, 4, 5, 6, 7, 8, SCHEMA_VERSION):
+            if version not in (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, SCHEMA_VERSION):
                 raise ValueError(f"Schema version {version} chưa được hỗ trợ (cần {SCHEMA_VERSION})")
             if version != 0 and app_id != APPLICATION_ID:
                 raise ValueError("Database không thuộc ứng dụng Telegram scanner")
@@ -304,13 +305,13 @@ class Database:
                 if existing:
                     raise ValueError("Không khởi tạo trên database không thuộc ứng dụng (ví dụ session Telethon)")
                 self.conn.executescript("BEGIN IMMEDIATE;\n" + SCHEMA)
-            if version in (1, 2, 3, 4, 5, 6, 7):
+            if version in (1, 2, 3, 4, 5, 6, 7, 8, 9):
                 # Additive migration: no historical runs/scores/evidence are rewritten.
                 additions = (((CLASSIFICATION_SCHEMA if version == 1 else "") +
                               (VIDEO_SCHEMA if version < 3 else "") +
                               (IMAGE_SCHEMA if version < 4 else "") +
                               IDENTITY_AUDIT_SCHEMA + MESSAGE_VERSIONS_SCHEMA)
-                             if version < 7 else "") + reviews.REVIEW_SCHEMA
+                             if version < 7 else "") + reviews.REVIEW_SCHEMA + CASE_SCHEMA
                 backfill = """
                     INSERT INTO entity_alias_history
                         (namespace,username,entity_id,telegram_id,first_seen,last_seen)
@@ -541,6 +542,12 @@ class Database:
                               (dest, msg["id"]))
             self.conn.execute("UPDATE message_reviews SET message_row_id=? WHERE message_row_id=?",
                               (dest, msg["id"]))
+            # Identity promotion keeps case links live. If both canonical and
+            # provisional rows are already in one case, retain the second item's
+            # note as a tombstone rather than violating its message uniqueness.
+            self.conn.execute("""UPDATE case_items SET message_row_id=? WHERE message_row_id=?
+                AND case_id NOT IN (SELECT case_id FROM case_items WHERE message_row_id=?)""",
+                (dest, msg["id"], dest))
             self.conn.execute("DELETE FROM messages WHERE id=?", (msg["id"],))
         for table, fields in (
             ("profile_snapshots", "fetched_at, profile_json"),
@@ -557,6 +564,7 @@ class Database:
         self.conn.execute("UPDATE entity_alias_history SET entity_id=?,telegram_id=? WHERE entity_id=?",
                           (new, target["telegram_id"], old))
         self.conn.execute("UPDATE entity_merges SET new_entity_id=? WHERE new_entity_id=?", (new, old))
+        self.conn.execute("UPDATE case_items SET entity_id=? WHERE entity_id=?", (new, old))
         log(moved, merged, details)
         self.conn.execute("DELETE FROM entities WHERE id=?", (old,))
 

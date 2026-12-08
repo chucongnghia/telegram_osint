@@ -56,3 +56,6 @@ json_folder/video-*.json
 /json_folder/dashboard_*.json
 json_folder/eval_*.jsonl
 json_folder/eval_*.json
+
+# Evidence exports contain verbatim messages and personal data.
+/json_folder/exports/

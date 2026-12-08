@@ -172,7 +172,7 @@ class TestDatabase(unittest.TestCase):
         self.assertIsNone(row['deleted_at'])
         self.assertIsNone(row['edited_at'])
         self.assertEqual([tuple(r) for r in self.db.conn.execute('SELECT * FROM runs')], before)
-        self.assertEqual(self.db.conn.execute('PRAGMA user_version').fetchone()[0], 9)
+        self.assertEqual(self.db.conn.execute('PRAGMA user_version').fetchone()[0], storage.SCHEMA_VERSION)
         self.db.save_payload({'posts': [post(text='new v9 text', edited_at='2026-12-08T00:00:00+00:00')]})
         self.assertEqual(self.db.conn.execute('SELECT edited_at FROM messages').fetchone()[0], '2026-12-08T00:00:00+00:00')
         self.assertEqual(self.db.message_versions(row['id'])[0]['text'], 'original v8 text')

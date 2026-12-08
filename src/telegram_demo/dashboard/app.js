@@ -1,3 +1,4 @@
+import { caseAction, renderCases } from './js/cases.js';
 import { accountAction, renderIdentity } from './js/accounts.js';
 import { actionAllowed, applyPermissions } from './js/common.js';
 import { handleReviewKeydown, openReview, refreshReviewBadge, rememberReviewer, renderReviews, reviewFilter } from './js/reviews.js';
@@ -96,7 +97,7 @@ export async function loadView({ quiet = false } = {}) {
   if (!quiet) root.innerHTML = '<div class="section-stack" role="status" aria-label="Đang tải dữ liệu"><div class="skeleton" style="height:140px"></div><div class="skeleton" style="height:320px"></div></div>';
   try {
     if (!state.bootstrap) await bootstrap();
-    const renderers = { overview: renderOverview, reviews: renderReviews, messages: renderMessages, sources: renderSources, collection: renderCollection, profiles: renderProfiles, video: renderVideo, image: renderImage, jobs: renderJobs, settings: renderSettings };
+    const renderers = { overview: renderOverview, cases: renderCases, reviews: renderReviews, messages: renderMessages, sources: renderSources, collection: renderCollection, profiles: renderProfiles, video: renderVideo, image: renderImage, jobs: renderJobs, settings: renderSettings };
     const html = await renderers[state.view](signal);
     if (state.view !== 'reviews') await refreshReviewBadge(signal);
     if (revision !== state.revision) return;
@@ -141,6 +142,7 @@ async function handleAction(event) {
   try {
     if (!actionAllowed(action)) { toast('Tài khoản không đủ quyền.', true); return; }
     if (await accountAction(action, target)) return;
+    if (await caseAction(action, target)) return;
     if (Object.hasOwn(VIEWS, action)) { await navigate(action); return; }
     if (action === 'review-open') { await openReview(target.dataset.id, target); return; }
     if (action === 'review-status') { await reviewFilter(target.dataset.status); return; }

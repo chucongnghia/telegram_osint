@@ -43,7 +43,7 @@ hoạt động cuối cùng.
 | Vai trò | Quyền |
 | --- | --- |
 | `viewer` | Xem dữ liệu qua GET và xem media; không thay đổi dữ liệu. |
-| `reviewer` | Quyền viewer và POST `/api/review`; tên người duyệt lấy từ tài khoản đăng nhập. |
+| `reviewer` | Quyền viewer, POST `/api/review`, tạo/sửa hồ sơ và xuất/tải gói bằng chứng; danh tính lấy từ tài khoản đăng nhập. |
 | `admin` | Toàn bộ quyền: tác vụ, cấu hình/khóa, xóa dữ liệu, theo dõi, sao lưu và quản lý tài khoản/audit. |
 
 Mật khẩu lưu bằng scrypt với salt ngẫu nhiên, không lưu mật khẩu gốc.
@@ -289,3 +289,47 @@ API list/detail/queue trả `deleted_at`, `edited_at`, `versions_count`; detail 
 hỗ trợ phân trang và `ids_only=1`. Dashboard vẫn đọc DB cũ ở chế độ chỉ đọc:
 cột chưa có trả `null`, lịch sử chưa có trả danh sách rỗng. Nâng cấp ghi bằng
 `python3 main.py db init`; không cần nâng cấp để xem DB cũ.
+
+## Hồ sơ vụ việc và gói bằng chứng
+
+Mở **Hồ sơ** ở thanh bên để lọc theo trạng thái, tạo hồ sơ hoặc xem chi tiết.
+Reviewer/admin có thể sửa tiêu đề và mô tả, đổi trạng thái, thêm ghi chú,
+gỡ mục và **Xuất gói bằng chứng**. Trong chi tiết tin nhắn và bảng **Duyệt**,
+chọn **Thêm vào hồ sơ**, chọn hồ sơ hiện có hoặc nhập tiêu đề để tạo mới.
+Mục đã sửa/xóa trên Telegram có badge; dữ liệu đã xóa khỏi DB còn tombstone
+và sự kiện chỉ chứa ID. Hồ sơ không ngăn xóa dữ liệu riêng tư hoặc purge.
+
+Sau khi xuất, màn hình hiện SHA256 toàn bộ ZIP và liên kết tải xuống.
+ZIP nằm trong `json_folder/exports/` (thư mục 0700, file 0600). Dashboard
+chỉ cho reviewer/admin xuất và tải, chỉ nhận tên file ZIP đúng mẫu trong
+thư mục đó; không nhận thư mục đích hoặc `allow_large`. Dùng CLI
+`case export ID --allow-large` nếu media vượt 2 GB. Gói chứa dữ liệu cá nhân:
+lưu trữ/chuyển giao an toàn, giới hạn người nhận; ZIP không được mã hóa.
+
+API đọc: GET `/api/cases?db=NAME&status=open` (status tùy chọn), GET
+`/api/cases/ID?db=NAME`. Viewer được đọc hồ sơ và lịch sử.
+API ghi (reviewer/admin, JSON và `X-Dashboard-Token`, luôn kèm `db`):
+
+| Route POST | Các trường ngoài `db` |
+|---|---|
+| `/api/cases` | `title`, tùy chọn `description` |
+| `/api/cases/ID/update` | `title` và/hoặc `description` |
+| `/api/cases/ID/status` | `status`: `open`, `in_progress`, `closed` |
+| `/api/cases/ID/add-item` | `message_row_id` hoặc `entity_id`, tùy chọn `note` |
+| `/api/cases/ID/remove-item` | `message_row_id` hoặc `item_id` (gỡ cả tombstone/nguồn) |
+| `/api/cases/ID/note` | `body` (tối đa 5000 ký tự) |
+| `/api/cases/ID/export` | Không thêm trường; trả `sha256`, `download_url` |
+
+GET/HEAD `/api/cases/download/case-ID-TIMESTAMP.zip` yêu cầu cùng quyền xuất,
+trả `application/zip`, `Content-Disposition: attachment`. Danh tính ghi nhận
+lấy từ tài khoản đăng nhập; chế độ cục bộ chưa bật tài khoản dùng tên OS user.
+Mọi thay đổi và xuất có audit `case_*` chỉ chứa ID và SHA256 khi xuất,
+không chứa tiêu đề, mô tả, văn bản hay ghi chú.
+DB cũ được đọc mà không tự nâng cấp; nếu chưa có bảng hồ sơ, API báo cần
+nâng cấp bằng CLI, ví dụ `python3 main.py case list --db data/telegram.sqlite3`.
+
+Xác minh bằng `python3 main.py case verify FILE.zip`, hoặc sau khi giải nén
+vào thư mục riêng chạy `sha256sum -c SHA256SUMS`. Đối chiếu thêm SHA256 toàn bộ
+ZIP qua kênh tin cậy. Checksum không phải chữ ký xác nhận tác giả.
+Xem [USAGE.md — Hồ sơ vụ việc và gói bằng chứng](USAGE.md#hồ-sơ-vụ-việc-và-gói-bằng-chứng)
+để biết nội dung manifest, lịch sử và giới hạn media.

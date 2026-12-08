@@ -163,6 +163,7 @@ const context = vm.createContext({
 // Remove module declaration keywords only in the isolated copy. Production source is unchanged.
 vm.runInContext(source.replace(/^export (?=(?:async )?function|const|let|class)/gm, '') + `
   globalThis.clientTest = {
+    renderCases, caseItemMarkup, caseAction, caseForm,
     renderReviews, reviewCards, reviewForm, openReview, saveReview, handleReviewKeydown, rememberReviewer, reviewerName,
     accountsEnabled, canAdmin, canReview, actionAllowed, formAllowed, applyPermissions, adminSection, renderIdentity, logout, openPasswordDialog, accountForm,
     state, api, showPageError, telegramBadges, messageVersions, reviewChip, renderOverview, renderMessages, renderSources,
@@ -2436,3 +2437,78 @@ console.log('All dashboard client contract tests passed.');
   client.state.params = params;
 }
 console.log('PASS Telegram edit/delete badges, escaped versions, stale reviews and status-filter selection');
+
+// Cases use the existing drawers and permission system; every private field is escaped.
+{
+  const savedFetch = context.fetch;
+  const savedBootstrap = client.state.bootstrap;
+  const savedView = client.state.view, savedParams = client.state.params;
+  const detail = { id: 1, title: hostile, description: hostile, status: 'in_progress', created_by: hostile,
+    created_at: '2026-12-08T01:00:00Z', items: [
+      { id: 5, message_row_id: 101, message_id: '17', source_title: hostile, note: hostile,
+        edited_at: '2026-12-08', deleted_at: '2026-12-08' },
+      { id: 6, removed_message_id: hostile, message_row_id: null, entity_id: null },
+    ], events: [{ action: 'note_added', actor: hostile, at: '2026-12-08', detail: { body: hostile } },
+      { action: 'item_source_deleted', actor: 'system', at: '2026-12-08', detail: { item_id: 6 } }] };
+  const caseRequests = [];
+  const digest = 'a'.repeat(64), download = '/api/cases/download/case-1-20261208T010203123456Z.zip';
+  context.fetch = async (url, options) => {
+    const path = new URL(url).pathname;
+    if (!path.startsWith('/api/cases')) return savedFetch(url, options);
+    caseRequests.push({ url: new URL(url), options, body: options.body ? JSON.parse(options.body) : null });
+    const payload = options.method === 'POST' ? path.endsWith('/export') ? { sha256: digest, download_url: download } : { id: 2 }
+      : path === '/api/cases' ? { items: [{ ...detail, item_count: 2 }] } : detail;
+    return { ok: true, status: 200, json: async () => payload };
+  };
+  client.state.bootstrap = { ...savedBootstrap, accounts_enabled: true };
+  client.state.me = { username: 'reviewer', role: 'reviewer' };
+  client.state.view = 'cases'; client.state.params = new URLSearchParams('status=in_progress');
+  const casesList = await client.renderCases();
+  assert(casesList.includes('Hồ sơ vụ việc') && casesList.includes('Tạo hồ sơ'));
+  assert(casesList.includes('value="in_progress" selected'));
+  assert(!casesList.includes(hostile) && casesList.includes('&lt;'));
+  assert.equal(caseRequests.at(-1).url.searchParams.get('status'), 'in_progress');
+  client.state.params = new URLSearchParams('id=1');
+  const casesDetail = await client.renderCases();
+  assert(casesDetail.includes('Lịch sử hồ sơ') && casesDetail.includes('Xuất gói bằng chứng'));
+  assert(casesDetail.includes('Đã chỉnh sửa') && casesDetail.includes('Đã bị xóa trên Telegram'));
+  assert(casesDetail.includes('Dữ liệu gốc đã xóa') && casesDetail.includes('Dữ liệu gốc đã bị xóa'));
+  assert(!casesDetail.includes(hostile));
+  client.state.me = { username: 'viewer', role: 'viewer' };
+  const viewerDetail = await client.renderCases();
+  assert(!viewerDetail.includes('data-form="case-note"'));
+  assert(!viewerDetail.includes('data-action="case-export"'));
+  assert(!client.actionAllowed('case-pick') && !client.formAllowed('case-new'));
+  assert(client.actionAllowed('case-open') && client.formAllowed('cases-filter'));
+  const beforeViewer = caseRequests.length;
+  await client.caseAction('case-export', { dataset: { id: '1' } });
+  assert.equal(caseRequests.length, beforeViewer);
+  client.state.me = { username: 'reviewer', role: 'reviewer' };
+  const target = element(); target.dataset.id = '1';
+  await client.caseAction('case-export', target);
+  assert(document.querySelector('#case-export-result').innerHTML.includes(digest));
+  assert(document.querySelector('#case-export-result').innerHTML.includes(download));
+  assert.equal(caseRequests.at(-1).options.headers['X-Dashboard-Token'], client.state.bootstrap.token);
+  assert.equal(caseRequests.at(-1).body.db, client.state.db);
+  const picker = element(); picker.dataset = { id: '101' };
+  await client.caseAction('case-pick', picker);
+  assert(document.querySelector('#drawer').open);
+  assert(document.querySelector('#drawer-content').innerHTML.includes('Tạo hồ sơ mới'));
+  assert(!document.querySelector('#drawer-content').innerHTML.includes(hostile));
+  const form = element(); form.dataset = { form: 'case-pick', messageId: '101', db: client.state.db };
+  await client.caseForm(form, { title: 'new case', case_id: '', note: hostile });
+  const writes = caseRequests.filter(request => request.options.method === 'POST');
+  assert.equal(writes.at(-2).url.pathname, '/api/cases');
+  assert.equal(writes.at(-1).url.pathname, '/api/cases/2/add-item');
+  assert.equal(writes.at(-1).body.message_row_id, 101);
+  assert.equal(writes.at(-1).body.note, hostile);
+  assert.equal(Object.hasOwn(writes.at(-1).body, 'actor'), false);
+  assert.equal(location.hash, '#cases?id=2');
+  const stale = element(); stale.dataset = { form: 'case-new', db: 'other.sqlite3' };
+  const beforeStale = caseRequests.length;
+  await client.caseForm(stale, { title: 'stale' });
+  assert.equal(caseRequests.length, beforeStale);
+  context.fetch = savedFetch;
+  client.state.bootstrap = savedBootstrap; client.state.view = savedView; client.state.params = savedParams;
+}
+console.log('PASS cases list/detail, escaped notes/tombstones, status filters, reviewer roles, export SHA256/download, picker creation and stale database forms');

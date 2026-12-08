@@ -28,6 +28,9 @@ ROUTE_ROLES = (
     ("GET", r"/api/messages/[1-9][0-9]{0,12}", "viewer"),
     ("GET", r"/api/(?:audit|users)", "admin"),
     ("POST", r"/logout", "viewer"),
+    ("GET", r"/api/cases(?:/[1-9][0-9]*)?", "viewer"),
+    ("GET", r"/api/cases/download/[^/]+", "reviewer"),
+    ("POST", r"/api/cases(?:/[1-9][0-9]*/(?:update|status|add-item|remove-item|note|export))?", "reviewer"),
     ("POST", r"/api/review", "reviewer"),
     ("POST", r"/api/(?:settings|watches|jobs|delete-source|delete-message|users)", "admin"),
     ("POST", r"/api/watches/[a-f0-9]{32}/(?:pause|resume|delete)", "admin"),
@@ -221,9 +224,38 @@ class HttpMixin:
                     with app.read_db(q.get("db")) as conn:
                         result = app.message_media(conn, int(q["id"]), kind=q.get("kind"))
                     self._audited_reply(result, "media_access", q["id"], {"kind": result["kind"]})
+                elif route.startswith('/api/cases/download/'):
+                    from ..evidence import EXPORT_PATTERN
+                    from ..private_io import private_directory
+                    import stat
+                    name = route.rsplit('/', 1)[1]
+                    if q or not EXPORT_PATTERN.fullmatch(name):
+                        raise DashboardError('Tên gói không hợp lệ.', 'not_found', 404)
+                    try:
+                        with private_directory(ds.JSON_DIR / 'exports') as fd:
+                            descriptor = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+                            with os.fdopen(descriptor, 'rb') as stream:
+                                info = os.fstat(stream.fileno())
+                                if not stat.S_ISREG(info.st_mode):
+                                    raise DashboardError('Không tìm thấy gói.', 'not_found', 404)
+                                self._headers(200, 'application/zip', info.st_size,
+                                    {'Content-Disposition': f'attachment; filename="{name}"'})
+                                if self.command != 'HEAD':
+                                    while chunk := stream.read(65536):
+                                        self.wfile.write(chunk)
+                    except OSError:
+                        raise DashboardError('Không tìm thấy gói.', 'not_found', 404) from None
                 elif route.startswith("/api/"):
                     with app.read_db(q.pop("db", None)) as conn:
-                        if route == "/api/overview":
+                        if route == '/api/cases':
+                            if set(q) - {'status'}:
+                                raise DashboardError('Chỉ nhận bộ lọc trạng thái.')
+                            result = app.cases_read(conn, status=q.get('status'))
+                        elif re.fullmatch(r'/api/cases/[1-9][0-9]*', route):
+                            if q:
+                                raise DashboardError('Chi tiết hồ sơ không nhận bộ lọc.')
+                            result = app.cases_read(conn, int(route.rsplit('/', 1)[1]))
+                        elif route == "/api/overview":
                             result = app.overview(conn)
                         elif route == '/api/reviews':
                             if set(q) - {'status', 'source', 'min_score', 'order', 'limit', 'offset'}:
@@ -323,7 +355,11 @@ class HttpMixin:
                     data = json.loads(raw, object_pairs_hook=pairs, parse_constant=lambda _: (_ for _ in ()).throw(ValueError()))
                 except (ValueError, UnicodeError, RecursionError):
                     raise DashboardError("JSON không hợp lệ.") from None
-                if route == "/api/settings":
+                if route == '/api/cases':
+                    self._reply(app.case_mutation(None, 'create', data, self))
+                elif re.fullmatch(r'/api/cases/[1-9][0-9]*/(?:update|status|add-item|remove-item|note|export)', route):
+                    self._reply(app.case_mutation(int(route.split('/')[3]), route.rsplit('/', 1)[1], data, self))
+                elif route == "/api/settings":
                     self._audited_reply(app.settings(data),
                                         "alert_config_change" if isinstance(data, dict) and set(data) == {"alerts"} else "settings_change",
                                         "", {"keys": sorted(data["alerts"]) if isinstance(data, dict) and isinstance(data.get("alerts"), dict) else sorted(data)})
