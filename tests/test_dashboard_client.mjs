@@ -154,7 +154,7 @@ const context = vm.createContext({
         : key === 'delete-message'
           ? { deleted: { message_id: 9, entity_id: 1, messages: 1, classifications: 1 }, stats: {} }
           : { job: { id: 'new-job', status: 'queued', kind: 'collect' } })
-      : selectAll ? { ids: [1, 7, 8], total: 3, truncated: false } : fixtures[key];
+      : selectAll ? { ids: [1, 7, 8], total: 3, truncated: false } : key === 'spread' && pathname.includes('/searches') ? (pathname.endsWith('/searches') ? fixtures.contentSearches : fixtures.contentSearchDetail) : fixtures[key];
     return {
       ok: responseStatus === 200, status: responseStatus,
       json: async () => responseStatus === 200 ? payload : { error: responseError, code: 'fixture_error' },
@@ -165,6 +165,7 @@ const context = vm.createContext({
 vm.runInContext(source.replace(/^export (?=(?:async )?function|const|let|class)/gm, '') + `
   globalThis.clientTest = {
     renderHealth, maintenanceForm, healthAction,
+    pollJobs, openMessage, contentSearchForm, contentSearchHits, contentSearchError, contentSearchQuota, renderContentSearch, submitContentSearch, contentSearchAction,
     renderSpread, clusterMarkup, spreadTimeline, graphMarkup, spreadAction, spreadForm,
     renderCases, caseItemMarkup, caseAction, caseForm,
     renderReviews, reviewCards, reviewForm, openReview, saveReview, handleReviewKeydown, rememberReviewer, reviewerName,
@@ -2738,3 +2739,82 @@ console.log('PASS trends SVG, zero states, accessible tables, escaping, search c
   client.state.bootstrap = saved.bootstrap; location.hash = saved.hash;
 }
 console.log('PASS admin health checks, escaped logs, visible policy instructions, typed shared forms, CSRF and maintenance actions');
+
+
+// Content discovery uses explicit public-quota consent, typed jobs and escaped source leads.
+{
+  const saved = { view: client.state.view, params: client.state.params, db: client.state.db, me: client.state.me, message: fixtures.messages, jobs: client.state.jobs };
+  client.state.me = { role: 'admin' }; client.state.db = 'fixture.db'; client.state.view = 'spread';
+  client.state.params = new URLSearchParams({ view: 'search', message: '9' });
+  fixtures.messages = { message: { id: 9, text: hostile } };
+  const hit = { id: 6, peer_type: 'channel', telegram_id: 20, title: hostile, username: 'copy',
+    similarity: 'exact', containment: 1, is_broadcast: true, scopes: ['joined', 'public'], posted_at: '2026-12-01T00:00:00Z',
+    same_sender: true, same_sender_basis: 'telegram_id', is_forward: true, snippet: hostile + ' text '.repeat(100),
+    url: 'https://t.me/copy/2', saved: true, saved_message_row_id: 12, entity_id: 2, collected_source: false };
+  const search = { id: 5, message_row_id: 9, status: 'partial', created_at: '2026-12-01T00:00:00Z',
+    exact_count: 1, near_count: 0, partial_count: 0, queries: [hostile], public_quota: { remains: 0, total_daily: 10, wait_till: '2026-12-02T00:00:00Z' },
+    error_code: 'public_quota_exhausted', stats: { errors: { public: { code: 'public_quota_exhausted' } } } };
+  fixtures.contentSearches = { supported: true, searches: [search] };
+  fixtures.contentSearchDetail = { supported: true, search, hits: [hit] };
+  let html = await client.renderSpread();
+  assert(html.includes('Tìm ngoài nguồn đã thu thập') && html.includes('data-form="content-search"'), 'search view exposes the admin form');
+  assert(html.includes('name="save" checked') && html.includes('name="joined" checked'), 'saving and joined scope default on');
+  assert(html.includes('name="public"') && !html.includes('name="public" checked'), 'public quota starts unchecked');
+  assert(html.includes('maxlength="200"') && html.includes('max="200"'), 'form bounds custom query and raw results');
+  assert(!html.includes(hostile) && html.includes('&lt;script'), 'original excerpt, queries, titles and snippets are escaped');
+  assert(!html.includes(' text '.repeat(100)) && !html.includes('class="hint"'), 'bounded snippets and visible muted guidance');
+  for (const label of ['Trùng khớp', 'Chưa thu thập', 'Kênh công khai', 'Đã tham gia', 'Cùng người gửi', 'cùng tài khoản', 'Chuyển tiếp', 'Mở trên Telegram', 'Xem tin đã lưu', 'Thu thập nguồn này', '0/10', 'Đã hết lượt']) assert(html.includes(label), label);
+  assert(client.contentSearchHits([{ ...hit, similarity: 'partial', containment: .62, same_sender_basis: 'display_name', collected_source: true }]).includes('Một phần 62%'), 'partial badge carries coverage');
+  assert(client.contentSearchHits([{ ...hit, same_sender_basis: 'display_name' }]).includes('trùng tên hiển thị'), 'name matches are distinct from account matches');
+  assert(!client.contentSearchHits([{ ...hit, saved: false, url: 'javascript:bad' }]).includes('Mở trên Telegram'), 'unsafe source links have no action');
+  assert(client.contentSearchError({ code: 'flood_wait', seconds: 91 }).includes('91 giây'), 'flood waits explain retry time');
+  assert(client.contentSearchError('session_unauthorized').includes('chưa đăng nhập'), 'session failures have useful copy');
+  assert(client.contentSearchError({ code: 'telegram_error', rpc: 'PREMIUM_ACCOUNT_REQUIRED' }).includes('Premium'), 'premium-only public search is explained');
+  assert(client.contentSearchError({ code: 'telegram_error', rpc: 'CHANNEL_PRIVATE' }).includes('(CHANNEL_PRIVATE)'), 'Telegram error names stay visible');
+  assert(!client.contentSearchError({ code: 'telegram_error', rpc: '<img src=x>' }).includes('<img'), 'only RPC-shaped names are shown');
+  assert(client.clusterMarkup({ ...cluster, timeline: [{ message_row_id: 3 }] }).includes('data-action="content-search-open" data-id="3"'), 'cluster search uses earliest timeline message');
+  await client.openMessage(9, element());
+  assert(nodes.get('#drawer-content').innerHTML.includes('Tìm nơi khác có tin này'), 'message detail opens discovery');
+  client.state.view = 'spread';
+  await client.contentSearchAction('content-search-collect', { dataset: { id: '6' } });
+  assert.equal(client.state.sourceCollect.handle, '@copy', 'known entity uses source collection dialog');
+  client.state.contentSearch.detail.hits = [{ ...hit, entity_id: null, username: '', peer_type: 'chat', telegram_id: 30 }];
+  await client.contentSearchAction('content-search-collect', { dataset: { id: '6' } });
+  assert.equal(location.hash, '#collection?tab=selected&source=-30', 'unknown basic chat prefills selected-source form with marked ID');
+  client.state.params = new URLSearchParams({ view: 'search', message: '9', search: '5' });
+  location.hash = '#spread?view=search&message=9&search=5';
+  client.state.view = 'spread';
+  const form = element(); form.dataset = { form: 'content-search', db: 'fixture.db' };
+  confirmed = false;
+  const before = requests.length;
+  await client.submitContentSearch(form, { message_id: 9, joined: false, public: true, save: true, limit: 50 });
+  assert.equal(requests.length, before, 'declining public consent submits no job');
+  confirmed = true;
+  await client.submitContentSearch(form, { message_id: 9, joined: true, public: true, save: true, limit: 50, query: ' nghiên cứu ' });
+  const sent = JSON.parse(requests.findLast(r => r.options.method === 'POST' && r.url.pathname === '/api/jobs').options.body);
+  assert.equal(sent.kind, 'content_search');
+  assert.deepEqual(sent.params, { message_id: 9, scopes: ['joined', 'public'], limit: 50, save: true, query: 'nghiên cứu', public_consent: true });
+  client.state.params = new URLSearchParams({ view: 'search', message: '9', search: '5' });
+  location.hash = '#spread?view=search&message=9&search=5';
+  client.state.view = 'spread';
+  client.state.jobs = [{ id: 'new-job', status: 'queued', kind: 'content_search', params: { db: 'fixture.db', message_id: 9 } }];
+  const previousJobsFixture = fixtures.jobs;
+  fixtures.jobs = { items: [{ ...client.state.jobs[0], status: 'failed' }] };
+  await client.pollJobs();
+  assert(!location.hash.includes('search=5') && client.state.contentSearchJob === null, 'finished search reloads latest result instead of the selected old search');
+  fixtures.jobs = previousJobsFixture;
+  client.state.me = { role: 'viewer' };
+  assert(!client.formAllowed('content-search') && !client.actionAllowed('content-search-open'), 'Telegram use is admin only');
+  assert(!client.contentSearchForm().includes('<form') && !client.contentSearchHits([hit]).includes('content-search-collect'), 'viewer can read hits without admin controls');
+  fixtures.contentSearches = { supported: false };
+  client.state.params = new URLSearchParams({ view: 'search' });
+  const legacyViewer = await client.renderSpread();
+  assert(legacyViewer.includes('trước v12') && legacyViewer.includes('Quản trị viên chạy lượt tìm đầu tiên') && !legacyViewer.includes('data-form="content-search"'), 'older schema is explained to viewers');
+  client.state.me = { role: 'admin' };
+  const legacyAdmin = await client.renderSpread();
+  assert(legacyAdmin.includes('Lượt tìm đầu tiên sẽ tự nâng cấp') && legacyAdmin.includes('data-form="content-search"'), 'admins can start the first search, which upgrades an older schema');
+  client.state.view = saved.view; client.state.params = saved.params; client.state.db = saved.db; client.state.me = saved.me; client.state.jobs = saved.jobs; fixtures.messages = saved.message;
+  client.state.contentSearchJob = null;
+  client.stopPoll();
+}
+console.log('PASS content search forms, quota consent, escaped hits, badges, source actions, message/cluster entry points and roles');

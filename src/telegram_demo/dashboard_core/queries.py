@@ -51,6 +51,24 @@ class QueriesMixin:
             raise DashboardError(str(exc)) from None
 
     @staticmethod
+    def content_searches(conn, params, search_id=None):
+        from .. import content_search
+        if set(params) - ({'message_id', 'limit'} if search_id is None else set()):
+            raise DashboardError('Tham số tìm nội dung không hợp lệ.')
+        try:
+            args = {key: int(value) for key, value in params.items()}
+            if args.get('message_id', 1) < 1:
+                raise ValueError('message_id phải là số nguyên dương')
+            result = content_search.searches(conn, search_id=search_id, **args)
+            if result['supported'] and search_id is not None and result['search'] is None:
+                raise DashboardError('Không tìm thấy lượt tìm.', 'not_found', 404)
+            return result
+        except DashboardError:
+            raise
+        except (TypeError, ValueError) as exc:
+            raise DashboardError(str(exc)) from None
+
+    @staticmethod
     def _tables(conn):
         return {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
 

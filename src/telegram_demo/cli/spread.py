@@ -1,13 +1,15 @@
-"""Read-only, source-level propagation analysis."""
+"""Source propagation views and read-only Telegram content discovery."""
 import argparse
+import asyncio
 from contextlib import closing
 import json
 import os
 from pathlib import Path
 import sqlite3
+import sys
 
-from .. import propagation
-from ..storage import APPLICATION_ID, DEFAULT_DB
+from .. import propagation, content_search
+from ..storage import APPLICATION_ID, DEFAULT_DB, Database
 
 
 def main(argv=None):
@@ -24,7 +26,27 @@ def main(argv=None):
         sub.add_argument('--max-hamming', type=int, default=3)
         sub.add_argument('--limit', type=int, default=50)
         sub.add_argument('--json', action='store_true')
+    sub = commands.add_parser('search', help='Tìm nơi khác có cùng tin')
+    sub.add_argument('--db', default=argparse.SUPPRESS)
+    sub.add_argument('--message', type=int, required=True)
+    sub.add_argument('--scope', action='append', choices=('joined', 'public'))
+    sub.add_argument('--limit', type=int, default=50)
+    sub.add_argument('--query')
+    sub.add_argument('--since')
+    sub.add_argument('--until')
+    sub.add_argument('--save', action=argparse.BooleanOptionalAction, default=True)
+    sub.add_argument('--session', default='')
+    sub.add_argument('--json', action='store_true')
+    sub = commands.add_parser('quota', help='Xem lượt tìm kênh công khai miễn phí')
+    sub.add_argument('--session', default='')
+    sub.add_argument('--json', action='store_true')
     args = parser.parse_args(argv)
+    if args.view in ('search', 'quota'):
+        try:
+            return asyncio.run(_telegram_command(args))
+        except (ValueError, OSError, sqlite3.Error) as exc:
+            print(str(exc), file=sys.stderr)
+            return 1
     try:
         with closing(sqlite3.connect(Path(args.db).expanduser().resolve().as_uri() + '?mode=ro', uri=True)) as conn:
             conn.row_factory = sqlite3.Row
@@ -53,3 +75,77 @@ def main(argv=None):
         return 0
     except (ValueError, OSError, sqlite3.Error) as exc:
         parser.error(str(exc))
+
+
+ERRORS = {
+    'client_unavailable': 'Thiếu Telethon. Chạy bằng .venv-api/bin/python main.py spread …',
+    'session_unauthorized': 'Phiên chưa đăng nhập (session_unauthorized); đăng nhập bằng CLI api trước.',
+    'session_unavailable': 'Không tìm thấy phiên Telegram; đăng nhập bằng CLI api trước.',
+    'credentials_unavailable': 'Chưa cấu hình api_id / api_hash cho Telegram.',
+    'public_quota_exhausted': 'Đã hết lượt tìm kênh công khai miễn phí (public_quota_exhausted).',
+    'flood_wait': 'Telegram yêu cầu chờ (flood_wait).',
+    'telegram_error': 'Không hoàn tất yêu cầu Telegram (telegram_error).',
+}
+
+
+async def _telegram_command(args):
+    client = None
+    if args.view == 'quota':
+        try:
+            client = await content_search.connect(args.session)
+            from telethon import functions
+            result = content_search.quota_record(await client(functions.channels.CheckSearchPostsFloodRequest()))
+            if args.json:
+                print(json.dumps(result, ensure_ascii=False))
+            else:
+                print(f"Còn {result['remains']}/{result['total_daily']} lượt hôm nay; đặt lại: {result['wait_till'] or '—'}; giá Stars: {result['stars_amount']} (không trả Stars).")
+            return 0
+        except Exception as exc:
+            error = content_search._error(exc)
+            print(ERRORS.get(error['code'], error['code']) + (f" {error['seconds']} giây" if 'seconds' in error else '')
+                  + (f" [{error['rpc']}]" if error.get('rpc') else ''), file=sys.stderr)
+            return 1
+        finally:
+            if client:
+                await content_search.disconnect(client)
+    scopes = set(args.scope or ('joined', 'public'))
+    # Validate before opening the writable database or connecting to Telegram.
+    with closing(sqlite3.connect(Path(args.db).expanduser().resolve().as_uri() + '?mode=ro', uri=True)) as conn:
+        conn.row_factory = sqlite3.Row
+        if conn.execute('PRAGMA application_id').fetchone()[0] != APPLICATION_ID:
+            raise ValueError('Database không thuộc ứng dụng')
+        origin = content_search.load_origin(conn, args.message)
+        content_search.search_options(origin['text'], scopes, args.limit, args.query, args.since, args.until)
+    with Database(args.db) as db:
+        search_id = content_search.start_search(db, origin, scopes, args.limit, args.query, args.since, args.until)
+        try:
+            client = await content_search.connect(args.session)
+            result = await content_search.run_search(client, origin, scopes=scopes, limit=args.limit,
+                query=args.query, since=args.since, until=args.until)
+        except Exception as exc:
+            error = content_search._error(exc)
+            result = {'status': 'error', 'error_code': error['code'], 'hits': [], 'public_quota': None,
+                      'stats': {'errors': {'connection': error}},
+                      'finished_at': content_search.datetime.now(content_search.timezone.utc).isoformat()}
+        finally:
+            if client:
+                await content_search.disconnect(client)
+        content_search.finish_search(db, search_id, result, args.save)
+        data = content_search.searches(db.conn, search_id=search_id)
+    if args.json:
+        print(json.dumps(data, ensure_ascii=False, indent=2))
+    else:
+        print('Mức khớp\tNguồn\tThời gian\tCùng người gửi\tLink')
+        labels = {'exact': 'Trùng khớp', 'near': 'Gần giống', 'partial': 'Một phần'}
+        for hit in data['hits']:
+            source = ' '.join((str(hit.get('title') or ''), '@'+hit['username'] if hit['username'] else '')).replace('\n', ' ').replace('\t', ' ')
+            source += ' · ' + ('Kênh' if hit['is_broadcast'] else 'Nhóm') + ' · ' + ('đã thu thập' if hit['collected_source'] else 'mới')
+            sender = ('cùng tài khoản' if hit['same_sender_basis'] == 'telegram_id' else 'trùng tên hiển thị') if hit['same_sender'] else '—'
+            print(f"{labels[hit['similarity']]}\t{source}\t{hit['posted_at'] or '—'}\t{sender}\t{hit['url']}")
+        new = result['stats']['new_places']
+        quota = result.get('public_quota')
+        print(f"{new} nơi mới; {result['stats']['saved']} tin đã lưu; quota công khai còn lại: " + (f"{quota['remains']}/{quota['total_daily']} (trước tìm)" if quota else '—'))
+        for error in result['stats'].get('errors', {}).values():
+            print(ERRORS.get(error['code'], error['code']) + (f" {error['seconds']} giây" if 'seconds' in error else '')
+                  + (f" [{error['rpc']}]" if error.get('rpc') else '') + (f" Đặt lại: {error['wait_till']}" if error.get('wait_till') else ''))
+    return 0 if result['status'] == 'done' else 1

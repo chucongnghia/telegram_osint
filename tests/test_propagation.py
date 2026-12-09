@@ -146,7 +146,7 @@ class PropagationTests(unittest.TestCase):
         self.db.close()
         for _ in range(2):
             self.db = Database(self.path)
-            self.assertEqual(self.db.conn.execute('PRAGMA user_version').fetchone()[0], 11)
+            self.assertEqual(self.db.conn.execute('PRAGMA user_version').fetchone()[0], SCHEMA_VERSION)
             self.assertEqual([tuple(r) for r in self.db.conn.execute('SELECT * FROM messages')], before)
             self.assertEqual(self.db.conn.execute('SELECT simhash,exact_sha256,length FROM message_fingerprints').fetchone()[:], p.fingerprint(TEXT))
             self.assertEqual(self.db.conn.execute('SELECT COUNT(*) FROM message_forwards').fetchone()[0], 1)

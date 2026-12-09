@@ -1,3 +1,4 @@
+import { submitContentSearch } from './content_search.js';
 import { spreadForm } from './spread.js';
 import { maintenanceForm } from './health.js';
 import { caseForm } from './cases.js';
@@ -35,6 +36,7 @@ export async function submitForm(event) {
   if (await accountForm(form, params)) return;
   if (await caseForm(form, params)) return;
   if (await spreadForm(form, params)) return;
+  if (await submitContentSearch(form, params)) return;
   if (['collect', 'lookup', 'search', 'collect-search', 'download'].includes(kind)) {
     // Ignore stale controls; Telegram connection choices belong to the server.
     delete params.backend; delete params.session;

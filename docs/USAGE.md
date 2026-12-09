@@ -12,6 +12,7 @@ luận pháp lý; người có thẩm quyền phải duyệt.
 
 ## Mục lục
 
+- [Tìm nơi khác có cùng tin](#tìm-nơi-khác-có-cùng-tin-ngoài-nguồn-đã-thu-thập)
 - [Lan truyền giữa nguồn (spread)](#lan-truyền-giữa-nguồn-spread)
 - [Theo dõi dài hạn (watch)](#theo-dõi-dài-hạn-watch)
 - [Dashboard trình duyệt: `python3 main.py dashboard --open`](<DASHBOARD.md>)
@@ -33,10 +34,57 @@ luận pháp lý; người có thẩm quyền phải duyệt.
 - [Phiên đăng nhập](#phiên-lưu-ở-đâu-và-phân-biệt-bot-với-tài-khoản-người-dùng)
 - [Tìm group kín](#tìm-group-kín-groups)
 
+## Tìm nơi khác có cùng tin (ngoài nguồn đã thu thập)
+
+Dùng một ID tin SQLite đã lưu làm tin gốc. Tính năng tìm nội dung ở các nhóm/kênh
+ngoài danh sách nguồn thu thập, rồi đối chiếu lại nội dung từng kết quả. Cần môi trường
+`.venv-api` có Telethon và phiên tài khoản đã đăng nhập; không yêu cầu đăng nhập tương tác.
+
+```bash
+.venv-api/bin/python main.py spread --db data/telegram.sqlite3 search --message 123
+.venv-api/bin/python main.py spread --db data/telegram.sqlite3 search --message 123 --scope joined --limit 100 --no-save
+.venv-api/bin/python main.py spread --db data/telegram.sqlite3 search --message 123 --scope public --query "nghiên cứu môi trường biển" --since 2026-12-01 --until 2026-12-08 --session tk-phu --json
+.venv-api/bin/python main.py spread quota --session tk-phu
+```
+
+- `joined`: tìm bằng `messages.SearchGlobal` trong các nhóm/kênh tài khoản đã tham gia,
+  kể cả nguồn chưa thu thập. Không cho biết mọi nhóm của một người.
+- `public`: tìm bằng `channels.SearchPosts` trong bài đăng **kênh công khai**, không tìm
+  nhóm chưa tham gia. Nhóm kín ngoài tài khoản và các nguồn không thể đọc đều vô hình.
+  Telegram tìm theo từ và có thể bỏ sót diễn đạt lại/paraphrase hoặc bài chưa lập chỉ mục.
+
+Mặc định tìm cả hai phạm vi, tối đa 50 kết quả thô mỗi phạm vi (1–200; public chỉ một
+trang từ khoá, tối đa 100, thêm tối đa hai lượt hashtag nếu còn giới hạn). Lặp `--scope`
+để chọn phạm vi. `--query` thay từ khoá tự rút từ tin gốc, tối đa 200 ký tự. Từ khoá tự
+rút giữ dấu tiếng Việt, bỏ URL, mention, hashtag, số và từ dừng. `--since`/`--until`
+nhận ngày hoặc ISO 8601; ngày trần theo giờ địa phương, ngày cuối bao gồm hết ngày.
+
+Trước khi tìm công khai, ứng dụng kiểm tra quota miễn phí. Hết quota thì ghi
+`public_quota_exhausted`, thời điểm đặt lại và bỏ qua toàn bộ SearchPosts. Hashtag là
+chế độ miễn phí cũ; không đặt `allow_paid_stars`, **không bao giờ trả Stars**. Lệnh
+`quota` chỉ kiểm tra lượt còn lại, không tiêu lượt. Quota lưu trong kết quả là ảnh chụp
+**trước** lần tìm; lượt còn lại sau đó có thể thấp hơn. FloodWait trên 30 giây dừng phạm
+vi bị lỗi, ghi số giây chờ; phạm vi kia vẫn có thể hoàn tất. Mã thoát 0 khi hoàn tất,
+1 khi lỗi hoặc chỉ hoàn tất một phần. Phiên chưa đăng nhập trả `session_unauthorized`.
+
+Mức khớp gồm trùng khớp sau chuẩn hóa, gần giống (SimHash ≤3 bit hoặc chứa ≥80% các
+cụm ba từ của tin gốc), một phần (≥50%). Kết quả chỉ là **đầu mối cho người duyệt**.
+Dấu cùng người gửi dựa trên cùng tài khoản Telegram, hoặc chỉ trùng tên hiển thị khi
+không đọc được ID người gửi gốc; hai căn cứ hiển thị riêng, không xác minh danh tính.
+
+Mặc định `--save`: tin trùng khớp/gần giống đi qua pipeline lưu thông thường, chống
+trùng theo nguồn + ID tin và tạo fingerprint/chuyển tiếp để xuất hiện trong **Lan truyền**;
+người duyệt có thể thêm vào **Hồ sơ**. Tin một phần không được lưu thành tin thu thập.
+`--no-save` chỉ lưu lượt tìm, trích đoạn tối đa 280 ký tự và metadata nguồn. Schema v12
+thêm `content_searches`/`content_search_hits`; xóa tin gốc hoặc purge sẽ xóa lượt tìm.
+Xóa nguồn/bản sao có liên kết cũng dọn lượt tìm liên quan để bỏ query/snippet dẫn xuất.
+Không đọc/lưu DMs, không lưu ID người gửi; chỉ giữ boolean cùng người gửi và căn cứ.
+Không tham gia/rời nhóm, gửi/chuyển tiếp/thả cảm xúc hoặc tải media trong lượt tìm.
+
 ## Lan truyền giữa nguồn (spread)
 
 `spread` phân tích **kênh/nhóm**, không lập hồ sơ người dùng và không cộng hoạt động
-của tác giả. Lệnh chỉ đọc database, không tự nâng cấp. Nâng cấp lên schema v11 bằng
+của tác giả. Hai lệnh `graph`/`clusters` chỉ đọc database, không tự nâng cấp. Nâng cấp lên schema v12 bằng
 `python3 main.py db --db data/telegram.sqlite3 init` trước nếu cần.
 
 ```bash
@@ -559,7 +607,7 @@ nhờ SHA256, không tạo bản run trùng và **không chấm lại điểm l�
 
 ### Hiểu dữ liệu đã lưu
 
-[`storage.py`](<../src/telegram_demo/storage.py>) quản lý `Database` schema v11; [`database.py`](<../src/telegram_demo/cli/database.py>) là CLI
+[`storage.py`](<../src/telegram_demo/storage.py>) quản lý `Database` schema v12; [`database.py`](<../src/telegram_demo/cli/database.py>) là CLI
 quản trị. Mỗi `run` giữ **snapshot JSON gốc bất biến**. Bảng `messages` là quan sát mới
 nhất, duy nhất theo `(entity_id, message_id)`; trạng thái cũ đầy đủ vẫn lấy được bằng
 `export RUN_ID`. Phân tích được giữ **theo từng run / message**, có nguồn gốc và phiên bản
@@ -707,7 +755,7 @@ Chạy qua dispatcher với tên lệnh ở cột mô tả.
 | [`demo_telegram.py`](<../src/telegram_demo/cli/demo_telegram.py>) | `web` — Backend **web**: đọc trang công khai `https://t.me/s/<kênh>` (và `https://t.me/<username>` cho `--user`). **Chỉ thư viện chuẩn** — không cần cài gì, không cần API key, không cần đăng nhập. |
 | [`demo_telegram_api.py`](<../src/telegram_demo/cli/demo_telegram_api.py>) | `api` — Backend **Telegram API (Telethon)**: group kín, tìm kiếm toàn cục, tra cứu username/ID, tìm chat theo từ khoá, tải media, OCR, chế độ bot, `--watch`. |
 | [`find_private_groups.py`](<../src/telegram_demo/cli/find_private_groups.py>) | `groups` — Tìm & đọc **group kín** qua link mời, chia 3 bước `--discover` / `--join` / `--crawl`. |
-| [`storage.py`](<../src/telegram_demo/storage.py>) | `Database` schema v11: snapshot run, thực thể / alias, message, phân tích và kết quả tra cứu. |
+| [`storage.py`](<../src/telegram_demo/storage.py>) | `Database` schema v12: snapshot run, thực thể / alias, message, phân tích và kết quả tra cứu. |
 | [`database.py`](<../src/telegram_demo/cli/database.py>) | `db` — CLI SQLite: init, import JSON, thống kê, truy vấn, export run và backup. |
 | [`classify_messages.py`](<../src/telegram_demo/cli/classify_messages.py>) | `classify` — CLI văn bản → Jev → SQLite: run / prepare / apply / results. |
 | [`text_classifier.py`](<../src/telegram_demo/text_classifier.py>) | Rubric có phiên bản, chọn ứng viên/cache, lưu bằng chứng và lịch sử phân loại. |

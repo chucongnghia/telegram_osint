@@ -245,6 +245,44 @@ node tests/test_dashboard_client.mjs
 
 Suite không gọi Telegram hay API mô hình thật, không ghi DB/session thật. Đánh giá giao diện và giới hạn bộ kiểm tra Taste được ghi riêng trong [DASHBOARD_QA](<DASHBOARD_QA.md>).
 
+## Tìm ngoài nguồn đã thu thập
+
+Trong **Lan truyền → Góc nhìn → Tìm ngoài nguồn đã thu thập**, nhập ID tin gốc hoặc
+bấm **Tìm nơi khác có tin này** trong chi tiết tin nhắn. Thẻ cụm có **Tìm thêm ngoài
+nguồn**, dùng tin xuất hiện sớm nhất. Liên kết trực tiếp:
+`#spread?view=search&message=123`.
+
+Chỉ admin được tạo job `content_search` vì tác vụ dùng tài khoản Telegram đã cấu hình.
+Viewer có thể xem các lượt tìm và kết quả. Phạm vi **Nhóm/kênh tài khoản đã tham gia**
+được chọn sẵn; phạm vi **Bài đăng kênh công khai** yêu cầu xác nhận dùng lượt tìm miễn
+phí mỗi ngày trước khi gửi. Backend cũng yêu cầu `public_consent: true` (thiếu trả
+409 `consent_required`), chỉ cho một job hoạt động trên cùng database + tin gốc.
+Ứng dụng không đặt `allow_paid_stars` và không bao giờ tiêu Stars. Quota hiển thị là
+lúc kiểm tra trước lần tìm; `public_quota_exhausted` bỏ qua SearchPosts, không trả phí.
+Phiên chưa đăng nhập, lỗi Telegram và FloodWait có thông báo riêng; tác vụ tự cập nhật
+kết quả khi kết thúc. Có thể tự chọn từ khoá và giới hạn 1–200 tin thô/phạm vi.
+
+Tìm đã tham gia chỉ thấy nhóm/kênh tài khoản đọc được. Tìm công khai chỉ thấy bài đăng
+**kênh**, không mở rộng sang nhóm chưa tham gia hay nhóm kín. Telegram tìm theo từ,
+có thể bỏ sót paraphrase. Kết quả là đầu mối cần người duyệt đối chiếu, chưa chứng minh
+phối hợp. Không đọc DMs, không lưu ID người gửi; dấu **Cùng người gửi** phân biệt
+**cùng tài khoản** với **trùng tên hiển thị**. Dấu **Chuyển tiếp** dùng metadata Telegram.
+
+Mặc định lưu tin trùng khớp/gần giống vào CSDL qua pipeline thông thường; bản sao
+xuất hiện trong **Lan truyền** và có thể thêm vào **Hồ sơ**. Tin một phần chỉ có trích
+đoạn để đối chiếu. Bảng có nhãn đã/chưa thu thập được tính lại từ CSDL (bản sao do lượt
+tìm lưu không tính là đã thu thập nguồn), link Telegram,
+nút xem tin đã lưu và thu thập nguồn. Nguồn đã có thực thể dùng hộp thoại thu thập
+hiện có; nguồn mới điền sẵn username/ID vào form thêm nguồn.
+
+API chỉ đọc (viewer): `GET /api/spread/searches?message_id=123&limit=20` và
+`GET /api/spread/searches/ID`, kèm `db` như các endpoint khác. Trả trạng thái, số lượng
+mỗi mức khớp, quota, lỗi và các hit; mỗi hit có `collected_source` và `saved`.
+Database trước v12 trả `{supported:false}`, GET không nâng cấp schema. Trang tìm vẫn cho
+quản trị viên chạy lượt tìm đầu tiên; tác vụ đó tự nâng cấp database. Cũng có thể chạy CLI
+`db stats` hoặc `db init` để nâng cấp. Xóa tin gốc/purge xóa các lượt tìm; xóa nguồn
+hoặc bản sao đã liên kết cũng dọn query/snippet liên quan.
+
 ## Lan truyền giữa kênh/nhóm
 
 Mở **Lan truyền** ở thanh bên (viewer trở lên). Chỉ tổng hợp theo nguồn kênh/nhóm,

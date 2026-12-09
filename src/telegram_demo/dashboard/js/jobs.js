@@ -24,6 +24,8 @@ export function jobResultTarget(job) {
       if (params.query) filters.query = params.query;
       return { view: 'messages', params: filters, label: 'Xem kết quả phân loại' };
     }
+    case 'content_search':
+      return { view: 'spread', params: { view: 'search', message: params.message_id }, label: 'Xem nơi có cùng tin' };
     case 'search': {
       const keyword = String(params.keyword || '').trim();
       return { view: 'collection', params: keyword ? { highlight: keyword } : {}, label: 'Xem nguồn tìm được' };
@@ -132,6 +134,18 @@ export async function pollJobs() {
   try {
     const data = await api('jobs', { db: false });
     const finished = updateJobs(list(data.items));
+    if (state.contentSearchJob) {
+      const context = state.contentSearchJob;
+      const contentJob = state.jobs.find(job => String(job.id) === String(context.id));
+      if (contentJob && !activeJob(contentJob)) {
+        state.contentSearchJob = null;
+        if (state.db === context.db && state.view === 'spread' && state.params.get('view') === 'search' && String(state.params.get('message')) === String(context.message)) {
+          state.params.delete('search');
+          window.history.replaceState(null, '', `#spread?${state.params}`);
+          await loadView({ quiet: true });
+        }
+      }
+    }
     if (state.linkedJobId) {
       const linkedJob = state.jobs.find((job) => String(job.id) === String(state.linkedJobId));
       if (linkedJob && !activeJob(linkedJob)) {
@@ -167,7 +181,7 @@ export async function pollJobs() {
       const focusAction = focused?.dataset.action, focusId = focused?.dataset.id;
       $('#view-root').innerHTML = jobsMarkup();
       if (focusAction) $$('[data-action]', $('#view-root')).find((node) => node.dataset.action === focusAction && node.dataset.id === focusId)?.focus({ preventScroll: true });
-    } else if (finished && revision === state.revision && ['overview', 'messages', 'sources', 'video', 'image', 'profiles'].includes(state.view)) {
+    } else if (finished && revision === state.revision && ['overview', 'messages', 'sources', 'video', 'image', 'profiles', 'spread'].includes(state.view)) {
       await loadView({ quiet: true });
     }
   } catch (error) { toast(`Không cập nhật được tác vụ: ${error.message}`, true); }

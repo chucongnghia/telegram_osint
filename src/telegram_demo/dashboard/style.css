@@ -1070,3 +1070,14 @@ body { letter-spacing: 0; }
 .health-check summary { cursor: pointer; min-height: 32px; display: list-item; padding-block: 8px; }
 .health-detail { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 340px; overflow: auto; }
 .health-page code { overflow-wrap: anywhere; }
+.content-search-table caption { text-align: left; padding: 16px 0; color: var(--md-ink); }
+/* Content-search hits become labeled records on a narrow screen, not cropped columns. */
+@media(max-width:767px) {
+  .content-search-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .content-search-table, .content-search-table caption, .content-search-table tbody, .content-search-table tr, .content-search-table td { display: block; width: 100%; }
+  .content-search-table tbody tr { padding: 12px 0; border-bottom: 1px solid var(--line); }
+  .content-search-table td { padding: 5px 0; border: 0; white-space: normal; overflow-wrap: anywhere; }
+  .content-search-table td:empty { display: none; }
+  .content-search-table td::before { content: attr(data-label); display: block; color: var(--md-muted); font-size: 11px; margin-bottom: 3px; }
+  .content-search-table .btn { width: 100%; min-height: 44px; }
+}

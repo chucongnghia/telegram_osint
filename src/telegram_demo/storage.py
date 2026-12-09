@@ -23,7 +23,7 @@ from . import paths, versions
 from .paths import DATA_DIR
 from .video_schema import VIDEO_SCHEMA
 from .image_schema import IMAGE_SCHEMA
-from . import reviews, propagation
+from . import reviews, propagation, content_search
 from .cases import CASE_SCHEMA, CasesMixin
 
 if TYPE_CHECKING:
@@ -37,7 +37,7 @@ class StorageConfig:
     jev: CollectionJev | None
 
 
-SCHEMA_VERSION = 11
+SCHEMA_VERSION = 12
 APPLICATION_ID = 0x54475343  # TGSC; never mistake a Telethon session for app data
 DEFAULT_DB = DATA_DIR / "telegram.sqlite3"
 _config: StorageConfig | None = None
@@ -165,7 +165,7 @@ CREATE TABLE IF NOT EXISTS invite_links (
 CREATE INDEX IF NOT EXISTS idx_messages_time ON messages(posted_at);
 CREATE INDEX IF NOT EXISTS idx_analyses_score ON analyses(score);
 CREATE INDEX IF NOT EXISTS idx_entities_username ON entities(username COLLATE NOCASE);
-""" + CLASSIFICATION_SCHEMA + VIDEO_SCHEMA + IMAGE_SCHEMA + IDENTITY_AUDIT_SCHEMA + MESSAGE_VERSIONS_SCHEMA + reviews.REVIEW_SCHEMA + CASE_SCHEMA + propagation.SCHEMA
+""" + CLASSIFICATION_SCHEMA + VIDEO_SCHEMA + IMAGE_SCHEMA + IDENTITY_AUDIT_SCHEMA + MESSAGE_VERSIONS_SCHEMA + reviews.REVIEW_SCHEMA + CASE_SCHEMA + propagation.SCHEMA + content_search.SCHEMA
 
 
 def now() -> str:
@@ -294,7 +294,7 @@ class Database(CasesMixin):
             self.conn.execute("PRAGMA foreign_keys=ON")
             version = self.conn.execute("PRAGMA user_version").fetchone()[0]
             app_id = self.conn.execute("PRAGMA application_id").fetchone()[0]
-            if version not in (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, SCHEMA_VERSION):
+            if version not in (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, SCHEMA_VERSION):
                 raise ValueError(f"Schema version {version} chưa được hỗ trợ (cần {SCHEMA_VERSION})")
             if version != 0 and app_id != APPLICATION_ID:
                 raise ValueError("Database không thuộc ứng dụng Telegram scanner")
@@ -305,13 +305,13 @@ class Database(CasesMixin):
                 if existing:
                     raise ValueError("Không khởi tạo trên database không thuộc ứng dụng (ví dụ session Telethon)")
                 self.conn.executescript("BEGIN IMMEDIATE;\n" + SCHEMA)
-            if version in (1, 2, 3, 4, 5, 6, 7, 8, 9, 10):
+            if version in (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11):
                 # Additive migration: no historical runs/scores/evidence are rewritten.
                 additions = (((CLASSIFICATION_SCHEMA if version == 1 else "") +
                               (VIDEO_SCHEMA if version < 3 else "") +
                               (IMAGE_SCHEMA if version < 4 else "") +
                               IDENTITY_AUDIT_SCHEMA + MESSAGE_VERSIONS_SCHEMA)
-                             if version < 7 else "") + reviews.REVIEW_SCHEMA + CASE_SCHEMA + propagation.SCHEMA
+                             if version < 7 else "") + reviews.REVIEW_SCHEMA + CASE_SCHEMA + propagation.SCHEMA + content_search.SCHEMA
                 backfill = """
                     INSERT INTO entity_alias_history
                         (namespace,username,entity_id,telegram_id,first_seen,last_seen)
@@ -648,6 +648,9 @@ class Database(CasesMixin):
                 WHERE origin_entity_id IS NULL AND origin_peer_type=? AND origin_telegram_id=?
                 AND EXISTS (SELECT 1 FROM messages m JOIN entities e ON e.id=m.entity_id
                     WHERE m.id=message_forwards.message_row_id AND e.namespace=?)""", (eid, peer_type, tid, namespace))
+        if namespace == 'telegram' and tid is not None and peer_type in ('channel', 'chat'):
+            self.conn.execute('''UPDATE content_search_hits SET entity_id=? WHERE entity_id IS NULL
+                AND peer_type=? AND telegram_id=?''', (eid, peer_type, tid))
         return eid
 
     def save_payload(self, payload: dict | list, tool: str = "import", source: str = "",
@@ -735,6 +738,10 @@ class Database(CasesMixin):
                     "INSERT INTO messages(entity_id,message_id,text,search_text,posted_at,url,collected_at,record_json,edited_at) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(entity_id,message_id) DO UPDATE SET text=excluded.text,search_text=excluded.search_text,posted_at=excluded.posted_at,url=excluded.url,collected_at=excluded.collected_at,record_json=excluded.record_json,edited_at=excluded.edited_at",
                     (eid, str(post["message_id"]), post.get("text") or "", search_text(post.get("text") or ""), post.get("posted_at"), post.get("url"), post.get("collected_at"), dumps(record), post.get("edited_at")))
                 mid = self.conn.execute("SELECT id FROM messages WHERE entity_id=? AND message_id=?", (eid, str(post["message_id"]))).fetchone()[0]
+                if record_namespace(post) == 'telegram':
+                    self.conn.execute('''UPDATE content_search_hits SET saved_message_row_id=?
+                        WHERE entity_id=? AND message_id=? AND saved_message_row_id IS NULL''',
+                        (mid, eid, str(post['message_id'])))
                 propagation.save_derived(self.conn, mid, post.get("text") or "", record, record_namespace(post))
                 self.conn.execute("INSERT OR IGNORE INTO run_messages VALUES(?,?)", (rid, mid))
                 analysis = post.get("analysis")
@@ -973,6 +980,10 @@ class Database(CasesMixin):
     def _delete_selected(self, selected, parameters, prune, *, whole_source=False):
         """Shared thorough deletion for a single message/source or a retention batch."""
         rows = self.conn.execute(f"SELECT * FROM messages WHERE id IN ({selected})", parameters).fetchall()
+        # Queries/snippets are text derivatives too; remove the whole search when
+        # deleting any of its saved evidence, before FK cascades drop the links.
+        self.conn.execute(f"""DELETE FROM content_searches WHERE id IN
+            (SELECT search_id FROM content_search_hits WHERE saved_message_row_id IN ({selected}))""", parameters)
         files = set()
         for row in rows:
             files.update(self._record_files(json.loads(row["record_json"])))
@@ -1172,6 +1183,7 @@ class Database(CasesMixin):
                 self.conn.execute("BEGIN IMMEDIATE")
             entity = self.resolve_entity(entity_id, username=username, telegram_id=telegram_id)
             count = self.conn.execute("SELECT COUNT(*) FROM messages WHERE entity_id=?", (entity["id"],)).fetchone()[0]
+            self.conn.execute("DELETE FROM content_searches WHERE id IN (SELECT search_id FROM content_search_hits WHERE entity_id=?)", (entity["id"],))
             result, files = self._delete_related(entity["id"], "entity_id", entity["id"], whole_source=True)
             # Skipped merges still reference a live provisional source through
             # old_entity_id, which intentionally has no foreign key. Successful

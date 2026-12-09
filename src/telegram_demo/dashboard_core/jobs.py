@@ -203,6 +203,8 @@ class JobsMixin:
             def guard_keys(item):
                 p = item.get('params', {})
                 keys = set()
+                if item.get('kind') == 'content_search':
+                    keys.add(('content_search', p.get('message_id')))
                 if item.get('kind') == 'message_extract':
                     keys.add(('part', p.get('message_id'), p.get('part_type')))
                 if item.get('kind') in ('image_reanalyze', 'image_reanalyze_failed'):
@@ -215,7 +217,9 @@ class JobsMixin:
             if keys and any(current['status'] not in TERMINAL
                    and current.get('params', {}).get('db') == job['params'].get('db')
                    and guard_keys(current) & keys for current in self._jobs.values()):
-                raise DashboardError("Phần này đang có tác vụ trích xuất; hãy chờ kết quả.", "job_active", 409)
+                message = ("Tin này đang có tác vụ tìm kiếm; hãy chờ kết quả." if kind == 'content_search'
+                           else "Phần này đang có tác vụ trích xuất; hãy chờ kết quả.")
+                raise DashboardError(message, "job_active", 409)
             if len(self._jobs) >= 40:
                 completed = next((key for key, value in self._jobs.items() if value["status"] in TERMINAL and value["_drained"]), None)
                 if completed is None:

@@ -1,3 +1,4 @@
+import { contentSearchAction } from './js/content_search.js';
 import { renderSpread, spreadAction } from './js/spread.js';
 import { healthAction, renderHealth } from './js/health.js';
 import { caseAction, renderCases } from './js/cases.js';
@@ -110,7 +111,14 @@ export async function loadView({ quiet = false } = {}) {
     root.dataset.view = state.view;
     root.dataset.db = state.db;
     root.dataset.analysis = state.params.get('analysis') || '';
-    if (state.view === 'collection') restoreCollectionDrafts();
+    if (state.view === 'collection') {
+      restoreCollectionDrafts();
+      const sourceInput = $('#collect-manual-source');
+      if (sourceInput && state.params.get('source')) {
+        sourceInput.value = state.params.get('source');
+        sourceInput.focus();
+      }
+    }
     if (['image', 'video'].includes(state.view)) restoreMediaDrafts();
     if (WORKSPACE_TABS[state.view]) activateWorkspaceTab(state.view, workspaceTab(state.view), { updateUrl: false });
     // Message parts show saved extraction only; opening this list never downloads media.
@@ -146,6 +154,7 @@ async function handleAction(event) {
     if (await healthAction(action, target)) return;
     if (await accountAction(action, target)) return;
     if (await caseAction(action, target)) return;
+    if (await contentSearchAction(action, target)) return;
     if (await spreadAction(action, target)) return;
     if (Object.hasOwn(VIEWS, action)) { await navigate(action); return; }
     if (action === 'review-open') { await openReview(target.dataset.id, target); return; }

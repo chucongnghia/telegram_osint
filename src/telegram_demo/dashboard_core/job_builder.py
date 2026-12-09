@@ -56,6 +56,7 @@ class JobBuilderMixin:
             "image_reanalyze_failed": {"limit", "allow_remote"},
             "image_classify": {"image_id", "allow_partial", "recheck"},
             "video_classify": {"analysis_id", "allow_partial", "recheck"},
+            "content_search": {"message_id", "scopes", "limit", "save", "query", "session", "public_consent"},
             "db_backup": set(),
         }
         if kind not in supported:
@@ -134,6 +135,38 @@ class JobBuilderMixin:
                 argv = ["search", *dbflag, "--api", "--keyword", keyword, "--limit", str(p["limit"]), "--api-search-limit", str(p["limit"]), "--out", output]
             if backend == "api" and not demo:
                 argv += ["--session", p["session"]]
+        elif kind == "content_search":
+            from .. import content_search
+            p["message_id"] = _integer(p.get("message_id"), "message_id", 1, 2**62)
+            scopes = p.get("scopes", ["joined", "public"])
+            if not isinstance(scopes, list) or not scopes or any(s not in ("joined", "public") for s in scopes):
+                raise DashboardError("Chọn phạm vi joined hoặc public.")
+            p["scopes"] = sorted(set(scopes))
+            if "public" in scopes and p.get("public_consent") is not True:
+                raise DashboardError("Cần đồng ý dùng lượt tìm công khai miễn phí mỗi ngày.", "consent_required", 409)
+            if "public_consent" in p:
+                _boolean(p["public_consent"], "public_consent")
+            p["limit"] = _integer(p.get("limit", 50), "limit", 1, 200)
+            p["save"] = _boolean(p.get("save", True), "save")
+            if "query" in p:
+                p["query"] = _text(p["query"], "query", 200, True)
+            p["session"] = self._session(p.get("session", ""))
+            candidate = ds.PROJECT_ROOT / ".venv-api" / "bin" / "python"
+            if not candidate.is_file():
+                raise DashboardError("Thiếu Python .venv-api; cấu hình môi trường bằng CLI trước.", "dependency", 409)
+            interpreter = str(candidate)
+            with self.read_db(db.name) as conn:
+                try:
+                    origin = content_search.load_origin(conn, p["message_id"])
+                    content_search.search_options(origin["text"], scopes, p["limit"], p.get("query"))
+                except ValueError as exc:
+                    raise DashboardError(str(exc)) from None
+            argv = ["spread", *dbflag, "search", "--message", str(p["message_id"]),
+                    "--limit", str(p["limit"]), "--save" if p["save"] else "--no-save", "--session", p["session"]]
+            for scope in p["scopes"]:
+                argv += ["--scope", scope]
+            if p.get("query"):
+                argv += ["--query", p["query"]]
         elif kind == "linked_groups":
             p["channels"] = _text(p.get("channels", ""), "channels", 2000, True)
             names = self._names(p["channels"])
