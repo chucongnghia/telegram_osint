@@ -1181,6 +1181,22 @@ class DefaultConnectionTests(unittest.TestCase):
             self.assertEqual(cli['edited_at'], expected)
             self.assertEqual(watch['edited_at'], expected)
 
+    def test_watch_records_include_reach_counters(self):
+        manager = object.__new__(lw.WatchManager)
+        for counters, expected in (
+                ({}, (0, 0, 0)),
+                ({'views': None, 'forwards': None, 'replies': None}, (0, 0, 0)),
+                ({'views': 1234, 'forwards': 5, 'replies': SimpleNamespace(replies=6)}, (1234, 5, 6))):
+            with self.subTest(counters=counters):
+                msg = message(1)
+                msg.media = None
+                vars(msg).update(counters)
+                record = manager._record({'id': 'fixture'}, {'peer_type': 'channel'}, entity(), msg, msg.date, '')
+                self.assertEqual(tuple(record[key] for key in ('views', 'forwards', 'replies')), expected)
+                cli = self.api.to_record(msg, entity())
+                self.assertEqual({key: record[key] for key in ('views', 'forwards', 'replies')},
+                                 {key: cli[key] for key in ('views', 'forwards', 'replies')})
+
     def test_default_factory_uses_authorized_existing_client_without_login(self):
         client = asyncio.run(lw._connect('fixture-session'))
         self.assertIs(client, self.client)

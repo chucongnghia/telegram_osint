@@ -882,6 +882,37 @@ bằng `api --channel` hoặc `web --channel` (kể cả nguồn từ `--seed-fi
 Dùng `--no-source-profile` để tắt. API nhận `since`, `until`, `min_sources` (mặc định 2),
 `include_posts=0|1|true|false` và `limit`; khoảng thời gian chỉ lọc bài đăng.
 
+## Kiểm tra lượt xem
+
+Backend `GET /api/reach` đối chiếu lượt xem bài đăng với số người theo dõi mới nhất
+của các kênh đã thu thập. Kết quả có trung vị, P10/P90 (hạng gần nhất), tỷ lệ
+xem/người theo dõi, lượt chuyển tiếp và trả lời trên 1.000 lượt xem, cùng tối đa
+30 mốc thay đổi số người theo dõi. API nhận `since`, `until`, `min_posts` (mặc định
+5), `min_age_hours` (24), `limit` (200); trường `thresholds` giải thích các ngưỡng.
+
+- **Người theo dõi ảo?**: ít nhất 1.000 người theo dõi nhưng trung vị lượt xem
+  dưới 3% số người theo dõi.
+- **Lượt xem vượt số người theo dõi**: tỷ lệ trên 150%; có thể mua lượt xem hoặc
+  bài được chia sẻ rộng ra ngoài kênh.
+- **Lượt xem đều bất thường**: ít nhất 10 bài, trung vị từ 100 lượt xem, khoảng
+  P90 − P10 dưới 15% trung vị; lượt xem từ bot có thể gần giống nhau.
+- **Không ai chia sẻ**: ít nhất 20 bài, trung vị từ 1.000 lượt xem nhưng không
+  có lượt chuyển tiếp nào được ghi nhận.
+- **Người theo dõi tăng đột biến**: hai snapshot liên tiếp cách nhau tối đa
+  3 ngày tăng ít nhất 30% và 1.000 người theo dõi.
+- **Chưa có số người theo dõi**: cần thu thập lại nguồn để lưu số liệu; cờ này
+  vẫn hiện khi chưa đủ bài, các cờ khác chỉ xét khi đủ `min_posts`.
+
+Lượt xem của bài mới còn tăng trong khoảng 1–2 ngày. Mặc định bỏ qua bài chưa đủ
+24 giờ tại lần thu thập gần nhất; nếu thiếu thời điểm thu thập thì vẫn giữ bài.
+Các kênh có bài trong cửa sổ thời gian với lượt xem dương vẫn nằm trong độ phủ,
+kể cả khi chưa có bài đủ tuổi để tính. Bài chuyển tiếp cũng được tính vì lượt
+xem thuộc kênh đang xét. Thu thập lại thay thế lượt xem cũ; lịch sử người theo dõi
+dùng các snapshot đã lưu, không bị giới hạn bởi cửa sổ bài đăng. Kênh thường xuyên
+được chia sẻ bên ngoài có thể có lượt xem vượt số người theo dõi. Đây là **đầu mối
+để kiểm chứng, không phải bằng chứng** mua lượt xem hay người theo dõi; phân tích
+chỉ đọc dữ liệu cục bộ, không gọi Telegram.
+
 ## Tra cứu username: `--user` (tài khoản này là ai?)
 
 Nhập một username (kênh / nhóm / bot / người dùng) để xem thông tin công khai:

@@ -639,6 +639,53 @@ class DashboardTest(unittest.TestCase):
             with self.subTest(params=params):
                 self.assertEqual(request('?' + params)[0], 400)
 
+    def test_reach_route_viewer_and_validation_without_sockets(self):
+        from telegram_demo.dashboard_core.http import minimum_role
+
+        with Database(self.dbpath) as db:
+            db.save_payload({'posts': [
+                {'channel': 'reachsource', 'chat_id': 888, 'peer_type': 'channel', 'entity_kind': 'channel',
+                 'message_id': mid, 'views': 200, 'posted_at': '2026-12-01', 'collected_at': '2026-12-03'}
+                for mid in range(1, 6)],
+                'profiles': [{'username': 'reachsource', 'account_id': 888, 'peer_type': 'channel',
+                              'kind': 'channel', 'source_profile': True, 'subscribers': 45000}]})
+        with patch.object(ds, 'lan_addresses', return_value=set()), \
+                patch.object(ds.ThreadingHTTPServer, '__init__', autospec=True, return_value=None) as init:
+            server = self.app.create_server(0)
+        server.server_port = 8765
+        handler_type = init.call_args.args[2]
+
+        def request(params='', method='GET'):
+            handler = handler_type.__new__(handler_type)
+            handler.command, handler.path, handler.server = method, '/api/reach' + params, server
+            handler.client_address = ('127.0.0.1', 1234)
+            handler.connection = Mock()
+            handler.headers = Message()
+            handler.headers['Host'] = '127.0.0.1:8765'
+            handler.headers['Cookie'] = 'dashboard_session=viewer-session'
+            handler.rfile, handler.wfile = io.BytesIO(), io.BytesIO()
+            handler.send_response, handler.send_header, handler.end_headers = Mock(), Mock(), Mock()
+            with patch.object(self.app._accounts, 'enabled', return_value=True), \
+                    patch.object(self.app._accounts, 'session', return_value={'username': 'reader', 'role': 'viewer'}):
+                handler.do_GET()
+            return handler.send_response.call_args.args[0], handler.wfile.getvalue()
+
+        self.assertEqual(minimum_role('GET', '/api/reach'), 'viewer')
+        self.assertEqual(minimum_role('HEAD', '/api/reach'), 'viewer')
+        status, raw = request('?since=2026-12-01&until=2026-12-02&min_posts=5&min_age_hours=24&limit=1')
+        result = json.loads(raw)
+        self.assertEqual(status, 200, result)
+        self.assertEqual(result['items'][0]['source']['username'], 'reachsource')
+        self.assertEqual(result['items'][0]['flags'][0]['code'], 'ghost_audience')
+        self.assertEqual(result['coverage'], {'channels': 1, 'with_subscribers': 1})
+        self.assertEqual(request(method='HEAD'), (200, b''))
+        for params in ('min_posts=0', 'min_posts=1001', 'min_posts=true', 'min_posts=1.5',
+                       'min_age_hours=-1', 'min_age_hours=721', 'min_age_hours=x',
+                       'limit=0', 'limit=501', 'limit=x', 'since=bad', 'until=bad',
+                       'since=2026-12-03&until=2026-12-01', 'unexpected=1', 'limit=1&limit=2'):
+            with self.subTest(params=params):
+                self.assertEqual(request('?' + params)[0], 400)
+
     def request(self, server, method, path, payload=None, headers=None):
         conn = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=5)
         h = {"Host": f"127.0.0.1:{server.server_port}"}

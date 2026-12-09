@@ -26,7 +26,7 @@ ROUTE_ROLES = (
     ("POST", r"/api/maintenance/(?:policy|run)", "admin"),
     ("GET", r"/", "viewer"),
     ("GET", r"/(?:index\.html|style\.css|logo\.svg|favicon\.ico|app\.js|shell\.js|entrance\.js|js/[^?]+|assets/[^?]+)", "viewer"),
-    ("GET", r"/api/(?:bootstrap|me|watches|jobs|media|message-media|overview|trends|reviews|message|messages|sources|search-results|runs|profiles|images|videos)", "viewer"),
+    ("GET", r"/api/(?:bootstrap|me|watches|jobs|media|message-media|overview|trends|reviews|message|messages|sources|reach|search-results|runs|profiles|images|videos)", "viewer"),
     ("GET", r"/api/spread/(?:graph|clusters|operators|searches(?:/[1-9][0-9]*)?)", "viewer"),
     ("GET", r"/api/jobs/[a-f0-9]{32}", "viewer"),
     ("GET", r"/api/messages/[1-9][0-9]{0,12}", "viewer"),
@@ -306,6 +306,8 @@ class HttpMixin:
                         elif re.fullmatch(r"/api/messages/[1-9][0-9]{0,12}", route):
                             result = app.message_detail(conn, int(route.rsplit("/", 1)[1]))
                             app._audit(self, "message_view", route.rsplit("/", 1)[1])
+                        elif route == "/api/reach":
+                            result = app.reach(conn, q)
                         elif route == "/api/sources":
                             items = app.sources(conn)
                             result = {"items": items, "total": conn.execute("SELECT COUNT(*) FROM entities").fetchone()[0]}

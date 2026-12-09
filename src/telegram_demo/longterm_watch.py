@@ -1165,6 +1165,10 @@ class WatchManager:
                   "channel": username or str(entity.id),
                   "channel_title": str(getattr(entity, "title", None) or source.get("title") or ""),
                   "author": author,
+                  "views": getattr(message, "views", 0) or 0,
+                  "forwards": getattr(message, "forwards", 0) or 0,
+                  "replies": (getattr(message.replies, "replies", 0)
+                              if getattr(message, "replies", None) else 0),
                   "text": text, "posted_at": posted.isoformat(), "collected_at": _now(),
                   "edited_at": edited.isoformat() if edited else None,
                   "url": f"https://t.me/{username}/{mid}" if username else "",

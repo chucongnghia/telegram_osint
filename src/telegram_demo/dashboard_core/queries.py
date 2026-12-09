@@ -60,6 +60,18 @@ class QueriesMixin:
             raise DashboardError(str(exc)) from None
 
     @staticmethod
+    def reach(conn, params):
+        from ..reach import reach_audit
+        if set(params) - {'since', 'until', 'min_posts', 'min_age_hours', 'limit'}:
+            raise DashboardError('Tham số kiểm tra lượt xem không hợp lệ.')
+        try:
+            args = {key: int(value) if key in ('min_posts', 'min_age_hours', 'limit') else value
+                    for key, value in params.items()}
+            return reach_audit(conn, **args)
+        except (ValueError, TypeError, OverflowError) as exc:
+            raise DashboardError(str(exc)) from None
+
+    @staticmethod
     def content_searches(conn, params, search_id=None):
         from .. import content_search
         if set(params) - ({'message_id', 'limit'} if search_id is None else set()):
