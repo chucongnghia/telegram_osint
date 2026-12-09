@@ -170,6 +170,7 @@ const context = vm.createContext({
 // Remove module declaration keywords only in the isolated copy. Production source is unchanged.
 vm.runInContext(source.replace(/^export (?=(?:async )?function|const|let|class)/gm, '') + `
   globalThis.clientTest = {
+    fxCountMarkup, fxCounts, fxCharts, fxBadge, fxTabInk, fxTabs, fxJobTransitions, fxJobEffects, updateJobs, fxReviewPositions, fxReviewFlip,
     fxLevel, fxSetLevel, fxOn, fxAnimate, fxDone, fxRipple, fxFlip, fxEnter, fxNavPill, fxOpenDialog, fxCloseDialog, fxInstall, fxSkeleton, toast,
     renderHealth, maintenanceForm, healthAction,
     pollJobs, openMessage, contentSearchForm, contentSearchHits, contentSearchError, contentSearchQuota, renderContentSearch, submitContentSearch, contentSearchAction,
@@ -331,6 +332,9 @@ console.log('PASS mobile message cell labels and compact filesystem source names
   const root = document.querySelector('#view-root'); root.innerHTML = 'preserve full page';
   const chart = document.querySelector('#overview-chart-content');
   const event = (dataset) => ({ target: { closest: (selector) => selector === '[data-action]' ? { dataset, tagName: 'BUTTON' } : null } });
+  const allLabelValues = client.overviewLabelValues([]);
+  assert(allLabelValues.every(item => /^#[0-9a-f]{6}$/.test(item.color)), 'every Jev label (incl. Không đủ thông tin) has its own chart colour');
+  assert.equal(new Set(allLabelValues.map(item => item.color)).size, allLabelValues.length, 'chart colours stay distinct');
   const savedValues = client.overviewLabelValues([{ label: 'other', count: 16 }, { label: 'reporting_warning', count: 2 }, { label: hostile, count: 1 }]);
   assert.equal(savedValues.reduce((sum, item) => sum + item.count, 0), 19, 'saved labels outside the new rubric must not disappear from totals');
   const savedChart = client.labelBarChart(savedValues, hostile);
@@ -2396,6 +2400,13 @@ console.log('PASS visible-only 2-second job polling lifecycle');
   assert.equal(client.state.reviewPanel.id, 102, 'save opens the next pending message');
   assert.equal(document.querySelector('#review-pending-count').textContent, '1');
   assert.equal(saveButton.disabled, false);
+  const fxSavedToast = nodes.get('#toast').children.find(node => node.children.some(child => child.className === 'fx-toast-message' && child.textContent === 'Đã lưu lượt duyệt.'));
+  const fxUndo = fxSavedToast.children.find(child => child.className === 'fx-toast-action');
+  assert.equal(fxUndo.textContent, 'Sửa lại');
+  fxUndo.dispatchEvent({ type: 'click' });
+  assert.equal(client.state.reviewSelected, 101, 'toast calls openReview with the saved message ID');
+  for (let fxTick = 0; fxTick < 20; fxTick++) await Promise.resolve();
+  assert.equal(client.state.reviewPanel.id, 101, 'toast reopens the saved review form');
   context.fetch = oldFetch; fixtures.reviews = oldQueue; client.state.view = oldView; client.state.params = oldParams; location.hash = oldHash;
   console.log('PASS review queue: populated/empty/unsupported, escaping, reviewer validation, registered keydown dispatch, CSRF/body, counts and auto-advance');
 }
@@ -2957,3 +2968,131 @@ console.log('PASS FX1 levels, OS override, attributes/event, viewer settings, sa
   client.stopPoll(); client.stopWatchPoll();
 }
 console.log('PASS FX1 animated Escape, single close, interrupted reopen, quiet refresh and stale navigation');
+
+
+// FX2: accessible counts, pure transitions and safe tiny-DOM fallbacks.
+{
+  document.documentElement = element();
+  client.fxSetLevel('full');
+  const fxFormat = value => Number(value).toLocaleString('vi-VN');
+  const fxMarkup = client.fxCountMarkup(123456, fxFormat);
+  assert(fxMarkup.includes('<span class="fx-count-final">123.456</span>'));
+  assert(fxMarkup.includes('<span class="fx-count-twin" aria-hidden="true">123.456</span>'));
+  assert(styles.includes('font-variant-numeric: tabular-nums') && styles.includes('.fx-count-twin { position: absolute;'), 'final cell reserves the number width');
+  const fxCountNode = element(), fxTwin = element(), fxFinal = element();
+  fxCountNode.dataset.fxCount = '1000'; fxFinal.textContent = '1.000';
+  fxCountNode.querySelector = selector => selector === '.fx-count-twin' ? fxTwin : fxFinal;
+  fxCountNode.animate = () => ({ finished: Promise.resolve() });
+  const fxCountRoot = element(); fxCountRoot.querySelectorAll = () => [fxCountNode];
+  const fxFrames = [];
+  context.window.requestAnimationFrame = frame => fxFrames.push(frame);
+  client.fxCounts(fxCountRoot, fxFormat);
+  fxFrames.shift()(0); assert.equal(fxTwin.textContent, '0');
+  fxFrames.shift()(450); assert.equal(fxTwin.textContent, '875');
+  assert.equal(fxFinal.textContent, '1.000', 'intermediate frames leave accessible final text unchanged');
+  fxFrames.shift()(900); assert.equal(fxTwin.textContent, '1.000');
+  assert.equal(fxFrames.length, 0);
+  delete context.window.requestAnimationFrame;
+
+  const fxListRoot = element(), fxPanel = element(), fxRows = Array.from({ length: 12 }, element);
+  const fxList = element(), fxEnters = [];
+  fxRows.forEach(row => { row.parentNode = fxList; row.animate = (frames, options) => { fxEnters.push({ frames, options }); return { finished: Promise.resolve() }; }; });
+  fxPanel.contains = node => fxRows.includes(node);
+  let fxPanelFrames;
+  fxPanel.animate = frames => { fxPanelFrames = frames; return { finished: Promise.resolve() }; };
+  fxListRoot.querySelectorAll = selector => selector.includes('.source-row') ? fxRows : [fxPanel];
+  client.fxEnter(fxListRoot);
+  assert.equal(fxEnters.length, 10, 'only the first ten list items stagger');
+  assert.equal(fxEnters[9].options.delay, 405);
+  assert.equal(fxEnters[0].frames[0].transform, 'translateY(8px)');
+  assert(!('transform' in fxPanelFrames[0]), 'parent panel only fades when children move');
+  fxListRoot.children = fxRows; fxEnters.length = 0;
+  client.fxEnter(fxListRoot, { children: true });
+  assert.equal(fxEnters.length, 10, 'direct child cards enter once even in drawer mode');
+
+  const fxBadgeNode = element();
+  client.fxBadge(fxBadgeNode, 2);
+  assert.equal(client.fxBadge(fxBadgeNode, 3), null, 'no animate means no pop or ring');
+  assert.equal(fxBadgeNode.dataset.fxCount, '3');
+  assert.equal(client.fxTabInk(element()), null, 'no geometry means original tab styling');
+  client.fxTabs(element()); client.fxCounts(element(), fxFormat); client.fxCharts(element());
+  client.fxReviewFlip(element(), client.fxReviewPositions(element()));
+  const fxPrevious = new Map([['1', 'running'], ['2', 'queued'], ['3', 'succeeded'], ['4', 'cancelling'], ['5', 'pending']]);
+  const fxJobs = [{ id: 1, status: 'succeeded' }, { id: 2, status: 'failed' }, { id: 3, status: 'succeeded' }, { id: 4, status: 'cancelled' }, { id: 5, status: 'running' }, { id: 6, status: 'succeeded' }];
+  assert.deepEqual(JSON.parse(JSON.stringify(client.fxJobTransitions(fxPrevious, fxJobs))), fxJobs.slice(0, 2));
+  assert.equal(fxPrevious.get('1'), 'running', 'transition detector leaves inputs untouched');
+  assert.equal(client.fxJobTransitions(new Map(fxJobs.map(job => [String(job.id), job.status])), fxJobs).length, 0);
+  const fxOldJobs = client.state.jobs, fxOldView = client.state.view;
+  client.state.view = 'jobs'; client.state.jobs = [{ id: 'fx-test', status: 'running' }];
+  client.updateJobs([{ id: 'fx-test', status: 'succeeded' }]);
+  assert.equal(client.state.fxJobPending.get('fx-test'), 'succeeded');
+  client.fxJobEffects(element());
+  client.state.jobs = [{ id: 'fx-test', status: 'running' }];
+  client.updateJobs([{ id: 'fx-test', status: 'succeeded' }]);
+  assert(!client.state.fxJobPending.has('fx-test'), 'completion never replays for the same job');
+  client.state.jobs = fxOldJobs; client.state.view = fxOldView;
+
+  const fxOldCard = element(), fxNewCard = element(), fxReviewRoot = element();
+  fxOldCard.dataset.reviewCard = fxNewCard.dataset.reviewCard = '42';
+  fxOldCard.animate = () => ({ finished: Promise.resolve() });
+  fxOldCard.getBoundingClientRect = () => ({ left: 10, top: 100 });
+  fxReviewRoot.querySelectorAll = () => [fxOldCard];
+  const fxPositions = client.fxReviewPositions(fxReviewRoot);
+  fxReviewRoot.querySelectorAll = () => [fxNewCard];
+  fxNewCard.getBoundingClientRect = () => ({ left: 20, top: 50 });
+  let fxFlipCall;
+  fxNewCard.animate = (frames, options) => { fxFlipCall = { frames, options }; return { finished: Promise.resolve() }; };
+  client.fxReviewFlip(fxReviewRoot, fxPositions);
+  assert.equal(fxFlipCall.frames[0].transform, 'translate(-10px, 50px)', 'FLIP matches new DOM nodes by review ID');
+  assert.equal(fxFlipCall.options.duration, 300);
+
+  const fxHost = element(), fxActive = element();
+  fxHost.getBoundingClientRect = () => ({ left: 100, top: 200 });
+  let fxRect = { left: 125, top: 240, bottom: 280, width: 80, height: 40 };
+  fxActive.getBoundingClientRect = () => fxRect;
+  fxHost.querySelector = () => fxActive;
+  const fxInk = client.fxTabInk(fxHost);
+  assert.equal(fxInk.getAttribute('aria-hidden'), 'true');
+  assert.equal(fxInk.style.transform, 'translate(25px, 78px) scaleX(80)');
+  assert.equal(fxHost.children.length, 1);
+  const fxCalls = [];
+  fxInk.animate = (frames, options) => { fxCalls.push({ frames, options }); return { finished: Promise.resolve(), cancel() {} }; };
+  fxRect = { left: 110, top: 200, bottom: 240, width: 120, height: 40 };
+  client.fxTabInk(fxHost);
+  assert.equal(fxCalls[0].frames[0].transform, 'translate(25px, 78px) scaleX(80)', 'ink starts on the previous wrapped row');
+  assert.equal(fxCalls[0].frames[1].transform, 'translate(10px, 38px) scaleX(120)');
+  assert.equal(fxCalls[0].options.duration, 300);
+  client.fxTabInk(fxHost, true);
+  assert.equal(fxCalls.length, 1, 'resize positions instantly');
+  client.fxSetLevel('off');
+  assert.equal(client.fxTabInk(fxHost), null); assert.equal(fxHost.children.length, 0);
+  assert.equal(client.fxCountMarkup(123456, fxFormat), '123.456');
+  client.fxSetLevel('minimal');
+  assert.equal(client.fxCountMarkup(123456, fxFormat), '123.456');
+  client.fxSetLevel('full');
+}
+delete document.documentElement;
+console.log('PASS FX2 accessible final counts, pure job transitions, once-only completion, badge fallback and wrapped tab ink');
+
+// Toasts stay reachable while a drawer is modal: the stack moves into the settled drawer and back out first.
+{
+  const host = nodes.get('#toast');
+  const home = host.parentNode;
+  const drawer = element();
+  drawer.classList = { toggle() {}, add() {}, remove() {}, contains: name => name === 'detail-drawer' };
+  const dialog = element();
+  dialog.classList = { toggle() {}, add() {}, remove() {}, contains: name => name === 'account-dialog' };
+  client.fxOpenDialog(dialog);
+  assert.notEqual(host.parentNode, dialog, 'account dialogs replace their own markup, so toasts never move into them');
+  client.fxCloseDialog(dialog);
+  client.fxOpenDialog(drawer);
+  await Promise.resolve();
+  assert.equal(host.parentNode, drawer, 'toast actions stay clickable above an open modal drawer');
+  const shown = client.toast('Đã lưu lượt duyệt.', false, { action: 'Sửa lại' });
+  assert(host.children.includes(shown));
+  client.fxCloseDialog(drawer);
+  assert.equal(host.parentNode, document.body, 'the stack leaves before the drawer closes');
+  shown.remove?.();
+  if (home && home !== document.body) home.appendChild(host);
+}
+console.log('PASS toast stack follows the open modal drawer and returns before it closes');

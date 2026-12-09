@@ -1,3 +1,4 @@
+import { fxTabs } from './fx.js';
 import { $, $$, VIEWS, WORKSPACE_TABS, esc, state } from './common.js';
 import { scheduleWatchPoll } from './watches.js';
 
@@ -17,7 +18,7 @@ export function workspaceTabPanel(view, id, content) {
 export function collectionTab() { return workspaceTab('collection'); }
 export function collectionTabs() { return workspaceTabs('collection'); }
 export function collectionTabPanel(id, content) { return workspaceTabPanel('collection', id, content); }
-export function activateWorkspaceTab(view, value, { focus = false, updateUrl = true } = {}) {
+export function activateWorkspaceTab(view, value, { focus = false, updateUrl = true, instant = false } = {}) {
   const tabs = WORKSPACE_TABS[view];
   if (!tabs) return;
   const tab = tabs.some(([id]) => id === value) ? value : tabs[0][0];
@@ -44,6 +45,7 @@ export function activateWorkspaceTab(view, value, { focus = false, updateUrl = t
     }
   }
   if (focus) control?.focus({ preventScroll: true });
+  fxTabs($('#view-root'), instant);
   scheduleWatchPoll();
 }
 export function activateCollectionTab(value, options) { activateWorkspaceTab('collection', value, options); }

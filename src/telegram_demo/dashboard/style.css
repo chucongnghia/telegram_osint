@@ -1123,3 +1123,31 @@ html[data-fx="off"] .fx-nav-pill { display: none; }
 
 html:not([data-fx="full"]) .fx-toast-countdown { display: none; }
 html[data-fx="minimal"] [data-m-loop] *, html[data-fx="off"] [data-m-loop] * { animation: none !important; }
+
+/* FX2: data motion is decorative; the final count remains in the live region. */
+.fx-count { display: inline-grid; position: relative; font-variant-numeric: tabular-nums; }
+.fx-count-final, .fx-count-twin { grid-area: 1 / 1; }
+.fx-count-final { opacity: 0; }
+.fx-count-twin { position: absolute; inset: 0; white-space: nowrap; user-select: none; }
+.fx-badge-ring { position: relative; overflow: visible; }
+.fx-badge-ring::after { content: ''; position: absolute; inset: -2px; border: 2px solid var(--md-primary, #673ab7); border-radius: inherit; pointer-events: none; opacity: 0; }
+.fx-has-ink { position: relative; }
+.fx-tab-ink { position: absolute; left: 0; top: 0; width: 1px; height: 2px; background: var(--md-primary, #673ab7); transform-origin: left center; pointer-events: none; }
+html:not([data-fx="off"]) .fx-has-ink .filter-tab.active,
+html:not([data-fx="off"]) .fx-has-ink .collection-tab[aria-selected="true"] { border-bottom-color: transparent; }
+.job-card, .fx-job-cell { position: relative; }
+.fx-job-strip { position: absolute; inset: 0 0 auto; height: 3px; pointer-events: none; background: repeating-linear-gradient(115deg, var(--md-primary, #673ab7) 0 8px, #d8c5ed 8px 16px); background-size: 32px 100%; }
+.fx-job-dot { display: inline-block; width: 6px; height: 6px; margin-right: 5px; border-radius: 50%; background: var(--md-primary, #673ab7); }
+html[data-fx="full"] .fx-job-strip { animation: fx-job-stripes 1200ms linear infinite; }
+html[data-fx="full"] .fx-job-dot { animation: fx-job-pulse 1600ms var(--fx-ease) infinite; }
+.fx-job-check svg { width: 18px; height: 18px; vertical-align: middle; margin-left: 5px; fill: none; stroke: #188038; stroke-width: 2; }
+.fx-job-check path { stroke-dasharray: 30; stroke-dashoffset: 0; }
+@keyframes fx-job-stripes { to { background-position: 32px 0; } }
+@keyframes fx-job-pulse { 50% { opacity: .35; transform: scale(.8); } }
+html[data-fx="off"] .fx-count-final { opacity: 1; }
+html[data-fx="off"] :is(.fx-count-twin, .fx-tab-ink, .fx-job-strip, .fx-job-dot, .fx-job-check, .fx-badge-ring::after) { display: none; }
+@media (prefers-reduced-motion: reduce) {
+  .fx-count-final { opacity: 1; }
+  .fx-count-twin, .fx-tab-ink, .fx-job-strip, .fx-job-dot, .fx-job-check, .fx-badge-ring::after { display: none; animation: none !important; }
+  .fx-has-ink .filter-tab.active, .fx-has-ink .collection-tab[aria-selected="true"] { border-bottom-color: var(--md-primary, #673ab7) !important; }
+}

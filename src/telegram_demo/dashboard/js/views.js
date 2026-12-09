@@ -1,4 +1,4 @@
-import { fxPreferenceLevel } from './fx.js';
+import { fxCharts, fxCountMarkup, fxPreferenceLevel } from './fx.js';
 import { adminSection } from './accounts.js';
 import { VISION_MODEL_PLACEHOLDER, VISION_PROVIDER_LABELS, deepseekModelWarning, visionProvider } from './common.js';
 import { $, $$, LABELS, SOURCE_KINDS, canAdmin, badge, button, check, empty, esc, field, formEnd, icon, info, list, number, panel, selectOptions, state, textInput } from './common.js';
@@ -7,7 +7,7 @@ import { messageTable } from './messages.js';
 import { renderTrends } from './trends.js';
 
 // The chart uses current Jev labels only. Missing, stale and failed results are not labels.
-const LABEL_COLORS = Object.freeze(['#c44e52', '#d97a36', '#b58a17', '#a94f70', '#487fa8', '#31827c', '#7a8793']);
+const LABEL_COLORS = Object.freeze(['#c44e52', '#d97a36', '#b58a17', '#a94f70', '#487fa8', '#31827c', '#7a8793', '#b9c1ca']);
 const chartCount = (value) => Number.isFinite(Number(value)) ? Math.max(0, Math.floor(Number(value))) : 0;
 function overviewLabelValues(labels) {
   const counts = new Map(list(labels).map((item) => [item.label, chartCount(item.count)]));
@@ -79,7 +79,7 @@ function overviewSourceTable(data) {
 export function updateOverviewChart() {
   if (state.view !== 'overview' || state.overviewDb !== state.db || !state.overview) return;
   const slot = $('#overview-chart-content');
-  if (slot) slot.innerHTML = overviewChartMarkup(state.overview);
+  if (slot) { slot.innerHTML = overviewChartMarkup(state.overview); fxCharts(slot); }
   $$('#overview-workspace [data-overview-source]').forEach((row) => row.classList.toggle('is-selected', row.dataset.overviewSource === state.overviewSource));
   $$('#overview-workspace button[data-action="overview-source"]').forEach((control) => control.setAttribute('aria-pressed', (control.dataset.sourceId || '') === state.overviewSource ? 'true' : 'false'));
   $$('#overview-workspace button[data-action="overview-chart"]').forEach((control) => control.setAttribute('aria-pressed', control.dataset.chart === state.overviewChart ? 'true' : 'false'));
@@ -103,7 +103,7 @@ export async function renderOverview(signal) {
     ['Nguồn dữ liệu', counts.entities, 'Kênh, nhóm và hồ sơ đã lưu', 'sources'],
     ['Kết quả Jev', counts.classified, 'Kết quả phân loại đã ghi nhận', 'scan'],
     ['Cần xem xét', counts.flagged, `Heuristic: ${number(counts.flagged_heuristic)} · Jev mới nhất: ${number(counts.flagged_jev)} · có thể trùng nhau`, 'alert'],
-  ].map(([label, value, meta, name]) => `<article class="stat-card"><div class="stat-label">${esc(label)}<span class="stat-icon">${icon(name)}</span></div><div class="stat-value">${number(value)}</div><div class="stat-meta">${esc(meta)}</div></article>`).join('');
+  ].map(([label, value, meta, name]) => `<article class="stat-card"><div class="stat-label">${esc(label)}<span class="stat-icon">${icon(name)}</span></div><div class="stat-value">${fxCountMarkup(value, number)}</div><div class="stat-meta">${esc(meta)}</div></article>`).join('');
   const sourcePanel = panel('Nguồn nổi bật', '', `<div class="overview-table-note">8 nguồn có nhiều tin nhất · chọn một nguồn để xem biểu đồ</div>${overviewSourceTable(data)}`, button('Tất cả nguồn', 'overview-source', `data-source-id="" aria-pressed="${!state.overviewSource}"`));
   const chartControls = `<div class="overview-chart-switch" role="group" aria-label="Dạng biểu đồ"><button type="button" data-action="overview-chart" data-chart="bar" aria-pressed="${state.overviewChart === 'bar'}">Biểu đồ cột</button><button type="button" data-action="overview-chart" data-chart="pie" aria-pressed="${state.overviewChart === 'pie'}">Biểu đồ tròn</button></div>`;
   const chartPanel = panel('Phân bố nhãn Jev', '', `<div id="overview-chart-content">${overviewChartMarkup(data)}</div>`, chartControls);

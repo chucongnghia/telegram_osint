@@ -54,7 +54,7 @@ function sourcesRows(items) {
 export async function renderSources(signal) {
   const data = await api('sources', { signal });
   const items = list(data.items);
-  return panel('Danh sách nguồn', `${number(data.total ?? items.length)} nguồn đã lưu · bộ đếm từ SQLite`, items.length ? `<div class="table-wrap"><table class="data-table"><thead><tr><th>Nguồn</th><th>Loại</th><th>Tin nhắn</th><th>Heuristic gắn cờ</th><th>Hành động</th></tr></thead><tbody>${sourcesRows(items)}</tbody></table></div>` : empty('Chưa có nguồn dữ liệu', 'Thu thập tin nhắn từ một kênh công khai.', button('Thu thập dữ liệu', 'collect')));
+  return panel('Danh sách nguồn', `${number(data.total ?? items.length)} nguồn đã lưu · bộ đếm từ SQLite`, items.length ? `<div class="table-wrap"><table class="data-table sources-table"><thead><tr><th>Nguồn</th><th>Loại</th><th>Tin nhắn</th><th>Heuristic gắn cờ</th><th>Hành động</th></tr></thead><tbody>${sourcesRows(items)}</tbody></table></div>` : empty('Chưa có nguồn dữ liệu', 'Thu thập tin nhắn từ một kênh công khai.', button('Thu thập dữ liệu', 'collect')));
 }
 function collectFields(prefix, watch = false) {
   const channels = field(`${prefix}-channels`, 'Kênh / nhóm công khai',

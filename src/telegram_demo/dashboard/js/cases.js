@@ -24,7 +24,7 @@ export async function renderCases(signal) {
   }
   const status = state.params.get('status') || '';
   const data = await api(`cases${status ? `?status=${encodeURIComponent(status)}` : ''}`, { signal });
-  const rows = list(data.items).map(row => `<article class="detail-block"><div class="quick-actions">${button(row.title, 'case-open', `data-id="${esc(row.id)}"`)}${badge(CASE_STATUSES[row.status] || row.status)}</div><p>${esc(row.description)}</p><span class="source-meta">${row.item_count} mục · ${esc(date(row.updated_at))}</span></article>`).join('');
+  const rows = list(data.items).map(row => `<article class="detail-block case-card"><div class="quick-actions">${button(row.title, 'case-open', `data-id="${esc(row.id)}"`)}${badge(CASE_STATUSES[row.status] || row.status)}</div><p>${esc(row.description)}</p><span class="source-meta">${row.item_count} mục · ${esc(date(row.updated_at))}</span></article>`).join('');
   return `<div class="section-stack">${panel('Hồ sơ vụ việc', 'Gom tin nhắn, nguồn và ghi chú để rà soát và xuất bằng chứng.', `<form class="toolbar" data-form="cases-filter">${field('cases-status', 'Trạng thái', `<select id="cases-status" name="status">${selectOptions([['', 'Tất cả'], ...Object.entries(CASE_STATUSES)], status)}</select>`)}<button class="btn btn--secondary" type="submit">Lọc hồ sơ</button></form>${rows || empty('Chưa có hồ sơ', 'Tạo hồ sơ để bắt đầu.')}`, canReview() ? button('Tạo hồ sơ', 'case-new', '', true) : '')}</div>`;
 }
 function openCaseDrawer(html, trigger) {

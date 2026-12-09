@@ -1,4 +1,4 @@
-import { fxOpenDialog } from './fx.js';
+import { fxAnimate, fxBadge, fxDone, fxEase, fxOpenDialog, fxReviewPositions, fxReviewFlip } from './fx.js';
 import { accountsEnabled, canReview } from './common.js';
 import { $, $$, LABELS, REVIEW_STATUSES, badge, button, date, empty, esc, field, formError, info, labelBadge, levelLabel, list, number, panel, reviewChip, telegramBadges, messageVersions, selectOptions, state, textInput, toast } from './common.js';
 import { api } from './api.js';
@@ -25,6 +25,7 @@ export function updateReviewBadge(data) {
   badgeNode.textContent = number(count);
   badgeNode.hidden = !data?.reviews_supported || count === 0;
   badgeNode.setAttribute('aria-label', `${number(count)} tin chờ duyệt`);
+  fxBadge(badgeNode, count);
 }
 export async function refreshReviewBadge(signal) {
   try {
@@ -99,28 +100,36 @@ export async function saveReview(form, values) {
   if (reviewer.length > 64 || !REVIEW_CHOICES.some(([key]) => key === values.status) || String(values.note || '').length > 2000) { formError(form, 'Kiểm tra trạng thái, tên người duyệt và ghi chú (tối đa 2000 ký tự).'); return; }
   form.dataset.busy = 'true';
   const submit = $('button[type="submit"]', form); if (submit) submit.disabled = true;
+  let fxReviewExit = null, fxReviewUndo = false;
   try {
     const result = await api('review', { method: 'POST', db: false, body: { db: selected.db, message_id: selected.id, status: values.status, label: values.label || null, flag: values.flag === '1' ? true : values.flag === '0' ? false : null, note: values.note || '', ...(accountsEnabled() ? {} : { reviewer }) } });
     if (!accountsEnabled()) rememberReviewer(reviewer);
     if (state.db !== selected.db) return;
-    updateReviewBadge(result); toast('Đã lưu lượt duyệt.');
+    updateReviewBadge(result); toast('Đã lưu lượt duyệt.', false, { action: 'Sửa lại', onAction: () => { if (state.db === selected.db) { fxReviewUndo = true; return openReview(selected.id); } } });
     if (state.reviewPanel !== selected) return;
     const previousItems = list(state.reviewQueue?.items);
     const previousIndex = previousItems.findIndex(item => Number(item.id) === selected.id);
     const preferredNext = previousItems.slice(previousIndex + 1).find(item => !item.review);
     closeDrawer();
     if (state.view === 'reviews') {
+      const fxPositions = fxReviewPositions($('#view-root'));
+      const fxCard = $$('[data-review-card]').find(el => Number(el.dataset.reviewCard) === Number(selected.id));
+      fxReviewExit = fxAnimate(fxCard, [{ transform: 'translateX(0)', opacity: 1 }, { transform: 'translateX(48px)', opacity: 0 }], { duration: 220, easing: fxEase('accel'), fill: 'forwards' });
+      await fxDone(fxReviewExit);
+      if (state.db !== selected.db || state.view !== 'reviews') return;
       const params = reviewParams(); params.set('status', 'pending'); params.set('offset', '0');
       const pending = await api(`reviews?${params}`);
       if (state.db !== selected.db || state.view !== 'reviews') return;
       // Save can empty the last page; return to the first page so it remains reachable.
       if (Number(state.params.get('offset'))) { state.params.delete('offset'); window.history.replaceState(null, '', `#reviews?${state.params}`); }
       await loadView({ quiet: true });
+      if (state.db !== selected.db || state.view !== 'reviews') return;
+      fxReviewFlip($('#view-root'), fxPositions);
       const next = list(pending.items).find(item => Number(item.id) === Number(preferredNext?.id)) || list(pending.items).find(item => Number(item.id) !== selected.id);
-      if (next) await openReview(next.id);
+      if (next && !fxReviewUndo) await openReview(next.id);
     } else await loadView({ quiet: true });
   } catch (error) { formError(form, error.message); toast(error.message, true); }
-  finally { form.dataset.busy = 'false'; if (submit) submit.disabled = false; }
+  finally { fxReviewExit?.cancel?.(); form.dataset.busy = 'false'; if (submit) submit.disabled = false; }
 }
 export async function handleReviewKeydown(event) {
   if (state.view !== 'reviews' || event.ctrlKey || event.metaKey || event.altKey || event.repeat || event.isComposing) return;

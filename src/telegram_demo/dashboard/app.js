@@ -1,4 +1,4 @@
-import { fxAnimate, fxDone, fxEase, fxEnter, fxInstall, fxNavPill, fxSetLevel, fxSkeleton, fxTime } from './js/fx.js';
+import { fxCharts, fxCounts, fxTabs, fxAnimate, fxDone, fxEase, fxEnter, fxInstall, fxNavPill, fxSetLevel, fxSkeleton, fxTime } from './js/fx.js';
 import { contentSearchAction } from './js/content_search.js';
 import { renderSpread, spreadAction } from './js/spread.js';
 import { healthAction, renderHealth } from './js/health.js';
@@ -8,7 +8,7 @@ import { actionAllowed, applyPermissions } from './js/common.js';
 import { handleReviewKeydown, openReview, refreshReviewBadge, rememberReviewer, renderReviews, reviewFilter } from './js/reviews.js';
 import { $, $$, VIEWS, WORKSPACE_TABS, button, connection, esc, info, list, number, panel, state, toast } from './js/common.js';
 import { api } from './js/api.js';
-import { activeJob, confirmJob, createJob, jobResultTarget, jobsMarkup, pollJobs, postJob, renderJobs, schedulePoll, stopPoll, updateJobs } from './js/jobs.js';
+import { fxJobEffects, activeJob, confirmJob, createJob, jobResultTarget, jobsMarkup, pollJobs, postJob, renderJobs, schedulePoll, stopPoll, updateJobs } from './js/jobs.js';
 import { activateCollectionTab, activateWorkspaceTab, handleWorkspaceTabKeydown, rememberCollectionDrafts, rememberMediaDrafts, restoreCollectionDrafts, restoreMediaDrafts, workspaceTab } from './js/workspace.js';
 import { changeWatchState, closeWatchCreate, openWatchCreate, pollWatches, stopWatchPoll, watchViewVisible } from './js/watches.js';
 import { renderOverview, renderProfiles, renderSettings, updateOverviewChart } from './js/views.js';
@@ -98,6 +98,7 @@ export async function loadView({ quiet = false } = {}) {
   setHeader(quiet);
   const root = $('#view-root');
   if (!root) return;
+  const fxSameView = root.dataset.view === state.view;
   root.setAttribute('aria-busy', 'true');
   if (!quiet) {
     if (!root.querySelector?.('.initial-loading, .skeleton') && root.innerHTML) {
@@ -117,7 +118,7 @@ export async function loadView({ quiet = false } = {}) {
     // A quiet refresh keeps forms live while awaiting the API; keep edits made meanwhile.
     rememberMediaDrafts();
     root.innerHTML = html;
-    if (!quiet) fxEnter(root);
+    if (!quiet) { fxEnter(root); fxCounts(root, number); fxCharts(root); }
     applyPermissions(root);
     root.dataset.view = state.view;
     root.dataset.db = state.db;
@@ -131,9 +132,11 @@ export async function loadView({ quiet = false } = {}) {
       }
     }
     if (['image', 'video'].includes(state.view)) restoreMediaDrafts();
-    if (WORKSPACE_TABS[state.view]) activateWorkspaceTab(state.view, workspaceTab(state.view), { updateUrl: false });
+    if (WORKSPACE_TABS[state.view]) activateWorkspaceTab(state.view, workspaceTab(state.view), { updateUrl: false, instant: true });
     // Message parts show saved extraction only; opening this list never downloads media.
     if (state.highlightIds?.size) root.querySelector('.row-highlight, .card-highlight')?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    fxTabs(root, quiet || !fxSameView);
+    fxJobEffects(root);
     syncFormOptions();
     syncVisionForm();
     schedulePoll();
