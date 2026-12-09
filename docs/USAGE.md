@@ -867,6 +867,21 @@ group, hoặc tài khoản không truy cập được, chỉ in cảnh báo và 
 - Link mời nhóm kín (`t.me/+...`, `t.me/joinchat/...`) bị **từ chối kèm hướng dẫn** —
   bản web không xem được group kín.
 
+## Chung người vận hành
+
+Backend `GET /api/spread/operators` tìm các kênh/nhóm đã thu thập cùng công bố
+username liên hệ, bot hoặc link mời trong mô tả mới nhất hay bài tự đăng (bỏ qua
+bài chuyển tiếp). Kết quả kèm nguồn, số bài, ID bài mẫu và cụm nguồn liên kết;
+mô tả có trọng số cao hơn bài đăng. Liên hệ xuất hiện quá phổ biến được đánh dấu
+`common` và không dùng để nối cụm. Đây là **đầu mối để kiểm chứng, không phải bằng
+chứng** rằng các nguồn có cùng người vận hành. Hệ thống chỉ đối chiếu dữ liệu nguồn
+đã lưu, không gọi API tra cứu hay lập hồ sơ các tài khoản liên hệ.
+
+Mô tả kênh/nhóm được lưu tự động vào `profiles` và snapshot SQLite mỗi lần thu thập
+bằng `api --channel` hoặc `web --channel` (kể cả nguồn từ `--seed-file` ở bản web).
+Dùng `--no-source-profile` để tắt. API nhận `since`, `until`, `min_sources` (mặc định 2),
+`include_posts=0|1|true|false` và `limit`; khoảng thời gian chỉ lọc bài đăng.
+
 ## Tra cứu username: `--user` (tài khoản này là ai?)
 
 Nhập một username (kênh / nhóm / bot / người dùng) để xem thông tin công khai:

@@ -494,6 +494,8 @@ async def lookup_entity(client, target: str | int, limit: int = 0, photo_dir: st
     `sensitive_profile=True` mới đọc số điện thoại/trạng thái hoạt động và
     liệt kê nhóm/kênh dùng chung (`common_limit > 0`, chỉ với người dùng).
     """
+    if isinstance(target, str) and re.fullmatch(r"-?\d{1,19}", target.strip()):
+        target = int(target.strip())
     try:
         entity = await client.get_entity(target)
     except Exception as exc:
@@ -1293,6 +1295,12 @@ async def run_async(args) -> int:
         sources.append(f"kênh/nhóm {target}")
         try:
             records += await fetch_history(client, target, args.limit, since=since, until=until)
+            if not getattr(args, "no_source_profile", False):
+                try:
+                    profile, _ = await lookup_entity(client, target, 0, photo_dir="", save_photo=False)
+                    profiles.append({**profile, "source_profile": True})
+                except Exception as exc:
+                    print(f"    ! {target}: không lấy được mô tả nguồn ({type(exc).__name__}: {exc})")
             if getattr(args, "include_linked_groups", False):
                 extra = await fetch_linked_group(client, target, args.limit, str(target),
                                                  since=since, until=until)
@@ -1340,7 +1348,8 @@ async def run_async(args) -> int:
     await client.disconnect()
 
     for profile in profiles:                  # in lại kèm thống kê điểm
-        print_profile(profile, records, noun=NOUN_API)
+        if not profile.get("source_profile"):
+            print_profile(profile, records, noun=NOUN_API)
 
     kw_payload = (username_payload(records, args.keyword, extra_usernames=extra_usernames)
                   if args.keyword else None)
@@ -1396,6 +1405,8 @@ def _main() -> int:
                    help="kênh công khai / group kín / ID (lặp lại được)")
     p.add_argument("--include-linked-groups", action="store_true",
                    help="lấy thêm tin của group thảo luận gắn với từng --channel (nếu có và truy cập được)")
+    p.add_argument("--no-source-profile", action="store_true",
+                   help="không lưu mô tả kênh/nhóm khi thu thập bài đăng")
     discovery = p.add_mutually_exclusive_group()
     discovery.add_argument("--linked-groups-only", action="store_true",
                    help="chỉ dò group thảo luận của các --channel rồi ghi danh sách nguồn (không lấy tin)")
@@ -1483,7 +1494,8 @@ def _main() -> int:
         records = payload.get("posts", []) if isinstance(payload, dict) else payload
         profiles = (payload.get("profiles") or []) if isinstance(payload, dict) else []
         for profile in profiles:
-            print_profile(profile, records, noun=NOUN_API)
+            if not profile.get("source_profile"):
+                print_profile(profile, records, noun=NOUN_API)
         stored_usernames = payload.get("usernames") if isinstance(payload, dict) else None
         if args.keyword:
             print_username_payload(username_payload(records, args.keyword), noun=NOUN_API)

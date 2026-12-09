@@ -39,14 +39,23 @@ class QueriesMixin:
 
     @staticmethod
     def spread(conn, view, params):
-        from .. import propagation
-        allowed = {'since', 'until', 'min_count'} if view == 'graph' else {'since', 'until', 'min_sources', 'max_hamming', 'limit'}
-        if view not in ('graph', 'clusters') or set(params) - allowed:
+        from .. import operators, propagation
+        views = {'graph': (propagation.forward_graph, {'since', 'until', 'min_count'}),
+                 'clusters': (propagation.similar_clusters,
+                              {'since', 'until', 'min_sources', 'max_hamming', 'limit'}),
+                 'operators': (operators.operator_network,
+                               {'since', 'until', 'min_sources', 'include_posts', 'limit'})}
+        if view not in views or set(params) - views[view][1]:
             raise DashboardError('Tham số lan truyền không hợp lệ.')
         try:
             args = {key: int(value) if key in ('min_count', 'min_sources', 'max_hamming', 'limit') else value
                     for key, value in params.items()}
-            return (propagation.forward_graph if view == 'graph' else propagation.similar_clusters)(conn, **args)
+            if 'include_posts' in args:
+                value = args['include_posts']
+                if value not in ('0', '1', 'true', 'false'):
+                    raise ValueError('include_posts phải là 0, 1, true hoặc false')
+                args['include_posts'] = value in ('1', 'true')
+            return views[view][0](conn, **args)
         except (ValueError, TypeError) as exc:
             raise DashboardError(str(exc)) from None
 

@@ -1,5 +1,6 @@
 """Offline dashboard tests. Every database, media file, and backup is temporary."""
 from contextlib import closing, contextmanager
+from email.message import Message
 import hashlib
 import http.client
 import io
@@ -597,6 +598,46 @@ class DashboardTest(unittest.TestCase):
         self.addCleanup(thread.join, 3)
         self.addCleanup(server.shutdown)
         return server
+
+    def test_operator_route_viewer_and_validation_without_sockets(self):
+        from telegram_demo.dashboard_core.http import minimum_role
+
+        with Database(self.dbpath) as db:
+            db.save_payload({'profiles': [
+                {'username': name, 'kind': 'channel', 'about': '@sharedadmin', 'source_profile': True}
+                for name in ('firstsource', 'secondsource')]})
+        with patch.object(ds, 'lan_addresses', return_value=set()), \
+                patch.object(ds.ThreadingHTTPServer, '__init__', autospec=True, return_value=None) as init:
+            server = self.app.create_server(0)
+        server.server_port = 8765
+        handler_type = init.call_args.args[2]
+
+        def request(params=''):
+            handler = handler_type.__new__(handler_type)
+            handler.command, handler.path, handler.server = 'GET', '/api/spread/operators' + params, server
+            handler.client_address = ('127.0.0.1', 1234)
+            handler.connection = Mock()
+            handler.headers = Message()
+            handler.headers['Host'] = '127.0.0.1:8765'
+            handler.headers['Cookie'] = 'dashboard_session=viewer-session'
+            handler.rfile, handler.wfile = io.BytesIO(), io.BytesIO()
+            handler.send_response, handler.send_header, handler.end_headers = Mock(), Mock(), Mock()
+            with patch.object(self.app._accounts, 'enabled', return_value=True), \
+                    patch.object(self.app._accounts, 'session', return_value={'username': 'reader', 'role': 'viewer'}):
+                handler.do_GET()
+            return handler.send_response.call_args.args[0], json.loads(handler.wfile.getvalue())
+
+        self.assertEqual(minimum_role('GET', '/api/spread/operators'), 'viewer')
+        self.assertEqual(minimum_role('HEAD', '/api/spread/operators'), 'viewer')
+        for value in ('0', '1', 'true', 'false'):
+            status, result = request('?include_posts=' + value)
+            self.assertEqual(status, 200, result)
+            self.assertEqual(result['contacts'][0]['display'], '@sharedadmin')
+            self.assertEqual(len(result['contacts'][0]['sources']), 2)
+        for params in ('limit=0', 'limit=x', 'min_sources=1', 'min_sources=1001', 'include_posts=yes',
+                       'include_posts=', 'since=bad', 'until=bad', 'max_hamming=1', 'unexpected=1'):
+            with self.subTest(params=params):
+                self.assertEqual(request('?' + params)[0], 400)
 
     def request(self, server, method, path, payload=None, headers=None):
         conn = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=5)

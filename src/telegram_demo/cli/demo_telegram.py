@@ -428,6 +428,8 @@ def _main() -> int:
                    help="chạy dữ liệu mẫu offline (không cần mạng)")
     p.add_argument("--channel", action="append", metavar="KENH",
                    help="kênh công khai: durov, @durov, t.me/durov (lặp lại được)")
+    p.add_argument("--no-source-profile", action="store_true",
+                   help="không lưu mô tả kênh khi thu thập bài đăng")
     p.add_argument("--user", action="append", metavar="USERNAME",
                    help="tra cứu một tài khoản/kênh/nhóm theo username (lặp lại được); "
                         "kênh/nhóm công khai còn được lấy luôn bài đăng gần đây")
@@ -476,7 +478,8 @@ def _main() -> int:
         records = payload.get("posts", []) if isinstance(payload, dict) else payload
         profiles = (payload.get("profiles") or []) if isinstance(payload, dict) else []
         for prof in profiles:
-            print_profile(prof, records, noun=NOUN_WEB)
+            if not prof.get("source_profile"):
+                print_profile(prof, records, noun=NOUN_WEB)
         if not records:
             print(f"[!] Không có bài đăng nào trong {args.report}", file=sys.stderr)
             return 1 if not profiles else 0
@@ -554,6 +557,11 @@ def _main() -> int:
             print(f"[!] {exc}", file=sys.stderr)
             errors += 1
             continue
+        if not args.no_source_profile:
+            profiles.append(make_profile(
+                _info.get("channel") or name, "channel", source="web", source_profile=True,
+                about=_info.get("channel_description"), subscribers=_info.get("subscribers"),
+                title=_info.get("channel_title")))
         for rec in found:
             key = f"{rec['channel']}/{rec['message_id']}"
             if key not in seen:
@@ -566,7 +574,8 @@ def _main() -> int:
     records.sort(key=lambda r: -analysis_score(r.get("analysis") or {}))
 
     for profile in profiles:
-        print_profile(profile, records, noun=NOUN_WEB)
+        if not profile.get("source_profile"):
+            print_profile(profile, records, noun=NOUN_WEB)
 
     kw_payload = username_payload(records, args.keyword) if args.keyword else None
 

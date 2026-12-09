@@ -27,7 +27,7 @@ ROUTE_ROLES = (
     ("GET", r"/", "viewer"),
     ("GET", r"/(?:index\.html|style\.css|logo\.svg|favicon\.ico|app\.js|shell\.js|entrance\.js|js/[^?]+|assets/[^?]+)", "viewer"),
     ("GET", r"/api/(?:bootstrap|me|watches|jobs|media|message-media|overview|trends|reviews|message|messages|sources|search-results|runs|profiles|images|videos)", "viewer"),
-    ("GET", r"/api/spread/(?:graph|clusters|searches(?:/[1-9][0-9]*)?)", "viewer"),
+    ("GET", r"/api/spread/(?:graph|clusters|operators|searches(?:/[1-9][0-9]*)?)", "viewer"),
     ("GET", r"/api/jobs/[a-f0-9]{32}", "viewer"),
     ("GET", r"/api/messages/[1-9][0-9]{0,12}", "viewer"),
     ("GET", r"/api/(?:audit|users)", "admin"),
@@ -270,7 +270,7 @@ class HttpMixin:
                             result = app.cases_read(conn, int(route.rsplit('/', 1)[1]))
                         elif route == '/api/spread/searches' or re.fullmatch(r'/api/spread/searches/[1-9][0-9]*', route):
                             result = app.content_searches(conn, q, int(route.rsplit('/', 1)[1]) if route != '/api/spread/searches' else None)
-                        elif route in ('/api/spread/graph', '/api/spread/clusters'):
+                        elif route in ('/api/spread/graph', '/api/spread/clusters', '/api/spread/operators'):
                             result = app.spread(conn, route.rsplit('/', 1)[1], q)
                         elif route == "/api/overview":
                             result = app.overview(conn)

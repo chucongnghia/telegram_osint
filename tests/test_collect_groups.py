@@ -287,6 +287,67 @@ class SimilarChannelTests(unittest.IsolatedAsyncioTestCase):
         storage.assert_not_called()
 
 
+class SourceProfileTests(unittest.IsolatedAsyncioTestCase):
+    async def collect(self, skip=False, failure=False, history_failure=False):
+        client = SimpleNamespace(disconnect=AsyncMock(), get_me=AsyncMock(return_value=SimpleNamespace()))
+        args = SimpleNamespace(watch=None, non_interactive=True, session='test', channel=['@chan'],
+                               out='out.json', user=None, limit=1, media_dir=None, login=False,
+                               login_bot=False, search=None, keyword=None, no_report=True,
+                               no_source_profile=skip)
+        lookup = AsyncMock(return_value=({'username': 'chan', 'about': '@sharedadmin'}, []),
+                           side_effect=RuntimeError('unavailable') if failure else None)
+        records = [{'channel': 'chan', 'message_id': '1', 'text': 'Tin mới', 'posted_at': '2026-12-01'}]
+        history = AsyncMock(return_value=records, side_effect=RuntimeError('no history') if history_failure else None)
+        with patch.object(api, '_missing', return_value=None), \
+                patch.object(api, 'load_credentials', return_value=(123, 'hash')), \
+                patch.object(api, 'bot_mode', return_value=False), \
+                patch.object(api, 'open_client', AsyncMock(return_value=(client, None))), \
+                patch.object(api, 'fetch_history', history), patch.object(api, 'lookup_entity', lookup), \
+                patch.object(api, 'write_json', side_effect=lambda path, rows, *a, **kw: rows) as write, \
+                patch.object(api, 'print_history'), patch.object(api, 'print_profile') as print_profile, \
+                redirect_stdout(io.StringIO()) as output:
+            status = await api.run_async(args)
+        client.disconnect.assert_awaited_once_with()
+        print_profile.assert_not_called()
+        return status, lookup, write, output.getvalue()
+
+    async def test_source_profile_saved_without_printing_full_profile(self):
+        status, lookup, write, _ = await self.collect()
+        self.assertEqual(status, 0)
+        lookup.assert_awaited_once()
+        self.assertEqual(lookup.await_args.args[1:], ('@chan', 0))
+        self.assertEqual(lookup.await_args.kwargs, {'photo_dir': '', 'save_photo': False})
+        self.assertTrue(write.call_args.kwargs['extra']['profiles'][0]['source_profile'])
+
+    async def test_no_source_profile_skips_lookup(self):
+        status, lookup, write, _ = await self.collect(skip=True)
+        self.assertEqual(status, 0)
+        lookup.assert_not_awaited()
+        self.assertIsNone(write.call_args.kwargs['extra'])
+
+    async def test_lookup_failure_does_not_abort_collection(self):
+        status, lookup, write, output = await self.collect(failure=True)
+        self.assertEqual(status, 0)
+        lookup.assert_awaited_once()
+        self.assertEqual(len(write.call_args.args[1]), 1)
+        self.assertIn('không lấy được mô tả nguồn', output)
+
+    async def test_failed_history_does_not_fetch_profile(self):
+        status, lookup, write, _ = await self.collect(history_failure=True)
+        self.assertEqual(status, 1)
+        lookup.assert_not_awaited()
+        write.assert_not_called()
+
+
+class SourceProfileFlagTests(unittest.TestCase):
+    def test_api_cli_accepts_no_source_profile(self):
+        run = AsyncMock(return_value=0)
+        with patch.object(sys, 'argv', ['api', '--channel', 'chan', '--no-source-profile']), \
+                patch.object(api, 'configure_storage'), patch.object(api, 'run_async', run):
+            self.assertEqual(api._main(), 0)
+        self.assertTrue(run.await_args.args[0].no_source_profile)
+
+
 def _async(value):
     async def run():
         return value
