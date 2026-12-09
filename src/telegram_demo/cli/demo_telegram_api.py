@@ -634,6 +634,42 @@ async def discover_linked_groups(client, targets) -> list[dict]:
     return rows
 
 
+async def recommend_channels(client, targets) -> list[dict]:
+    """Lấy nguồn tương tự do Telegram gợi ý, không tham gia hay thu tin."""
+    rows, seen = [], {}
+    for target in targets:
+        try:
+            entity = await client.get_entity(
+                int(target) if isinstance(target, str) and re.fullmatch(r"-?\d{1,19}", target.strip()) else target)
+            if not isinstance(entity, Channel) or not getattr(entity, "broadcast", False):
+                print(f"    - {target}: không phải kênh, bỏ qua")
+                continue
+            result = await client(functions.channels.GetChannelRecommendationsRequest(channel=entity))
+        except Exception as exc:
+            print(f"    ! {target}: không lấy được kênh tương tự ({type(exc).__name__})")
+            continue
+        target_label = str(target).lstrip("@")
+        for chat in result.chats:
+            if not isinstance(chat, Channel) or chat.id == entity.id:
+                continue
+            username = (getattr(chat, "username", None) or "").lstrip("@")
+            key = username.lower() or f"id:{chat.id}"
+            if key in seen:
+                row = seen[key]
+                if target_label not in row["similar_to"]:
+                    row["similar_to"].append(target_label)
+                    row["keywords"].append(f"tương tự {target_label}")
+                continue
+            row = {"username": username, "name": getattr(chat, "title", "") or username,
+                   "kind": "channel" if getattr(chat, "broadcast", False) else "group",
+                   "telegram_id": chat.id, "peer_type": "channel",
+                   "subscribers": getattr(chat, "participants_count", None) or None,
+                   "similar_to": [target_label], "keywords": [f"tương tự {target_label}"]}
+            rows.append(row)
+            seen[key] = row
+    return rows
+
+
 async def linked_group_entity(client, entity):
     """Group thảo luận gắn với một kênh (linked chat), nếu có và tài khoản truy cập được."""
     if not isinstance(entity, Channel):
@@ -1198,33 +1234,23 @@ async def run_async(args) -> int:
         return 2
 
     if getattr(args, "linked_groups_only", False):
-        rows, seen = [], set()
         try:
-            for target in args.channel or []:
-                try:
-                    entity = await client.get_entity(
-                        int(target) if isinstance(target, str) and re.fullmatch(r"-?\d{1,19}", target.strip()) else target)
-                except Exception as exc:
-                    print(f"    ! {target}: không truy cập được ({type(exc).__name__})")
-                    continue
-                group = await linked_group_entity(client, entity)
-                if group is None:
-                    print(f"    - {target}: không có group thảo luận công khai")
-                    continue
-                username = (getattr(group, "username", None) or "").lstrip("@")
-                key = username.lower() or f"id:{getattr(group, 'id', '')}"
-                if key in seen:
-                    continue
-                seen.add(key)
-                rows.append({"username": username, "name": getattr(group, "title", "") or username,
-                             "kind": "group", "telegram_id": getattr(group, "id", None),
-                             "peer_type": "channel", "linked_group_of": str(target),
-                             "keywords": [f"group của {str(target).lstrip('@')}"]})
+            rows = await discover_linked_groups(client, args.channel or [])
         finally:
             await client.disconnect()
         write_json(args.out, [], "telethon", noun="nguồn",
                    extra={"usernames": rows, "source": "linked-groups"})
         print(f"[i] Tìm thấy {len(rows)} group thảo luận từ {len(args.channel or [])} kênh/nhóm.")
+        return 0
+
+    if getattr(args, "similar_channels_only", False):
+        try:
+            rows = await recommend_channels(client, args.channel or [])
+        finally:
+            await client.disconnect()
+        write_json(args.out, [], "telethon", noun="nguồn",
+                   extra={"usernames": rows, "source": "similar-channels"})
+        print(f"[i] Telegram gợi ý {len(rows)} kênh tương tự từ {len(args.channel or [])} kênh.")
         return 0
 
     me = await client.get_me()
@@ -1370,8 +1396,12 @@ def _main() -> int:
                    help="kênh công khai / group kín / ID (lặp lại được)")
     p.add_argument("--include-linked-groups", action="store_true",
                    help="lấy thêm tin của group thảo luận gắn với từng --channel (nếu có và truy cập được)")
-    p.add_argument("--linked-groups-only", action="store_true",
+    discovery = p.add_mutually_exclusive_group()
+    discovery.add_argument("--linked-groups-only", action="store_true",
                    help="chỉ dò group thảo luận của các --channel rồi ghi danh sách nguồn (không lấy tin)")
+    discovery.add_argument("--similar-channels-only", action="store_true",
+                   help="Chỉ lấy danh sách kênh tương tự do Telegram gợi ý cho các --channel "
+                        "(không thu tin, không tham gia)")
     p.add_argument("--user", action="append", metavar="USERNAME",
                    help="tra cứu thông tin một tài khoản/kênh/nhóm theo username hoặc ID "
                         "(lặp lại được); kênh/nhóm còn được lấy luôn tin gần đây")

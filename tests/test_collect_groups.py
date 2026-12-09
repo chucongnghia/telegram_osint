@@ -2,18 +2,22 @@
 from __future__ import annotations
 
 import importlib.util
+from contextlib import redirect_stderr, redirect_stdout
+import io
 import sys
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
 
 HAS_TELETHON = importlib.util.find_spec("telethon") is not None
 
+from telegram_demo.cli import demo_telegram_api as api
+
 if HAS_TELETHON:
-    from telegram_demo.cli import demo_telegram_api as api
     from telethon.tl.types import Channel, PeerChannel
 
 
@@ -143,6 +147,144 @@ class LinkedGroupTests(unittest.IsolatedAsyncioTestCase):
         finally:
             api.linked_group_entity = original_linked
         self.assertEqual(seen, [-1001234567890])
+
+
+class FakeChannel(SimpleNamespace):
+    def __init__(self, channel_id, username=None, title=None, broadcast=True, participants_count=None):
+        super().__init__(id=channel_id, username=username, title=title, broadcast=broadcast,
+                         participants_count=participants_count)
+
+
+class FakeRecommendationsRequest:
+    def __init__(self, *, channel):
+        self.channel = channel
+
+
+class SimilarChannelTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        functions = SimpleNamespace(channels=SimpleNamespace(
+            GetChannelRecommendationsRequest=FakeRecommendationsRequest))
+        for name, value in (("Channel", FakeChannel), ("functions", functions)):
+            patcher = patch.object(api, name, value, create=True)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    async def test_recommend_channels_builds_rows_and_skips_self_and_non_channels(self):
+        requests = []
+
+        class FakeClient:
+            async def get_entity(self, target):
+                if target == "user":
+                    return SimpleNamespace(id=2)
+                return FakeChannel(1, broadcast=target != "group")
+
+            async def __call__(self, request):
+                requests.append(request)
+                return SimpleNamespace(chats=[
+                    FakeChannel(1), SimpleNamespace(id=3),
+                    FakeChannel(4, "other", "Kênh khác", participants_count=123),
+                    FakeChannel(5, "discussion", broadcast=False),
+                    FakeChannel(6, title="Kênh riêng", participants_count=0),
+                ])
+
+        with redirect_stdout(io.StringIO()) as output:
+            rows = await api.recommend_channels(FakeClient(), ["@chan", "user", "group"])
+        self.assertEqual(len(requests), 1)
+        self.assertIsInstance(requests[0], FakeRecommendationsRequest)
+        self.assertEqual(rows, [
+            {"username": "other", "name": "Kênh khác", "kind": "channel", "telegram_id": 4,
+             "peer_type": "channel", "subscribers": 123, "similar_to": ["chan"], "keywords": ["tương tự chan"]},
+            {"username": "discussion", "name": "discussion", "kind": "group", "telegram_id": 5,
+             "peer_type": "channel", "subscribers": None, "similar_to": ["chan"], "keywords": ["tương tự chan"]},
+            {"username": "", "name": "Kênh riêng", "kind": "channel", "telegram_id": 6,
+             "peer_type": "channel", "subscribers": None, "similar_to": ["chan"], "keywords": ["tương tự chan"]},
+        ])
+        for target in ("user", "group"):
+            self.assertIn(f"    - {target}: không phải kênh, bỏ qua", output.getvalue())
+
+    async def test_recommend_channels_merges_duplicates_across_targets(self):
+        class FakeClient:
+            async def get_entity(self, target):
+                return FakeChannel(1 if target == "@one" else 2)
+
+            async def __call__(self, request):
+                username = "Other" if request.channel.id == 1 else "other"
+                return SimpleNamespace(chats=[FakeChannel(10, username), FakeChannel(11), FakeChannel(11)])
+
+        rows = await api.recommend_channels(FakeClient(), ["@one", "two", "@one"])
+        self.assertEqual(len(rows), 2)
+        self.assertEqual([row["telegram_id"] for row in rows], [10, 11])
+        self.assertEqual(rows[0]["username"], "Other")
+        for row in rows:
+            self.assertEqual(row["similar_to"], ["one", "two"])
+            self.assertEqual(row["keywords"], ["tương tự one", "tương tự two"])
+
+    async def test_recommend_channels_survives_errors_and_resolves_numeric_target(self):
+        seen = []
+
+        class FakeClient:
+            async def get_entity(self, target):
+                seen.append(target)
+                if target == "missing":
+                    raise ValueError("not found")
+                return FakeChannel(1 if target == "broken" else 2)
+
+            async def __call__(self, request):
+                if request.channel.id == 1:
+                    raise RuntimeError("unavailable")
+                return SimpleNamespace(chats=[FakeChannel(10)])
+
+        with redirect_stdout(io.StringIO()) as output:
+            rows = await api.recommend_channels(FakeClient(), ["missing", "broken", "-1001234567890"])
+        self.assertEqual(seen, ["missing", "broken", -1001234567890])
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["similar_to"], ["-1001234567890"])
+        for target, error in (("missing", "ValueError"), ("broken", "RuntimeError")):
+            self.assertIn(f"    ! {target}: không lấy được kênh tương tự ({error})", output.getvalue())
+        self.assertEqual(await api.recommend_channels(FakeClient(), []), [])
+
+    async def test_discovery_modes_only_write_sources_and_always_disconnect(self):
+        for mode, helper, source in (("linked_groups", "discover_linked_groups", "linked-groups"),
+                                     ("similar_channels", "recommend_channels", "similar-channels")):
+            for targets in (["@chan"], None):
+                for fails in (False, True):
+                    with self.subTest(mode=mode, targets=targets, fails=fails):
+                        client = SimpleNamespace(disconnect=AsyncMock())
+                        args = SimpleNamespace(watch=None, non_interactive=True, session="test", channel=targets,
+                                               out="out.json", linked_groups_only=mode == "linked_groups",
+                                               similar_channels_only=mode == "similar_channels")
+                        rows = [{"username": "other"}] if targets else []
+                        discover = AsyncMock(side_effect=RuntimeError("failed") if fails else None,
+                                             return_value=rows)
+                        with patch.object(api, "_missing", return_value=None), \
+                                patch.object(api, "load_credentials", return_value=(123, "hash")), \
+                                patch.object(api, "bot_mode", return_value=False), \
+                                patch.object(api, "open_client", AsyncMock(return_value=(client, None))), \
+                                patch.object(api, helper, discover), \
+                                patch.object(api, "write_json") as write, redirect_stdout(io.StringIO()) as output:
+                            if fails:
+                                with self.assertRaises(RuntimeError):
+                                    await api.run_async(args)
+                                write.assert_not_called()
+                            else:
+                                self.assertEqual(await api.run_async(args), 0)
+                                write.assert_called_once_with("out.json", [], "telethon", noun="nguồn",
+                                                              extra={"usernames": rows, "source": source})
+                                if mode == "similar_channels":
+                                    self.assertIn(f"[i] Telegram gợi ý {len(rows)} kênh tương tự từ "
+                                                  f"{len(targets or [])} kênh.", output.getvalue())
+                        discover.assert_awaited_once_with(client, targets or [])
+                        client.disconnect.assert_awaited_once_with()
+
+    def test_discovery_flags_are_mutually_exclusive(self):
+        with patch.object(sys, "argv", ["api", "--linked-groups-only", "--similar-channels-only"]), \
+                redirect_stderr(io.StringIO()) as output, patch.object(api, "configure_storage") as storage:
+            with self.assertRaises(SystemExit) as error:
+                api._main()
+        self.assertEqual(error.exception.code, 2)
+        self.assertIn("--similar-channels-only", output.getvalue())
+        self.assertIn("--linked-groups-only", output.getvalue())
+        storage.assert_not_called()
 
 
 def _async(value):

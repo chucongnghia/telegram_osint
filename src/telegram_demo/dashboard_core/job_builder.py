@@ -39,6 +39,7 @@ class JobBuilderMixin:
             "collect": {"backend", "channels", "limit", "session", "jev", "jev_limit", "demo",
                         "linked_groups", "since", "until"},
             "linked_groups": {"channels", "session", "backend"},
+            "similar_channels": {"channels", "session", "backend"},
             "classify": {"limit", "query", "username", "include_demo", "recheck", "message_ids"},
             "lookup": {"username", "limit", "backend", "session"},
             "search": {"keyword", "limit", "backend", "session"},
@@ -167,7 +168,7 @@ class JobBuilderMixin:
                 argv += ["--scope", scope]
             if p.get("query"):
                 argv += ["--query", p["query"]]
-        elif kind == "linked_groups":
+        elif kind in ("linked_groups", "similar_channels"):
             p["channels"] = _text(p.get("channels", ""), "channels", 2000, True)
             names = self._names(p["channels"])
             p["session"] = self._session(p.get("session", ""))
@@ -175,7 +176,8 @@ class JobBuilderMixin:
             if not candidate.is_file():
                 raise DashboardError("Thiếu Python .venv-api; cấu hình môi trường bằng CLI trước.", "dependency", 409)
             interpreter = str(candidate)
-            argv = ["api", *dbflag, "--out", output, "--no-photo", "--no-report", "--linked-groups-only"]
+            flag = "--linked-groups-only" if kind == "linked_groups" else "--similar-channels-only"
+            argv = ["api", *dbflag, "--out", output, "--no-photo", "--no-report", flag]
             for name in names:
                 argv += ["--channel", name]
             argv += ["--session", p["session"]]
