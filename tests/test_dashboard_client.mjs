@@ -112,6 +112,31 @@ const fixtures = {
     { id: 8, title: 'Trùng tên', username: '', kind: 'chat' },
   ] },
   sources: { items: [{ title: hostile, username: 'fixture', kind: hostile, message_count: 1 }], total: 1 },
+  reach: {
+    coverage: { channels: 3, with_subscribers: 2 },
+    thresholds: {
+      min_posts: 7, min_age_hours: 36,
+      ghost_audience: { min_subscribers: 2000, max_reach_ratio: 0.04 },
+      over_reach: { min_reach_ratio: 1.6 },
+      flat_views: { min_posts: 11, min_median_views: 120, max_spread_ratio: 0.17 },
+      no_forwards: { min_posts: 21, min_median_views: 1200, max_forwards: 0 },
+      subscriber_jump: { max_days: 4, min_growth_ratio: 0.4, min_growth: 2000 },
+    },
+    items: [
+      { source: { id: 41, label: hostile, username: hostile }, subscribers: 1000,
+        median_views: 123, p10_views: 100, p90_views: 150, reach_ratio: 0.123, forwards_per_1k: 1.25,
+        posts: 10, score: 2, insufficient: false,
+        subscriber_history: [{ subscribers: 500 }, { subscribers: 1000 }],
+        flags: [{ label: hostile, detail: hostile, severity: 'warning' }] },
+      { source: { id: 42, label: 'Ít dữ liệu' }, subscribers: null,
+        median_views: null, p10_views: null, p90_views: null, reach_ratio: null, forwards_per_1k: null,
+        posts: 0, score: 1, insufficient: true, subscriber_history: [],
+        flags: [{ label: 'Chưa có số người theo dõi', detail: 'Thu thập lại nguồn.', severity: 'info' }] },
+      { source: { id: 43, label: 'Một mốc' }, subscribers: 100, median_views: 50,
+        p10_views: 50, p90_views: 50, reach_ratio: 0.5, forwards_per_1k: 0,
+        posts: 7, score: 0, insufficient: false, subscriber_history: [{ subscribers: 100 }], flags: [] },
+    ],
+  },
   profiles: { items: [{ title: hostile, bio: hostile, common_groups: [hostile], phone: hostile }], total: 1 },
   images: {
     files: [{ path: 'poster.png', name: hostile, size: 10 }],
@@ -224,6 +249,49 @@ for (const name of ['Overview', 'Messages', 'Sources', 'Collection', 'Profiles',
   console.log(`PASS render ${name}`);
 }
 assert(rendered.Messages.includes('class="data-table message-table"'), 'message table exposes mobile-specific class');
+{
+  const html = rendered.Sources;
+  assert(html.startsWith('<div class="section-stack">') && html.endsWith('</section></div>'), 'sources and reach panels share the section stack');
+  assert(html.indexOf('Danh sách nguồn') < html.indexOf('Kiểm tra lượt xem'), 'reach follows the sources panel');
+  assert(html.includes('3 kênh có lượt xem · 2 kênh có số người theo dõi. Thu thập lại nguồn để lưu số người theo dõi.'));
+  assert(html.includes('class="badge warning" title="&quot;&gt;&lt;script') && !html.includes(hostile), 'warning badges, labels, usernames and details are escaped');
+  assert(html.includes('<ul class="source-meta"><li>&quot;&gt;&lt;script'), 'flag details remain visible on touch');
+  assert(html.includes('class="badge neutral" title="Thu thập lại nguồn."'), 'info flags use neutral tone');
+  assert(html.includes('12,3%') && html.includes('<td>1,3</td>'), 'ratios and shares use Vietnamese one-decimal formatting');
+  assert(html.includes('p10–p90: 100–150'));
+  assert(html.includes('title="Cần ít nhất 7 bài đủ tuổi">Ít bài'));
+  assert(html.includes('<span class="muted">chưa có</span>') && html.includes('<td>—</td><td>—</td>'), 'missing counters are not displayed as zero');
+  assert.equal((html.match(/class="reach-sparkline"/g) || []).length, 1, 'only histories with at least two points get a sparkline');
+  assert(html.includes('width="80" height="20"') && html.includes('aria-hidden="true"><polyline') && html.includes('stroke="currentColor"'));
+  assert.equal((html.match(/class="row-highlight"/g) || []).length, 1, 'only score at least two is highlighted');
+  assert(html.includes('data-action="source-messages" data-id="41"') && html.includes('Mở tin của nguồn'), 'reach opens source messages with the existing action');
+  for (const threshold of ['2.000 người theo dõi', '4,0%', '160,0%', '11 bài', '120 lượt xem', '17,0%', '21 bài', '1.200 lượt xem', '40,0%', '4 ngày', '36 giờ']) {
+    assert(html.includes(threshold), `guide uses API threshold ${threshold}`);
+  }
+  const previous = fixtures.reach;
+  fixtures.reach = { ...previous, items: [], coverage: { channels: 0, with_subscribers: 0 } };
+  const emptyHtml = await client.renderSources();
+  assert(emptyHtml.includes('Chưa có kênh nào có lượt xem') && emptyHtml.includes('Lượt xem chỉ có với kênh (không phải nhóm) thu thập qua Telegram API hoặc bản web.'));
+  assert(!emptyHtml.includes('Thu thập lại nguồn để lưu số người theo dõi.</p>'), 'full coverage needs no collection reminder');
+  fixtures.reach = previous;
+  const oldFetch = context.fetch, calls = [], controller = new AbortController();
+  let releaseSources;
+  context.fetch = async (url, options) => {
+    calls.push({ path: new URL(url).pathname, signal: options.signal });
+    if (new URL(url).pathname === '/api/sources') await new Promise(resolve => { releaseSources = resolve; });
+    if (new URL(url).pathname === '/api/reach') return { ok: false, status: 500, json: async () => ({ error: hostile }) };
+    return oldFetch(url, options);
+  };
+  const pending = client.renderSources(controller.signal);
+  assert.deepEqual(calls.map(call => call.path), ['/api/sources', '/api/reach'], 'both requests start before sources resolve');
+  assert(calls.every(call => call.signal === controller.signal), 'requests share the supplied signal');
+  releaseSources();
+  const failureHtml = await pending;
+  assert(failureHtml.includes('data-table sources-table') && failureHtml.includes('Xem tin nhắn'), 'reach failure preserves the sources list');
+  assert(failureHtml.includes('<p class="muted"><small>Không tải được kiểm tra lượt xem:') && failureHtml.includes('&lt;script') && !failureHtml.includes(hostile), 'reach failure stays muted and escaped');
+  context.fetch = oldFetch;
+  console.log('PASS reach audit table, thresholds, escaping, sparklines, empty state and independent failure');
+}
 const newLabels = [
   'Kêu gọi bạo lực',
   'Kêu gọi phá hoại tài sản',

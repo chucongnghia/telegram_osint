@@ -19,6 +19,9 @@ python3 main.py dashboard --db data/jev-demo.sqlite3 --port 8766
 
 Server mặc định chỉ lắng nghe `127.0.0.1`. Đây là ứng dụng riêng ở cổng 8765, không thay thế giao diện DeepSeek Harness ở cổng 3080. Dừng server bằng Ctrl+C; các tác vụ con do server tạo cũng được dừng. Đóng tab trình duyệt **không** dừng server.
 
+Trang **Nguồn** có bảng **Kiểm tra lượt xem** so lượt xem với số người theo dõi, lịch sử người theo dõi và các dấu hiệu cần đối chiếu; đây chỉ là đầu mối, chưa phải bằng chứng.
+Mở **Cách đọc** trong bảng để xem ngưỡng từng dấu hiệu và tuổi tối thiểu của bài được tính.
+
 ## Xu hướng
 
 Tổng quan có mục **Xu hướng** cho cả viewer: hai đường SVG biểu diễn số tin

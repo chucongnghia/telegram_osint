@@ -51,10 +51,54 @@ function sourcesRows(items) {
     return `<tr><td><span class="source-name">${esc(item.title || item.username || item.id)}</span><div class="source-meta">${esc(item.username ? `@${String(item.username).replace(/^@/, '')}` : '')}</div></td><td>${esc(item.kind || '—')}</td><td>${number(item.message_count)}</td><td>${number(item.flagged)}</td><td class="source-actions">${button('Xem tin nhắn', 'source-messages', `data-id="${esc(item.id)}"`)}${collect}${button('Xóa nguồn', 'delete-source', `data-id="${esc(item.id)}" data-label="${esc(item.username || item.title || item.id)}" data-count="${esc(item.message_count)}"`, false, 'btn--danger')}</td></tr>`;
   }).join('');
 }
+function reachDecimal(value, percent = false) {
+  if (value == null) return '—';
+  return esc(new Intl.NumberFormat('vi-VN', { minimumFractionDigits: 1, maximumFractionDigits: 1, ...(percent ? { style: 'percent' } : {}) }).format(value));
+}
+function subscriberSparkline(history) {
+  const values = list(history).map(point => point.subscribers).filter(value => typeof value === 'number' && Number.isFinite(value));
+  if (values.length < 2) return '';
+  const low = Math.min(...values), high = Math.max(...values);
+  const points = values.map((value, index) => `${(1 + index * 78 / (values.length - 1)).toFixed(2)},${(high === low ? 10 : 19 - (value - low) * 18 / (high - low)).toFixed(2)}`).join(' ');
+  return `<svg class="reach-sparkline" width="80" height="20" viewBox="0 0 80 20" aria-hidden="true"><polyline points="${esc(points)}" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>`;
+}
+function reachGuide(thresholds = {}) {
+  const ghost = thresholds.ghost_audience || {}, over = thresholds.over_reach || {}, flat = thresholds.flat_views || {};
+  const sharing = thresholds.no_forwards || {}, jump = thresholds.subscriber_jump || {};
+  const lines = [
+    `Người theo dõi ảo?: ít nhất ${number(ghost.min_subscribers)} người theo dõi nhưng tỉ lệ xem dưới ${reachDecimal(ghost.max_reach_ratio, true)}.`,
+    `Lượt xem vượt số người theo dõi: tỉ lệ xem trên ${reachDecimal(over.min_reach_ratio, true)}; có thể do chia sẻ rộng.`,
+    `Lượt xem đều bất thường: ít nhất ${number(flat.min_posts)} bài, trung vị ít nhất ${number(flat.min_median_views)} lượt xem và (p90 − p10) / trung vị dưới ${reachDecimal(flat.max_spread_ratio, true)}.`,
+    `Không ai chia sẻ: ít nhất ${number(sharing.min_posts)} bài, trung vị ít nhất ${number(sharing.min_median_views)} lượt xem nhưng tổng lượt chuyển tiếp bằng ${number(sharing.max_forwards)}.`,
+    `Người theo dõi tăng đột biến: tăng ít nhất ${reachDecimal(jump.min_growth_ratio, true)} và ${number(jump.min_growth)} người trong tối đa ${number(jump.max_days)} ngày.`,
+    'Chưa có số người theo dõi: thu thập lại nguồn để lưu số người theo dõi.',
+    `Bỏ qua bài trẻ hơn ${number(thresholds.min_age_hours)} giờ vì lượt xem vẫn đang tăng.`,
+  ];
+  return `<details class="ocr-diagnostics"><summary>Cách đọc</summary><ul class="muted">${lines.map(line => `<li>${esc(line)}</li>`).join('')}</ul></details>`;
+}
+function reachPanel(data, error) {
+  const title = 'Kiểm tra lượt xem';
+  const subtitle = 'So lượt xem với số người theo dõi để tìm dấu hiệu mua lượt xem hoặc người theo dõi ảo. Chỉ là đầu mối, chưa phải bằng chứng.';
+  if (error) return panel(title, subtitle, `<p class="muted"><small>Không tải được kiểm tra lượt xem: ${esc(error.message)}</small></p>`);
+  const items = list(data.items), coverage = data.coverage || {}, thresholds = data.thresholds || {};
+  const rows = items.map(item => {
+    const source = item.source || {}, flags = list(item.flags);
+    const badges = flags.map(flag => `<span class="badge ${flag.severity === 'warning' ? 'warning' : 'neutral'}" title="${esc(flag.detail)}">${esc(flag.label)}</span>`).join(' ');
+    const insufficient = item.insufficient ? `<span class="badge neutral" title="${esc(`Cần ít nhất ${thresholds.min_posts ?? '—'} bài đủ tuổi`)}">Ít bài</span>` : '';
+    const details = flags.length ? `<ul class="source-meta">${flags.map(flag => `<li>${esc(flag.detail)}</li>`).join('')}</ul>` : '';
+    return `<tr${item.score >= 2 ? ' class="row-highlight"' : ''}><td><span class="source-name">${esc(source.label)}</span><div class="source-meta">${esc(source.username ? `@${String(source.username).replace(/^@/, '')}` : '')}</div></td><td>${item.subscribers == null ? '<span class="muted">chưa có</span>' : esc(number(item.subscribers))}${subscriberSparkline(item.subscriber_history)}</td><td>${item.median_views == null ? '—' : esc(number(item.median_views))}<div class="source-meta">p10–p90: ${item.p10_views == null ? '—' : esc(number(item.p10_views))}–${item.p90_views == null ? '—' : esc(number(item.p90_views))}</div></td><td>${reachDecimal(item.reach_ratio, true)}</td><td>${reachDecimal(item.forwards_per_1k)}</td><td>${esc(number(item.posts))}</td><td>${badges} ${insufficient}${details}</td><td>${button('Mở tin của nguồn', 'source-messages', `data-id="${esc(source.id)}"`)}</td></tr>`;
+  }).join('');
+  const coverageLine = `${number(coverage.channels)} kênh có lượt xem · ${number(coverage.with_subscribers)} kênh có số người theo dõi.${coverage.with_subscribers < coverage.channels ? ' Thu thập lại nguồn để lưu số người theo dõi.' : ''}`;
+  const content = items.length ? `<div class="table-wrap"><table class="data-table"><thead><tr><th>Kênh</th><th>Người theo dõi</th><th>Trung vị lượt xem</th><th>Tỉ lệ xem</th><th>Chia sẻ /1000 lượt xem</th><th>Bài</th><th>Dấu hiệu</th><th>Hành động</th></tr></thead><tbody>${rows}</tbody></table></div>` : empty('Chưa có kênh nào có lượt xem', 'Lượt xem chỉ có với kênh (không phải nhóm) thu thập qua Telegram API hoặc bản web.');
+  return panel(title, subtitle, `<p class="muted">${esc(coverageLine)}</p>${content}${reachGuide(thresholds)}`);
+}
 export async function renderSources(signal) {
-  const data = await api('sources', { signal });
+  const [data, reach] = await Promise.all([
+    api('sources', { signal }),
+    api('reach', { signal }).then(data => ({ data }), error => ({ error })),
+  ]);
   const items = list(data.items);
-  return panel('Danh sách nguồn', `${number(data.total ?? items.length)} nguồn đã lưu · bộ đếm từ SQLite`, items.length ? `<div class="table-wrap"><table class="data-table sources-table"><thead><tr><th>Nguồn</th><th>Loại</th><th>Tin nhắn</th><th>Heuristic gắn cờ</th><th>Hành động</th></tr></thead><tbody>${sourcesRows(items)}</tbody></table></div>` : empty('Chưa có nguồn dữ liệu', 'Thu thập tin nhắn từ một kênh công khai.', button('Thu thập dữ liệu', 'collect')));
+  return `<div class="section-stack">${panel('Danh sách nguồn', `${number(data.total ?? items.length)} nguồn đã lưu · bộ đếm từ SQLite`, items.length ? `<div class="table-wrap"><table class="data-table sources-table"><thead><tr><th>Nguồn</th><th>Loại</th><th>Tin nhắn</th><th>Heuristic gắn cờ</th><th>Hành động</th></tr></thead><tbody>${sourcesRows(items)}</tbody></table></div>` : empty('Chưa có nguồn dữ liệu', 'Thu thập tin nhắn từ một kênh công khai.', button('Thu thập dữ liệu', 'collect')))}${reachPanel(reach.data, reach.error)}</div>`;
 }
 function collectFields(prefix, watch = false) {
   const channels = field(`${prefix}-channels`, 'Kênh / nhóm công khai',
