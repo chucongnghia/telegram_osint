@@ -29,7 +29,8 @@ def extract_contacts(text: str) -> set[tuple[str, str]]:
         token = (parts[0][1:] if len(parts) == 1 and parts[0].startswith('+') else
                  parts[1] if len(parts) == 2 and parts[0].lower() == 'joinchat' else None)
         if token and _TOKEN.fullmatch(token):
-            contacts.add(('invite', token))
+            kind = 'phone' if len(parts) == 1 and token.isascii() and token.isdigit() else 'invite'
+            contacts.add((kind, token))
             continue
         if len(parts) == 2 and parts[0].lower() == 's':
             parts = parts[1:]
@@ -128,7 +129,7 @@ def operator_network(conn, since=None, until=None, min_sources=2, include_posts=
             continue
         items = [by_source[sid] for sid in sorted(by_source)]
         result['contacts'].append({
-            'kind': kind, 'value': value, 'display': f't.me/+{value}' if kind == 'invite' else f'@{value}',
+            'kind': kind, 'value': value, 'display': f't.me/+{value}' if kind in {'invite', 'phone'} else f'@{value}',
             'common': count >= 5 and count * 2 >= len(sources),
             'strength': sum(3 if s['in_about'] else 1 + int(s['posts'] >= 3) for s in items),
             'target_source': targets.get(value) if kind != 'invite' else None, 'sources': items})

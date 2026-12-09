@@ -167,7 +167,7 @@ function searchResultsTable() {
     const keywords = Array.isArray(item.keywords) ? item.keywords.map((word) => String(word)).join(', ') : String(item.keywords || '');
     const wanted = String(state.params.get('highlight') || '').toLowerCase();
     const hit = wanted && keywords.toLowerCase().includes(wanted);
-    return `<tr${hit ? ' class="row-highlight"' : ''}><td><input class="check-input" type="checkbox" name="source-pick" data-index="${index}" value="${esc(item.username || '')}" aria-label="Chọn ${esc(sourceHandle(item))}"></td><td><span class="source-name">${esc(sourceHandle(item))}</span></td><td>${esc(item.title || 'Không có tiêu đề')}</td><td>${esc(sourceKindLabel(item.kind))}</td><td class="text-cell">${esc(keywords || '—')}</td></tr>`;
+    return `<tr${hit ? ' class="row-highlight"' : ''}><td><input class="check-input" type="checkbox" name="source-pick" data-index="${index}" value="${esc(item.username || '')}" aria-label="Chọn ${esc(sourceHandle(item))}"></td><td><span class="source-name">${esc(sourceHandle(item))}</span></td><td>${esc(item.title || 'Không có tiêu đề')}</td><td>${esc(sourceKindLabel(item.kind))}${item.subscribers != null ? ` · ${number(item.subscribers)} người theo dõi` : ''}</td><td class="text-cell">${esc(keywords || '—')}</td></tr>`;
   }).join('');
   return `<div class="table-wrap"><table class="data-table"><thead><tr><th scope="col">${check('collect-select-all', 'select_all', 'Chọn tất cả', false, 'data-action="collect-select-all"')}</th><th scope="col">Nguồn</th><th scope="col">Tiêu đề</th><th scope="col">Loại</th><th scope="col">Từ khóa</th></tr></thead><tbody>${rows}</tbody></table></div>`;
 }
@@ -175,7 +175,8 @@ function collectSearchPanel(config) {
   const note = config.api_configured ? '' : info('Chưa cấu hình api_id/api_hash. Mở Cài đặt để nhập trước khi tìm nguồn bằng Telegram API.');
   const running = state.searchJobId ? info('Đang chạy tìm nguồn. Kết quả sẽ hiện khi tác vụ hoàn tất.') : '';
   const finding = state.linkedJobId ? info('Đang dò group thảo luận của các kênh đã chọn. Danh sách sẽ cập nhật khi xong.') : '';
-  return panel('Tìm nguồn theo từ khóa', 'Tìm công khai bằng Telegram API; chỉ hiện nguồn mới (chưa có tin trong DB) từ lượt tìm gần nhất.', `<form data-form="collect-search" id="collect-search-form"><div class="field collect-search-field"><label for="collect-search-keyword">Từ khóa</label>${textInput('collect-search-keyword', 'keyword', '', 'required maxlength="200" placeholder="vd: rao ban"')}</div><div class="collect-search-actions"><button class="btn btn--secondary" type="submit">Tìm nguồn</button>${button('Thêm nguồn đã chọn', 'collect-add')}${button('Tìm group của kênh đã chọn', 'collect-find-groups')}</div><p class="field-error" data-form-error role="alert" hidden></p><p class="inline-status" data-form-status role="status"></p></form>${note}${running}${finding}${searchResultsTable()}`);
+  const similar = state.similarJobId ? info('Đang hỏi Telegram các kênh tương tự…') : '';
+  return panel('Tìm nguồn theo từ khóa', 'Tìm công khai bằng Telegram API; chỉ hiện nguồn mới (chưa có tin trong DB) từ lượt tìm gần nhất.', `<form data-form="collect-search" id="collect-search-form"><div class="field collect-search-field"><label for="collect-search-keyword">Từ khóa</label>${textInput('collect-search-keyword', 'keyword', '', 'required maxlength="200" placeholder="vd: rao ban"')}</div><div class="collect-search-actions"><button class="btn btn--secondary" type="submit">Tìm nguồn</button>${button('Thêm nguồn đã chọn', 'collect-add')}${button('Tìm group của kênh đã chọn', 'collect-find-groups')}${button('Tìm kênh tương tự', 'collect-find-similar')}</div><p class="field-error" data-form-error role="alert" hidden></p><p class="inline-status" data-form-status role="status"></p></form>${note}${running}${finding}${similar}${searchResultsTable()}`);
 }
 function collectSourcesPanel() {
   const sources = list(state.collectSources);
@@ -235,10 +236,12 @@ export async function renderCollection(signal) {
   const watch = watchPanel();
   return `<div class="collection-workspace section-stack">${collectionTabs()}${keyWarning()}${info('Thu thập sử dụng mạng. Khi bật Jev, nội dung tin nhắn có thể được gửi tới nhà cung cấp mô hình và phát sinh chi phí. Bạn sẽ xác nhận trước khi gửi.')}${collectionTabPanel('search', collectSearchPanel(config))}${collectionTabPanel('selected', collectSourcesPanel() + collectRunPanel())}${collectionTabPanel('watch', watch)}</div>`;
 }
-async function fetchSourceResults({ excludeCollected = true, onlyLinked = false } = {}) {
+async function fetchSourceResults({ excludeCollected = true, onlyLinked = false, onlySimilar = false } = {}) {
   const data = await api(`search-results?limit=100&exclude_collected=${excludeCollected ? 1 : 0}`);
   const items = list(data.items);
-  state.searchResults = onlyLinked
+  state.searchResults = onlySimilar
+    ? items.filter((item) => list(item.keywords).some((word) => String(word).startsWith('tương tự ')))
+    : onlyLinked
     ? items.filter((item) => list(item.keywords).some((word) => String(word).startsWith('group của ')))
     : items;
   return state.searchResults.length;
@@ -249,6 +252,13 @@ export async function loadLinkedGroupResults() {
   toast(count
     ? `Đã dò được ${number(count)} group thảo luận; tick group cần thu thập.`
     : 'Không dò được group công khai nào từ các kênh đã chọn.');
+}
+export async function loadSimilarResults() {
+  const count = await fetchSourceResults({ excludeCollected: true, onlySimilar: true });
+  if (state.view === 'collection') await loadView({ quiet: true });
+  toast(count
+    ? `Telegram gợi ý ${number(count)} kênh mới; tick kênh cần thu thập.`
+    : 'Telegram không gợi ý kênh mới nào (hoặc đều đã thu thập).');
 }
 export async function loadSourceResults() {
   const count = await fetchSourceResults();

@@ -2758,7 +2758,8 @@ class DashboardTest(unittest.TestCase):
     def test_search_results_lists_saved_sources(self):
         with Database(self.dbpath) as db:
             db.save_payload({"backend": "api", "keywords": ["đầu tư"], "usernames": [
-                {"username": "chanone", "name": "Kênh Một", "kind": "channel", "keywords": ["đầu tư"]},
+                {"username": "chanone", "name": "Kênh Một", "kind": "channel", "keywords": ["đầu tư"],
+                 "subscribers": 12345, "similar_to": ["otherchannel"]},
                 {"username": "usertwo", "name": "Người Hai", "kind": "user", "keywords": ["đầu tư", "lãi"]}]},
                 tool="test", source="test")
         with self.app.read_db(None) as conn:
@@ -2769,6 +2770,11 @@ class DashboardTest(unittest.TestCase):
         self.assertEqual(channel["kind"], "channel")
         self.assertEqual(channel["title"], "Kênh Một")
         self.assertEqual(channel["keywords"], ["đầu tư"])
+        self.assertEqual(channel["subscribers"], 12345)
+        self.assertEqual(channel["similar_to"], ["otherchannel"])
+        user = next(item for item in result["items"] if item["username"] == "usertwo")
+        self.assertIsNone(user["subscribers"])
+        self.assertEqual(user["similar_to"], [])
         # Only the newest search run is shown, and collected sources are hidden.
         with Database(self.dbpath) as db:
             db.save_payload({"backend": "api", "usernames": [

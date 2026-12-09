@@ -1,6 +1,6 @@
 import { fxAnimate, fxDone, fxEase, fxOn, fxOpenDialog } from './fx.js';
 import { renderContentSearch } from './content_search.js';
-import { $, badge, button, canReview, date, empty, esc, field, list, number, panel, selectOptions, state, textInput } from './common.js';
+import { $, badge, button, canReview, check, date, empty, esc, field, list, number, panel, selectOptions, state, textInput } from './common.js';
 import { api } from './api.js';
 import { navigate } from '../app.js';
 
@@ -13,9 +13,33 @@ function spreadDuration(minutes) {
 }
 
 export function spreadFilters(view) {
-  if (view === 'search') return `<form class="toolbar" data-form="spread-filter">${field('spread-view', 'Góc nhìn', `<select id="spread-view" name="view">${selectOptions([['clusters', 'Cụm nội dung'], ['graph', 'Chuyển tiếp'], ['search', 'Tìm ngoài nguồn đã thu thập']], view)}</select>`)}<button type="submit" class="btn btn--secondary">Đổi góc nhìn</button></form>`;
+  const views = [['clusters', 'Cụm nội dung'], ['graph', 'Chuyển tiếp'], ['operators', 'Chung người vận hành'], ['search', 'Tìm ngoài nguồn đã thu thập']];
+  const selector = field('spread-view', 'Góc nhìn', `<select id="spread-view" name="view">${selectOptions(views, view)}</select>`);
+  if (view === 'search') return `<form class="toolbar" data-form="spread-filter">${selector}<button type="submit" class="btn btn--secondary">Đổi góc nhìn</button></form>`;
   const input = (name, label, value, attrs = '') => field(`spread-${name}`, label, textInput(`spread-${name}`, name, value, attrs));
-  return `<form class="section-stack" data-form="spread-filter"><div class="form-grid">${field('spread-view', 'Góc nhìn', `<select id="spread-view" name="view">${selectOptions([['clusters', 'Cụm nội dung'], ['graph', 'Chuyển tiếp'], ['search', 'Tìm ngoài nguồn đã thu thập']], view)}</select>`)}${input('since', 'Từ ngày', (state.params.get('since') || '').slice(0, 10), 'type="date"')}${input('until', 'Đến ngày', (state.params.get('until') || '').slice(0, 10), 'type="date"')}${view === 'clusters' ? input('min_sources', 'Số nguồn tối thiểu', state.params.get('min_sources') || 2, 'type="number" min="2" max="1000000" required') + input('max_hamming', 'Khoảng cách SimHash', state.params.get('max_hamming') || 3, 'type="number" min="0" max="3" required') + input('limit', 'Số cụm tối đa', state.params.get('limit') || 50, 'type="number" min="1" max="500" required') : input('min_count', 'Số lần chuyển tiếp tối thiểu', state.params.get('min_count') || 1, 'type="number" min="1" max="1000000000" required')}</div><p class="muted">Cụm mặc định trong 30 ngày gần nhất. SimHash không phát hiện diễn đạt lại; các kết quả là đầu mối để người duyệt đối chiếu, chưa chứng minh phối hợp.</p><p data-form-error class="field-error" role="alert" hidden></p><button class="btn btn--secondary" type="submit">Xem lan truyền</button></form>`;
+  const minimum = input('min_sources', 'Số nguồn tối thiểu', state.params.get('min_sources') || 2, `type="number" min="2" max="${view === 'operators' ? 1000 : 1000000}" required`);
+  const extra = view === 'operators'
+    ? minimum + check('spread-include-posts', 'include_posts', 'Tính cả liên hệ trong bài đăng', state.params.get('include_posts') !== '0') + input('limit', 'Số liên hệ tối đa', state.params.get('limit') || 100, 'type="number" min="1" max="500" required')
+    : view === 'clusters'
+      ? minimum + input('max_hamming', 'Khoảng cách SimHash', state.params.get('max_hamming') || 3, 'type="number" min="0" max="3" required') + input('limit', 'Số cụm tối đa', state.params.get('limit') || 50, 'type="number" min="1" max="500" required')
+      : input('min_count', 'Số lần chuyển tiếp tối thiểu', state.params.get('min_count') || 1, 'type="number" min="1" max="1000000000" required');
+  const note = view === 'operators'
+    ? 'Đầu mối: các nguồn công bố cùng một liên hệ (username, bot, link mời) trong phần giới thiệu hoặc bài tự đăng — có thể cùng người vận hành, chưa phải bằng chứng. Bài chuyển tiếp không được tính.'
+    : 'Cụm mặc định trong 30 ngày gần nhất. SimHash không phát hiện diễn đạt lại; các kết quả là đầu mối để người duyệt đối chiếu, chưa chứng minh phối hợp.';
+  return `<form class="section-stack" data-form="spread-filter"><div class="form-grid">${selector}${input('since', 'Từ ngày', (state.params.get('since') || '').slice(0, 10), 'type="date"')}${input('until', 'Đến ngày', (state.params.get('until') || '').slice(0, 10), 'type="date"')}${extra}</div><p class="muted">${esc(note)}</p><p data-form-error class="field-error" role="alert" hidden></p><button class="btn btn--secondary" type="submit">Xem lan truyền</button></form>`;
+}
+export function operatorsMarkup(data) {
+  const coverage = data.coverage || {};
+  const coverageLine = `<p class="muted">Đã có giới thiệu của ${number(coverage.with_about)}/${number(coverage.sources)} nguồn.${Number(coverage.with_about) < Number(coverage.sources) ? ' Thu thập lại nguồn để lấy giới thiệu còn thiếu.' : ''}</p>`;
+  if (!list(data.contacts).length) return coverageLine + empty('Chưa thấy liên hệ dùng chung', 'Cần phần giới thiệu hoặc bài tự đăng của ít nhất hai nguồn có cùng liên hệ.');
+  const clusters = list(data.clusters).map(cluster => `<article class="spread-card"><div class="quick-actions">${badge(`${number(list(cluster.sources).length)} nguồn`, 'blue')}</div><div class="quick-actions">${list(cluster.sources).map(source => badge(source.label)).join('')}</div><p class="muted">Qua: ${esc(list(cluster.contacts).join(', '))}</p></article>`).join('');
+  const rows = list(data.contacts).map(contact => {
+    const kind = { bot: 'Bot', invite: 'Link mời', phone: 'Số điện thoại' }[contact.kind];
+    const common = contact.common ? '<span class="badge neutral" title="Xuất hiện ở nhiều nguồn — có thể chỉ là kênh/bot lớn">Phổ biến</span>' : '';
+    const sources = list(contact.sources).map(source => `<div>${esc(source.label)}${source.in_about ? ' · giới thiệu' : ''}${source.posts ? ` · ${number(source.posts)} bài` : ''}${list(source.sample_message_ids).length ? button('Mở chi tiết tin nhắn', 'message', `data-id="${esc(source.sample_message_ids[0])}"`) : ''}</div>`).join('');
+    return `<tr><td class="text-cell">${esc(contact.display)} ${kind ? badge(kind) : ''} ${common}${contact.target_source ? '<div class="muted">cũng là nguồn đã thu thập</div>' : ''}</td><td>${number(list(contact.sources).length)}</td><td>${esc(contact.strength)}</td><td class="text-cell">${sources}</td></tr>`;
+  }).join('');
+  return `${coverageLine}<h3>Nhóm nguồn có thể chung người vận hành</h3>${clusters}<h3>Liên hệ dùng chung</h3><div class="table-wrap"><table class="data-table"><thead><tr><th scope="col">Liên hệ</th><th scope="col">Số nguồn</th><th scope="col">Độ mạnh</th><th scope="col">Nguồn</th></tr></thead><tbody>${rows}</tbody></table></div>`;
 }
 export function clusterMarkup(cluster) {
   const snippet = String(cluster.representative_text || '');
@@ -231,15 +255,15 @@ export function mountSpreadGraph(root, { quiet = false } = {}) {
 export async function renderSpread(signal) {
   stopSpreadGraph();
   const db = state.db;
-  const view = ['graph', 'search'].includes(state.params.get('view')) ? state.params.get('view') : 'clusters';
+  const view = ['graph', 'search', 'operators'].includes(state.params.get('view')) ? state.params.get('view') : 'clusters';
   if (view === 'search') return renderContentSearch(signal, spreadFilters(view));
   const params = new URLSearchParams();
-  const keys = view === 'graph' ? ['since', 'until', 'min_count'] : ['since', 'until', 'min_sources', 'max_hamming', 'limit'];
+  const keys = view === 'operators' ? ['since', 'until', 'min_sources', 'include_posts', 'limit'] : view === 'graph' ? ['since', 'until', 'min_count'] : ['since', 'until', 'min_sources', 'max_hamming', 'limit'];
   for (const key of keys) if (state.params.get(key)) params.set(key, state.params.get(key));
   const data = await api(`spread/${view}?${params}`, { signal });
   if (!signal?.aborted && db === state.db) state.spread = { db, view, data, sort: 'count', descending: true, selectedNode: null };
-  const content = !data.supported ? '<p class="muted">Database chưa hỗ trợ lan truyền. Nâng cấp bằng CLI thu thập hoặc db stats trước khi xem.</p>' : view === 'clusters' ? list(data.clusters).map(clusterMarkup).join('') || empty('Chưa có cụm', 'Cần ít nhất hai nguồn trong khoảng thời gian đã chọn.') : list(data.edges).length ? graphMarkup(data) : empty('Chưa có chuyển tiếp', 'Chỉ thống kê nguồn gốc là kênh/nhóm đã ghi nhận.');
-  return `<div class="section-stack">${panel('Phạm vi lan truyền', 'Chỉ phân tích nguồn kênh/nhóm; không tổng hợp theo tác giả.', spreadFilters(view))}${panel(view === 'graph' ? 'Đồ thị chuyển tiếp' : 'Cụm nội dung tương tự', '', `<div id="spread-results">${content}</div>`)}</div>`;
+  const content = !data.supported ? '<p class="muted">Database chưa hỗ trợ lan truyền. Nâng cấp bằng CLI thu thập hoặc db stats trước khi xem.</p>' : view === 'operators' ? operatorsMarkup(data) : view === 'clusters' ? list(data.clusters).map(clusterMarkup).join('') || empty('Chưa có cụm', 'Cần ít nhất hai nguồn trong khoảng thời gian đã chọn.') : list(data.edges).length ? graphMarkup(data) : empty('Chưa có chuyển tiếp', 'Chỉ thống kê nguồn gốc là kênh/nhóm đã ghi nhận.');
+  return `<div class="section-stack">${panel('Phạm vi lan truyền', 'Chỉ phân tích nguồn kênh/nhóm; không tổng hợp theo tác giả.', spreadFilters(view))}${panel(view === 'operators' ? 'Chung người vận hành' : view === 'graph' ? 'Đồ thị chuyển tiếp' : 'Cụm nội dung tương tự', '', `<div id="spread-results">${content}</div>`)}</div>`;
 }
 export async function spreadAction(action, target) {
   if (!action.startsWith('spread-')) return false;
@@ -279,6 +303,8 @@ export async function spreadForm(form, values) {
   if (form.dataset.form !== 'spread-filter') return false;
   const params = {};
   for (const [key, value] of Object.entries(values)) if (value !== '') params[key] = value;
+  const includePosts = form.querySelector('[name="include_posts"]');
+  if (params.view === 'operators' && includePosts) params.include_posts = includePosts.checked ? '1' : '0';
   // Date inputs express inclusive calendar days in UTC.
   if (params.until) params.until += 'T23:59:59.999Z';
   await navigate('spread', params);

@@ -177,7 +177,7 @@ vm.runInContext(source.replace(/^export (?=(?:async )?function|const|let|class)/
     fxLevel, fxSetLevel, fxOn, fxAnimate, fxDone, fxRipple, fxFlip, fxEnter, fxNavPill, fxOpenDialog, fxCloseDialog, fxInstall, fxSkeleton, toast,
     renderHealth, maintenanceForm, healthAction,
     pollJobs, openMessage, contentSearchForm, contentSearchHits, contentSearchError, contentSearchQuota, renderContentSearch, submitContentSearch, contentSearchAction,
-    renderSpread, clusterMarkup, spreadTimeline, graphMarkup, spreadAction, spreadForm, spreadGraphLayout, spreadGraphSvg, spreadGraphRows, spreadTableMarkup, mountSpreadGraph, stopSpreadGraph, spreadGraphHighlight,
+    renderSpread, spreadFilters, clusterMarkup, spreadTimeline, graphMarkup, spreadAction, spreadForm, spreadGraphLayout, spreadGraphSvg, spreadGraphRows, spreadTableMarkup, mountSpreadGraph, stopSpreadGraph, spreadGraphHighlight,
     renderCases, caseItemMarkup, caseAction, caseForm,
     renderReviews, reviewCards, reviewForm, openReview, saveReview, handleReviewKeydown, rememberReviewer, reviewerName,
     accountsEnabled, canAdmin, canReview, actionAllowed, formAllowed, applyPermissions, adminSection, renderIdentity, logout, openPasswordDialog, accountForm,
@@ -189,7 +189,7 @@ vm.runInContext(source.replace(/^export (?=(?:async )?function|const|let|class)/
     needsClassification, classifyMessageParams,
     overviewLabelValues, labelBarChart, labelPieChart, overviewChartMarkup, overviewSourceTable, updateOverviewChart, trendsMarkup, renderTrends,
     addCollectSources, applyCollectLimit, collectFields, collectLimit, sourceKindLabel, startSelectedCollection,
-    collectRangeParams, collectRangeLabel, collectSourcesPanel,
+    collectRangeParams, collectRangeLabel, collectSourcesPanel, collectSearchPanel,
     telegramApiPanel, telegramApiStatus, loadSourceResults, jobResultTarget, firstChannel,
     collectionTab, activateCollectionTab, handleCollectionTabKeydown, handleRouteChange,
     rememberCollectionDrafts, restoreCollectionDrafts,
@@ -1001,11 +1001,12 @@ assert(compactSearchForm);
 assert(!compactSearchForm.includes('name="limit"'), 'result limit is not a hidden field either');
 assert(compactSearchForm.includes('<div class="field collect-search-field"><label for="collect-search-keyword">Từ khóa</label><input'), 'keyword label and input share the inline field');
 const searchActions = compactSearchForm.match(/<div class="collect-search-actions">([\s\S]*?)<\/div>/)?.[1];
-assert.equal((searchActions?.match(/<button\b/g) || []).length, 3, 'all three search actions share one row');
+assert.equal((searchActions?.match(/<button\b/g) || []).length, 4, 'all four search actions share one row');
 assert(searchActions.includes('type="submit">Tìm nguồn</button>'));
 assert(searchActions.includes('data-action="collect-add"'));
 assert(searchActions.includes('data-action="collect-find-groups"'));
-assert.equal((searchActions.match(/type="button"/g) || []).length, 2, 'adding sources and finding groups never submit the search form');
+assert(searchActions.includes('data-action="collect-find-similar"'));
+assert.equal((searchActions.match(/type="button"/g) || []).length, 3, 'source actions never submit the search form');
 assert(!collectionHtml.includes('collect-search-backend'), 'source search has no method selector');
 assert(!collectionHtml.includes('name="session"'), 'collection and watch have no session selectors');
 assert(control(collectionHtml, 'collect-global-limit').includes('max="1000"'));
@@ -1306,6 +1307,69 @@ assert.equal(client.state.linkedJobId, 'new-job', 'the client tracks the discove
 client.state.linkedJobId = '';
 client.state.searchResults = [];
 console.log('PASS find discussion groups for selected channels');
+
+// Similar-channel discovery shares channel selection, with a selected-source fallback.
+{
+  const target = { dataset: { action: 'collect-find-similar' }, disabled: false, tagName: 'BUTTON' };
+  target.closest = selector => selector === '[data-action]' ? target : null;
+  const previousQSA = document.querySelectorAll;
+  client.state.searchResults = [
+    { username: 'picked', kind: 'channel' }, { username: 'person', kind: 'user' },
+    { telegram_id: 333, kind: 'channel' },
+  ];
+  client.state.collectSources = [{ username: 'fallback', kind: 'channel' }];
+  document.querySelectorAll = selector => selector.startsWith('#view-root input[name="source-pick"]') ? findPicks : [];
+  await client.handleAction({ target });
+  const lastSimilarJob = () => JSON.parse(requests.findLast(r => r.options?.method === 'POST' && r.options.body.includes('"kind":"similar_channels"')).options.body);
+  assert.deepEqual(lastSimilarJob().params, { channels: 'picked,-1000000000333' });
+  assert.equal(client.state.similarJobId, 'new-job');
+  document.querySelectorAll = () => [];
+  client.state.collectSources = [{ username: 'fallback', kind: 'channel' }, { username: 'manual', kind: 'unknown' }, { username: 'skip', kind: 'group' }];
+  await client.handleAction({ target });
+  assert.deepEqual(lastSimilarJob().params, { channels: 'fallback,manual' });
+  client.state.collectSources = Array.from({ length: 22 }, (_, i) => ({ username: `chan${i}`, kind: 'channel' }));
+  await client.handleAction({ target });
+  assert.equal(lastSimilarJob().params.channels.split(',').length, 20, 'discovery respects the backend limit');
+  client.state.collectSources = [];
+  const beforeEmpty = requests.length;
+  await client.handleAction({ target });
+  assert.equal(requests.length, beforeEmpty, 'no sources produces a toast without posting a job');
+  document.querySelectorAll = previousQSA;
+  assert.equal(client.jobResultTarget({ kind: 'similar_channels' }).view, 'collection');
+  assert.equal(client.jobResultTarget({ kind: 'linked_groups' }).view, 'collection');
+
+  const previousJobs = fixtures.jobs, previousResults = fixtures['search-results'];
+  const previousView = client.state.view;
+  client.state.view = 'jobs';
+  client.state.jobs = [{ id: 'new-job', kind: 'similar_channels', status: 'running' }];
+  fixtures.jobs = { items: [{ id: 'new-job', kind: 'similar_channels', status: 'completed' }] };
+  fixtures['search-results'] = { items: [
+    { username: 'suggested', kind: 'channel', subscribers: 12345, keywords: ['tương tự picked'] },
+    { username: 'discussion', kind: 'group', keywords: ['group của picked'] },
+    { username: 'other', kind: 'channel', keywords: ['khác tương tự picked'] },
+  ] };
+  await client.pollJobs();
+  assert.equal(client.state.similarJobId, '', 'completed similar job is cleared');
+  assert.equal(client.state.searchResults.length, 1, 'completion only shows rows prefixed tương tự');
+  assert.equal(client.state.searchResults[0].username, 'suggested');
+  assert.equal(requests.findLast(r => r.url.pathname === '/api/search-results').url.searchParams.get('exclude_collected'), '1');
+  assert(client.collectSearchPanel({ api_configured: true }).includes('12.345 người theo dõi'));
+  client.state.similarJobId = 'running';
+  assert(client.collectSearchPanel({ api_configured: true }).includes('Đang hỏi Telegram các kênh tương tự…'));
+  client.state.similarJobId = '';
+  const previousMe = client.state.me, previousAccounts = client.state.bootstrap.accounts_enabled;
+  client.state.bootstrap.accounts_enabled = true;
+  client.state.me = { role: 'viewer' };
+  assert(!client.actionAllowed('collect-find-similar'), 'Telegram discovery is admin only');
+  client.state.me = previousMe;
+  client.state.bootstrap.accounts_enabled = previousAccounts;
+  client.state.searchResults = [];
+  client.state.view = previousView;
+  fixtures.jobs = previousJobs;
+  fixtures['search-results'] = previousResults;
+}
+console.log('PASS similar channels selection, fallback, limit and completion filtering');
+
 
 
 client.state.jobs = [{ id: 'active', status: 'running' }];
@@ -2672,6 +2736,61 @@ const manyNodes = Array.from({ length: 55 }, (_, i) => ({ id: String(i), label: 
 const largeGraph = client.graphMarkup({ nodes: manyNodes, edges: manyNodes.slice(1).map(n => ({ origin: '0', target: n.id, count: 1, flagged_share: 0 })) });
 assert.equal((largeGraph.match(/<circle /g) || []).length, 41, 'SVG contains only the nodes on the 40 heaviest edges');
 assert(largeGraph.includes('Hiển thị 40/54 cạnh nhiều nhất; bảng bên dưới có đủ.') && (largeGraph.match(/<tr>/g) || []).length === 55, 'edge cap note accompanies the complete table');
+
+// Shared operator leads remain plain text and open only local sample messages.
+{
+  const previousSpread = fixtures.spread;
+  const source = { id: 1, label: hostile, username: 'one', in_about: true, posts: 3, sample_message_ids: [42, 43] };
+  fixtures.spread = {
+    supported: true, coverage: { sources: 3, with_about: 2 },
+    clusters: [{ sources: [source, { id: 2, label: 'Hai' }], contacts: [hostile, '@helperbot'] }],
+    contacts: [
+      { kind: 'bot', display: hostile, strength: hostile, common: true, target_source: source, sources: [source, { label: 'Hai', posts: 1 }] },
+      { kind: 'invite', display: 't.me/+TOKEN', strength: 2, sources: [source] },
+      { kind: 'phone', display: 't.me/+12345', strength: 2, sources: [source] },
+    ],
+  };
+  client.state.params = new URLSearchParams({ view: 'operators', since: '2026-12-01', until: '2026-12-03T23:59:59.999Z', min_sources: '3', limit: '70' });
+  let html = await client.renderSpread();
+  assert(html.includes('Chung người vận hành') && html.includes('Nhóm nguồn có thể chung người vận hành') && html.includes('2 nguồn'));
+  assert(html.includes('Liên hệ dùng chung') && html.includes('class="data-table"') && html.includes('Qua: '));
+  assert(!html.includes(hostile) && html.includes('&lt;script'), 'all source, contact and strength evidence is escaped');
+  assert(html.includes('Đã có giới thiệu của 2/3 nguồn. Thu thập lại nguồn để lấy giới thiệu còn thiếu.'));
+  assert(html.includes('Phổ biến') && html.includes('Xuất hiện ở nhiều nguồn — có thể chỉ là kênh/bot lớn'));
+  assert(html.includes('Bot') && html.includes('Link mời') && html.includes('Số điện thoại'));
+  assert(html.includes('cũng là nguồn đã thu thập') && html.includes('· giới thiệu') && html.includes('· 3 bài'));
+  assert(html.includes('data-action="message" data-id="42"') && !html.includes('data-id="43"'));
+  assert(!/<a[^>]+href="[^" ]*(?:t\.me|helperbot)/.test(html), 'contact handles are never links');
+  assert(/name="include_posts"[^>]*checked/.test(html), 'post contacts are checked by default');
+  assert(client.spreadFilters('search').includes('value="operators"'), 'the search-only filter also offers operators');
+  const form = element(); form.dataset.form = 'spread-filter';
+  form.querySelector = selector => selector === '[name="include_posts"]' ? { checked: false } : null;
+  await client.spreadForm(form, { view: 'operators', since: '2026-12-01', until: '2026-12-03', min_sources: '3', limit: '70' });
+  await client.loadView(); // Simulate the browser's hashchange event.
+  assert.equal(client.state.params.get('include_posts'), '0');
+  const request = requests.findLast(r => r.url.pathname === '/api/spread/operators');
+  assert.equal(request.url.searchParams.get('include_posts'), '0', 'unchecked explicitly sends zero to API');
+  assert.equal(request.url.searchParams.get('since'), '2026-12-01');
+  assert.equal(request.url.searchParams.get('until'), '2026-12-03T23:59:59.999Z');
+  assert.equal(request.url.searchParams.get('min_sources'), '3');
+  assert.equal(request.url.searchParams.get('limit'), '70');
+  html = await client.renderSpread();
+  assert(!/name="include_posts"[^>]*checked/.test(html), 'unchecked survives navigation');
+  form.querySelector = () => ({ checked: true });
+  await client.spreadForm(form, { view: 'operators' });
+  await client.loadView();
+  assert.equal(requests.findLast(r => r.url.pathname === '/api/spread/operators').url.searchParams.get('include_posts'), '1');
+  fixtures.spread = { supported: true, coverage: { sources: 2, with_about: 2 }, contacts: [], clusters: [] };
+  html = await client.renderSpread();
+  assert(html.includes('Chưa thấy liên hệ dùng chung') && html.includes('Cần phần giới thiệu hoặc bài tự đăng của ít nhất hai nguồn có cùng liên hệ.'));
+  assert(!html.includes('Thu thập lại nguồn để lấy giới thiệu còn thiếu.'));
+  fixtures.spread = { supported: false };
+  assert((await client.renderSpread()).includes('Database chưa hỗ trợ lan truyền'));
+  fixtures.spread = previousSpread;
+  client.state.params = new URLSearchParams({ view: 'graph' });
+  await client.renderSpread();
+}
+console.log('PASS operators clusters, contacts, hostile text, post checkbox and empty state');
 
 // FX4: pure layout, real dimensions, interaction and cleanup without browser-only APIs.
 const layoutFixture = {

@@ -198,6 +198,8 @@ Hai thư viện ảnh/video có bộ lọc **Nguồn thu thập**, **Tất cả 
 - **Thu thập thêm từ một nguồn:** mỗi dòng ở màn hình **Nguồn dữ liệu** có nút **Thu thập thêm**, mở cửa sổ cấu hình cho đúng nguồn đó: số tin tối đa (1–1000, mặc định 20), khoảng thời gian kèm ô giờ **HH:MM** (bỏ trống là lấy tin mới nhất), và tuỳ chọn thu cả group thảo luận của kênh. Bấm **Bắt đầu thu thập** mới gửi tác vụ `collect` qua Telegram API với Jev bật (ngân sách bằng đúng số tin đã chọn, tối đa 1000) sau hộp xác nhận chi phí; đóng hoặc hủy không gửi gì. Nguồn không có username dùng ID số (kênh/nhóm ở dạng `-100…`); nguồn không xác định được handle thì nút bị thay bằng dấu —.
 - **Thu thập theo nguồn:** (1) nhập từ khoá, chạy **Tìm nguồn** — tác vụ `search` ghi kết quả vào `search_results`; danh sách chỉ hiện **nguồn mới**: lấy lượt tìm gần nhất và loại nguồn đã có tin nhắn hoặc bản tổng kết thu thập trong DB, nên không trộn kết quả cũ; (2) danh sách nguồn hiện ra với loại (Người dùng/Nhóm/Kênh) và từ khoá khớp, tick rồi **Thêm nguồn đã chọn** — hoặc dán trực tiếp `@kênh`/`@group`/ID `-100…` vào ô **Thêm nguồn thủ công**; (3) đặt **Số tin tối đa mỗi nguồn** chung, bấm **Áp dụng cho tất cả**, hoặc sửa từng dòng; (4) **Thu thập đã chọn** gửi mỗi nguồn một tác vụ `collect` với Jev bật sẵn. Ô **Từ ngày** / **Đến ngày** (tuỳ chọn) kèm ô giờ **HH:MM** giới hạn khoảng thời gian ngay khi lấy lịch sử: backend API bắt đầu từ mốc kết thúc rồi lùi về, backend web lọc từng trang và dừng khi đã cũ hơn mốc bắt đầu; mốc tính theo giờ địa phương. Giờ bắt đầu trống là 00:00; giờ kết thúc trống là hết ngày, còn có giờ thì tính hết phút đó. Tin không rõ thời gian bị bỏ khi có khoảng. Số tin tối đa mỗi nguồn vẫn là giới hạn trên. Nút **Xóa khoảng thời gian** bỏ giới hạn để lấy tin mới nhất; khoảng đang chọn cũng đi kèm tác vụ `collect_analyze`. Sau khi có kết quả tìm nguồn, tick các dòng loại **Kênh** rồi bấm **Tìm group của kênh đã chọn**: tác vụ `linked_groups` dò group thảo luận gắn với từng kênh và ghi kết quả thành một lượt nguồn mới; danh sách chuyển sang các group tìm được (kể cả group đã từng thu thập) để bạn tick và thêm vào nguồn.
 
+- **Tìm kênh tương tự:** tại **Thu thập → Tìm nguồn**, tick các dòng loại Kênh rồi bấm **Tìm kênh tương tự**. Nếu chưa tick kênh, dùng các kênh hoặc nguồn chưa rõ loại trong danh sách đã chọn; tối đa 20 kênh mỗi lượt. Tác vụ `similar_channels` hỏi Telegram và chỉ gợi ý nguồn chưa thu thập, kèm nhãn “tương tự …” và số người theo dõi nếu có. Tick các kênh cần thu thập để thêm vào danh sách chọn.
+
 Tùy chọn **Thu cả group thảo luận của kênh** (bật mặc định) khiến mỗi kênh được lấy thêm tin từ group thảo luận gắn với nó — nhãn nguồn của các tin đó là group, kèm trường `linked_group_of` cho biết group thuộc kênh nào. Ngân sách Jev của mỗi nguồn là `min(1000, số tin)` request — 1000 là mức trần CLI, không phải chi phí tiền tệ; mỗi tác vụ vẫn xác nhận trước khi chạy và có thể phát sinh chi phí.
 
 - **Video:** cần FFmpeg và runtime Whisper riêng đã mô tả trong [VIDEO](<VIDEO.md>). Dashboard không tự tải model. Bản giao diện này hỗ trợ bỏ qua vision hoặc cấu hình vision cục bộ qua môi trường; không tự bật quyền gửi frame tới dịch vụ từ xa. Thiếu âm thanh/thị giác phải hiện rõ; `partial` không phải kết quả kiểm tra đầy đủ.
@@ -340,6 +342,7 @@ thúc bao gồm hết ngày. Mặc định cụm lấy 30 ngày gần nhất.
   Reviewer/admin có **Thêm cả cụm vào hồ sơ**, dùng picker hồ sơ hiện có hoặc tạo
   hồ sơ mới. Toàn bộ tin được thêm trong một giao dịch qua API add-item hiện có;
   thử lại bỏ qua tin đã có, lỗi ID làm rollback cả lượt thêm.
+- **Chung người vận hành:** nhóm nguồn công bố cùng liên hệ trong giới thiệu hoặc bài tự đăng; bảng hiển thị liên hệ, số nguồn, độ mạnh và nút mở tin mẫu đã lưu. Có bộ lọc ngày, số nguồn tối thiểu, số liên hệ tối đa và tùy chọn **Tính cả liên hệ trong bài đăng** (bật mặc định); bài chuyển tiếp không được tính. Dòng độ phủ cho biết số nguồn đã có giới thiệu và nhắc thu thập lại khi còn thiếu. Liên hệ là văn bản, gồm username, bot, link mời hoặc số điện thoại; nhãn **Phổ biến** nhắc rằng đó có thể chỉ là kênh/bot lớn. Đây là đầu mối, chưa phải bằng chứng chung người vận hành.
 - **Chuyển tiếp:** đồ thị mạng phân tầng trái→phải theo hướng chuyển tiếp: nguồn gốc
   (chỉ chuyển đi) tô đặc ở bên trái, nguồn đăng lại ở các tầng sau. Nút to theo số tin,
   cạnh dày theo số lượt và ngả màu cảnh báo khi tỷ lệ cần duyệt cao; tooltip của cạnh ghi
@@ -350,8 +353,9 @@ thúc bao gồm hết ngày. Mặc định cụm lấy 30 ngày gần nhất.
   thị. Ở mức hiệu ứng **Đầy đủ**, nét đứt chạy dọc cạnh theo hướng chuyển tiếp. SVG chạy
   cục bộ, không cần thư viện ngoài, giữ CSP `script-src 'self'`.
 
-Các endpoint chỉ đọc: `GET /api/spread/graph` (`since`, `until`, `min_count`) và
-`GET /api/spread/clusters` (`since`, `until`, `min_sources`, `max_hamming`, `limit`),
+Các endpoint chỉ đọc: `GET /api/spread/graph` (`since`, `until`, `min_count`),
+`GET /api/spread/clusters` (`since`, `until`, `min_sources`, `max_hamming`, `limit`) và
+`GET /api/spread/operators` (`since`, `until`, `min_sources`, `include_posts`, `limit`),
 cùng tham số database `db`. Thời gian là ISO 8601; `min_sources` ít nhất 2,
 `max_hamming` từ 0–3, `limit` từ 1–500. Tham số sai hoặc không biết trả 400.
 Database chưa có bảng schema v11 trả danh sách rỗng và `supported:false`, không

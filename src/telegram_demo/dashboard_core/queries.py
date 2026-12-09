@@ -426,7 +426,7 @@ class QueriesMixin:
             run_id = row[0] if row else None
         if run_id is None:
             return {"items": [], "total": 0, "run_id": None}
-        query = ("SELECT s.run_id, e.username, e.title, e.peer_type, e.telegram_id, s.keywords_json "
+        query = ("SELECT s.run_id, e.username, e.title, e.peer_type, e.telegram_id, s.keywords_json, s.result_json "
                  "FROM search_results s JOIN entities e ON e.id = s.entity_id WHERE s.run_id = ?")
         if exclude_collected:
             query += f" AND NOT {_COLLECTED_SOURCE_SQL}"
@@ -440,9 +440,14 @@ class QueriesMixin:
         items = []
         for row in rows:
             username = row["username"] or ""
+            result = ds._json(row["result_json"], {})
+            if not isinstance(result, dict):
+                result = {}
             items.append({"run_id": row["run_id"], "username": username,
                           "title": row["title"] or username,
                           "kind": row["peer_type"] or "unknown",
                           "telegram_id": row["telegram_id"],
-                          "keywords": ds._json(row["keywords_json"], [])})
+                          "keywords": ds._json(row["keywords_json"], []),
+                          "subscribers": result.get("subscribers"),
+                          "similar_to": result.get("similar_to", [])})
         return {"items": items, "total": total, "run_id": run_id}

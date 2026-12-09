@@ -37,6 +37,13 @@ class ContactTests(unittest.TestCase):
             ('username', 'admin_1'), ('username', 'backup1'), ('username', 'other1'),
             ('bot', 'helperbot'), ('invite', 'CaseSensitive_1-'), ('invite', 'OtherToken')})
 
+    def test_numeric_plus_links_are_phones_not_invites(self):
+        self.assertEqual(operators.extract_contacts(
+            't.me/+123456789 https://telegram.me/+987654321?text=hello '
+            't.me/+123abc t.me/joinchat/123456789'), {
+                ('phone', '123456789'), ('phone', '987654321'),
+                ('invite', '123abc'), ('invite', '123456789')})
+
     def test_post_links_emails_reserved_paths_and_invalid_handles(self):
         text = ('t.me/Someone/123 https://telegram.me/s/Someone/123 telegram.dog/c/123/456 '
                 'x@domain.com @domain.com x@domain @abcd @1abcde @abcde_ @' + 'a' * 33 + ' '
@@ -82,6 +89,13 @@ class NetworkTests(unittest.TestCase):
             {k: s[k] for k in ('id', 'label', 'username')} for s in contact['sources']],
             'contacts': ['@sharedadmin']}])
         self.assertEqual(self.network(min_sources=3)['contacts'], [])
+
+    def test_phone_display_in_shared_contacts(self):
+        self.save(profiles=[profile(10, 't.me/+123456789'), profile(20, 't.me/+123456789')])
+        contact, = self.network()['contacts']
+        self.assertEqual((contact['kind'], contact['value'], contact['display']),
+                         ('phone', '123456789', 't.me/+123456789'))
+        self.assertIsNone(contact['target_source'])
 
     def test_posts_forwarded_deleted_counts_and_samples(self):
         self.save(posts=[post(mid=i, text='@sharedadmin @sharedadmin',

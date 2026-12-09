@@ -581,7 +581,7 @@ h3 { font-size: 14px; line-height: 20px; letter-spacing: 0; font-weight: 500; }
   .toolbar > .field { flex-basis: 100%; width: 100%; }
   .field input:not([type=checkbox]), .field select, .field textarea, .collect-source-limit { min-height: 44px; font-size: 16px; }
 }
-/* Tìm nguồn: giữ ba thao tác trên cùng một hàng. */
+/* Tìm nguồn: giữ các thao tác trên cùng một hàng. */
 .collect-search-actions { display: flex; flex-wrap: nowrap; align-items: stretch; gap: 8px; margin-top: 12px; }
 .collect-search-actions > .btn { min-height: 44px; white-space: normal; }
 @media (max-width: 900px) {
