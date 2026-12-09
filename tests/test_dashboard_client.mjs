@@ -171,6 +171,7 @@ const context = vm.createContext({
 // Remove module declaration keywords only in the isolated copy. Production source is unchanged.
 vm.runInContext(source.replace(/^export (?=(?:async )?function|const|let|class)/gm, '') + `
   globalThis.clientTest = {
+    contentGraphModel, contentGraphSvg, contentGraphPanel, jobPhase, jobDuration,
     contentSearchFinishedToast, paletteCommands, paletteNormalize, paletteSelection, contentSearchReveal, contentSearchPhases, contentSearchBusy, mountContentSearchEffects, stopContentSearchEffects,
     fxCountMarkup, fxCounts, fxCharts, fxBadge, fxTabInk, fxTabs, fxJobTransitions, fxJobEffects, updateJobs, fxReviewPositions, fxReviewFlip,
     fxLevel, fxSetLevel, fxOn, fxAnimate, fxDone, fxRipple, fxFlip, fxEnter, fxNavPill, fxOpenDialog, fxCloseDialog, fxInstall, fxSkeleton, toast,
@@ -1340,8 +1341,7 @@ assert.equal(JSON.stringify(client.jobResultTarget({ kind: 'video_analyze', para
 assert.equal(client.jobResultTarget({ kind: 'db_backup', params: {} }).view, 'settings');
 assert.equal(client.jobResultTarget({ kind: 'unknown', params: {} }), null);
 const jobsHtml = await client.renderJobs();
-assert(jobsHtml.includes('data-action="job-result"'), 'jobs table offers result navigation');
-assert(jobsHtml.includes('Điều hướng'), 'navigation column is visible');
+assert(jobsHtml.includes('data-action="job-result"'), 'job cards offer result navigation');
 client.state.expandedJobs.set('saved', { logs: [] });
 assert(client.jobsMarkup().includes('Xem tin đã thu thập'), 'collect detail names the messages view');
 client.state.expandedJobs.clear();
@@ -1382,18 +1382,36 @@ assert(client.messageRows([{ id: 79, channel: 'x', text: 'chữ thôi' }]).inclu
 assert(!source.includes('hydrateMessageMedia'), 'no preview network requests are triggered by opening messages');
 console.log('PASS message rows split captions from image/video extraction');
 
-console.log('PASS jobs table lists tasks with result navigation and a raw detail log');
+console.log('PASS job cards list tasks with result navigation and a raw detail log');
+// Job cards: phase drives colour, the bar is decorative, notes stay readable.
+assert.equal(['running', 'cancelling', 'queued', 'pending', 'succeeded', 'failed', 'cancelled'].map(status => client.jobPhase({ status })).join(), 'run,run,queued,queued,done,failed,stopped');
+assert.equal(client.jobDuration({ started_at: '2026-01-01T00:00:00Z', ended_at: '2026-01-01T00:01:05Z' }), '1 phút 5 giây');
+assert.equal(client.jobDuration({ started_at: '2026-01-01T00:00:00Z', ended_at: '2026-01-01T02:03:00Z' }), '2 giờ 3 phút');
+assert.equal(client.jobDuration({ started_at: null, ended_at: '2026-01-01T00:00:00Z' }), '', 'unknown start has no duration');
+client.state.jobs = [{ id: 'run-1', kind: 'content_search', status: 'running', created_at: '2026-01-01T00:00:00Z', started_at: new Date(Date.now() - 5000).toISOString(), params: { message_id: 7, scopes: ['joined'] } },
+  { id: 'cls-1', kind: 'classify', status: 'queued', created_at: '2026-01-01T00:00:00Z', params: { message_ids: [3, 4, 5] } }];
+const runningCards = client.jobsMarkup();
+assert(runningCards.includes('class="job-item is-run"') && runningCards.includes('class="job-item is-queued"'));
+assert(/Tìm nơi khác có cùng tin #7</.test(runningCards), 'message subject is not doubled with the job name');
+assert(/<i style="animation-delay:-\d+ms,-\d+ms"><\/i>/.test(runningCards), 'stripes and slide keep their phase across polls');
+assert(runningCards.includes('Đang chạy 5 giây') || runningCards.includes('Đang chạy 4 giây') || runningCards.includes('Đang chạy 6 giây'), 'running note shows elapsed time');
+assert(runningCards.includes('tin: 3 tin') && !runningCards.includes('message_ids'), 'message id lists are counted, not dumped');
+assert(runningCards.includes('data-action="cancel-job"'), 'active jobs can be stopped from their card');
+client.state.jobs = [];
+console.log('PASS job cards show phase, elapsed time and continuous stripes');
+
 client.state.jobs = [{ id: 'job-abc12345', kind: 'collect', status: 'failed', created_at: '2026-11-20T14:05:00Z',
   started_at: '2026-11-20T14:05:01Z', ended_at: '2026-11-20T14:05:19Z', exit_code: 1,
   params: { channels: '@alpha, @beta', limit: 5, jev: true, jev_limit: 5 } }];
 client.state.expandedJobs.clear();
 const jobsTable = client.jobsMarkup();
-for (const heading of ['Tác vụ', 'Thời gian', 'Tham số', 'Chi tiết', 'Điều hướng']) {
-  assert(jobsTable.includes(`<th scope="col">${heading}</th>`), `jobs table has the ${heading} column`);
-}
-assert(jobsTable.includes('@alpha, @beta'), 'channels are summarised in the params column');
-assert(jobsTable.includes('tối đa: 5'), 'limit is summarised in the params column');
-assert(jobsTable.includes('data-action="job-result"'), 'row offers result navigation');
+assert(jobsTable.includes('class="job-item is-failed"'), 'each job is a card coloured by its phase');
+assert(jobsTable.includes('#job-abc1</span> · Thu thập tin nhắn @alpha'), 'card title names the job and its first source');
+assert(jobsTable.includes('<div class="job-item-bar" aria-hidden="true">'), 'progress bar is decorative; the state text carries meaning');
+assert(jobsTable.includes('mã thoát 1'), 'failed jobs show the exit code in the note');
+assert(jobsTable.includes('@alpha, @beta'), 'channels are summarised in the note');
+assert(jobsTable.includes('tối đa: 5'), 'limit is summarised in the note');
+assert(jobsTable.includes('data-action="job-result"'), 'card offers result navigation');
 assert(jobsTable.includes('Xem chi tiết'), 'row offers a detail button');
 assert(!jobsTable.includes('<pre class="job-log"'), 'log stays closed until details are requested');
 client.state.expandedJobs.set('job-abc12345', { logs: ['[i] Dòng 1', '[!] lỗi <script id=pwn>'] });
@@ -3032,6 +3050,39 @@ console.log('PASS admin health checks, escaped logs, visible policy instructions
   for (const label of ['Trùng khớp', 'Chưa thu thập', 'Kênh công khai', 'Đã tham gia', 'Cùng người gửi', 'cùng tài khoản', 'Chuyển tiếp', 'Mở trên Telegram', 'Xem tin đã lưu', 'Thu thập nguồn này', '0/10', 'Đã hết lượt']) assert(html.includes(label), label);
   assert(client.contentSearchHits([{ ...hit, similarity: 'partial', containment: .62, same_sender_basis: 'display_name', collected_source: true }]).includes('Một phần 62%'), 'partial badge carries coverage');
   assert(client.contentSearchHits([{ ...hit, same_sender_basis: 'display_name' }]).includes('trùng tên hiển thị'), 'name matches are distinct from account matches');
+  {
+    const graphHits = [
+      { peer_type: 'channel', telegram_id: 10, title: 'Nguồn gốc', similarity: 'exact' },
+      { peer_type: 'channel', telegram_id: 20, title: 'Kênh <b>B</b>', similarity: 'partial' },
+      { peer_type: 'channel', telegram_id: 20, title: 'Kênh <b>B</b>', similarity: 'near' },
+      { peer_type: 'chat', telegram_id: 30, title: 'Nhóm C', similarity: 'partial', is_forward: 1 },
+      ...Array.from({ length: 12 }, (_, i) => ({ peer_type: 'channel', telegram_id: 100 + i, title: `Kênh phụ ${i} có tên rất dài để rút gọn`, similarity: 'partial' })),
+    ];
+    const model = client.contentGraphModel({ id: 5, channel: 'Kênh gốc' }, { peer_type: 'channel', telegram_id: 10 }, graphHits);
+    assert.equal(model.origin.label, 'Kênh gốc');
+    assert(!model.targets.some(target => target.id === 'channel:10'), 'the origin source is not drawn as its own copy');
+    assert.equal(JSON.stringify(model.targets.slice(0, 2).map(target => [target.id, target.forward, target.rank, target.count])), JSON.stringify([['chat:30', true, 2, 1], ['channel:20', false, 1, 2]]), 'forwards first, then the best match; one node per source');
+    assert.equal(model.targets.length, 10); assert.equal(model.hidden, 4, 'at most ten sources are drawn; the rest are counted');
+    for (const width of [300, 520, 900]) {
+      const svg = client.contentGraphSvg(model, width);
+      assert(svg.includes(`width="${width}"`) && svg.includes('Kênh &lt;b&gt;B&lt;/b&gt;') && !svg.includes('<b>B</b>'), 'labels are escaped');
+      for (const [, x, text] of svg.matchAll(/<text x="([\d.]+)" y="[\d.]+">([^<]*)<\/text>/g)) {
+        if (Number(x) > 40) assert(Number(x) + Array.from(text.replace(/&[a-z#0-9]+;/g, "x")).length * 7 <= width + 1, `label fits inside a ${width}px graph`);
+      }
+      assert.equal((svg.match(/class="content-graph-edge is-forward"/g) || []).length, 1);
+      assert.equal((svg.match(/is-found is-partial/g) || []).length / 2, 8, 'partial-only sources are drawn lighter (edge + node)');
+      assert.equal((svg.match(/data-action="content-search-node"/g) || []).length, 10, 'every copy node opens its result row');
+    }
+    assert(!client.contentGraphSvg(model, 520).includes('content-graph-ring'));
+    assert(client.contentGraphSvg({ ...model, busy: true }, 520).includes('content-graph-ring'), 'a running search pulses the origin');
+    const lonely = client.contentGraphModel({ id: 5, channel: 'Kênh gốc' }, {}, []);
+    assert(client.contentGraphPanel(lonely).includes('Bấm “Tìm nơi khác có tin này”'));
+    assert(client.contentGraphPanel(lonely, true).includes('chưa thấy nơi nào khác'));
+    assert(client.contentGraphPanel(model).includes('+4 nguồn khác'));
+    assert(client.contentSearchHits([hit]).includes(`data-hit-source="${hit.peer_type || ''}:${hit.telegram_id}"`), 'result rows carry their source key for graph clicks');
+    console.log('PASS content search graph groups copies per source and keeps labels inside');
+  }
+
   assert(!client.contentSearchHits([{ ...hit, saved: false, url: 'javascript:bad' }]).includes('Mở trên Telegram'), 'unsafe source links have no action');
   assert(client.contentSearchError({ code: 'flood_wait', seconds: 91 }).includes('91 giây'), 'flood waits explain retry time');
   assert(client.contentSearchError('session_unauthorized').includes('chưa đăng nhập'), 'session failures have useful copy');

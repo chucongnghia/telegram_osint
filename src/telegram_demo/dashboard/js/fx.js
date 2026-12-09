@@ -85,7 +85,7 @@ export function fxFlip(getElements, mutate) {
 export function fxEnter(root, options = {}) {
   if (!root || !fxOn('minimal')) return;
   if (!fxOn()) return fxAnimate(root, [{ opacity: 0 }, { opacity: 1 }], { duration: fxTime('minimal', 200), easing: fxEase('decel') }, 'minimal');
-  const fxItems = '.message-table tbody tr, .jobs-table tbody tr, .source-row, .sources-table tbody tr, .overview-source-table tbody tr, .case-card, .review-card, .job-card, .watch-card, .spread-card, .analysis-card, .media-card, .media-evidence-card';
+  const fxItems = '.message-table tbody tr, .job-item, .source-row, .sources-table tbody tr, .overview-source-table tbody tr, .case-card, .review-card, .job-card, .watch-card, .spread-card, .analysis-card, .media-card, .media-evidence-card';
   const fxLeaves = [...(root.querySelectorAll?.(fxItems) || [])];
   const candidates = [...(root.querySelectorAll?.('.panel, .stat-card, .message-card') || [])];
   const elements = (options.children ? [...(root.children || [])] : candidates.filter(el => !candidates.some(parent => parent !== el && parent.contains?.(el)))).filter(el => !fxLeaves.some(item => item === el || item.contains?.(el)));

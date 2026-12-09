@@ -1,5 +1,5 @@
-import { fxAnimate, fxBadge, fxDone, fxOn } from './fx.js';
-import { $, $$, JOB_NAMES, STATUS_NAMES, button, date, empty, esc, info, list, number, panel, pretty, state, statusBadge, toast } from './common.js';
+import { fxAnimate, fxBadge, fxOn } from './fx.js';
+import { $, $$, JOB_NAMES, STATUS_NAMES, button, date, empty, esc, info, list, number, panel, pretty, state, toast } from './common.js';
 import { ApiError, api } from './api.js';
 import { loadLinkedGroupResults, loadSourceResults } from './collection.js';
 import { loadView, navigate } from '../app.js';
@@ -72,23 +72,75 @@ function jobParamsShort(job) {
   for (const [key, label] of [['limit', 'tối đa'], ['since', 'từ'], ['until', 'đến'], ['cycles', 'số tin'], ['minutes', 'phút'], ['analysis_id', 'bản phân tích'], ['image_id', 'bản phân tích'], ['message_id', 'tin'], ['run_id', 'lượt chạy']]) {
     if (params[key] !== undefined && params[key] !== null && params[key] !== '') add(label, params[key]);
   }
+  if (Array.isArray(params.message_ids) && params.message_ids.length) add('tin', params.message_ids.length === 1 ? `#${params.message_ids[0]}` : `${params.message_ids.length} tin`);
   if (params.jev) add('Jev', params.jev_limit ? `tối đa ${params.jev_limit}` : 'bật');
   if (params.ocr) add('OCR', 'bật');
   if (params.vision) add('thị giác', 'bật');
   for (const [key, value] of Object.entries(params)) {
     if (skip.has(key) || parts.length >= 4) break;
-    if (['channels', 'username', 'keyword', 'path', 'url', 'limit', 'since', 'until', 'cycles', 'minutes', 'analysis_id', 'image_id', 'message_id', 'run_id', 'jev', 'jev_limit', 'ocr', 'vision'].includes(key)) continue;
+    if (['channels', 'username', 'keyword', 'path', 'url', 'limit', 'since', 'until', 'cycles', 'minutes', 'analysis_id', 'image_id', 'message_id', 'message_ids', 'run_id', 'jev', 'jev_limit', 'ocr', 'vision'].includes(key)) continue;
     const text = typeof value === 'object' && value !== null ? JSON.stringify(value) : String(value);
     if (text && text !== 'false') parts.push(`${key}: ${text}`);
   }
   const joined = parts.join(' · ') || '—';
   return joined.length > 120 ? `${joined.slice(0, 117)}…` : joined;
 }
-function jobDetail(job) {
+export function jobDetail(job) {
   const detail = state.expandedJobs.get(String(job.id)) || {};
   const logs = detail.logs;
   const logText = Array.isArray(logs) ? logs.map((line) => typeof line === 'string' ? line : pretty(line)).join('\n') : (logs || 'Chưa có nhật ký được ghi nhận.');
-  return `<article class="job-card" data-job-id="${esc(job.id)}">${fxJobStrip(job)}<div class="panel-header"><div><h2 class="panel-title">${esc(JOB_NAMES[job.kind] || job.kind || 'Tác vụ')} <span class="source-meta">#${esc(job.id)}</span></h2><p class="panel-subtitle">${esc(date(job.created_at))}${job.params?.db ? ` · ${esc(job.params.db)}` : ''}</p></div>${fxJobStatus(job)}</div><div class="panel-body"><div class="meta-list"><span>Bắt đầu: ${esc(date(job.started_at))}</span><span>Kết thúc: ${esc(date(job.ended_at))}</span><span>Mã thoát: ${job.exit_code === undefined || job.exit_code === null ? '—' : esc(job.exit_code)}</span></div><div class="quick-actions">${jobResultTarget(job) ? button(jobResultTarget(job).label, 'job-result', `data-id="${esc(job.id)}"`) : ''}${button('Ẩn chi tiết', 'job-log', `data-id="${esc(job.id)}" aria-expanded="true" aria-controls="job-log-${esc(job.id)}"`)}${activeJob(job) ? button('Dừng tác vụ', 'cancel-job', `data-id="${esc(job.id)}"`) : ''}</div><div id="job-log-${esc(job.id)}" class="job-log-panel"><h3 class="section-heading">Tham số</h3><pre class="detail-text">${esc(pretty(detail.params || job.params || {}))}</pre><h3 class="section-heading">Nhật ký tiến trình</h3><pre class="job-log" tabindex="0">${esc(logText)}</pre></div></div></article>`;
+  return `<div id="job-log-${esc(job.id)}" class="job-log-panel"><div class="meta-list"><span>Tạo: ${esc(date(job.created_at))}</span><span>Bắt đầu: ${esc(date(job.started_at))}</span><span>Kết thúc: ${esc(date(job.ended_at))}</span><span>Mã thoát: ${job.exit_code === undefined || job.exit_code === null ? '—' : esc(job.exit_code)}</span>${job.params?.db ? `<span>CSDL: ${esc(job.params.db)}</span>` : ''}</div><h3 class="section-heading">Tham số</h3><pre class="detail-text">${esc(pretty(detail.params || job.params || {}))}</pre><h3 class="section-heading">Nhật ký tiến trình</h3><pre class="job-log" tabindex="0">${esc(logText)}</pre></div>`;
+}
+export function jobPhase(job) {
+  if (['running', 'cancelling'].includes(job.status)) return 'run';
+  if (activeJob(job)) return 'queued';
+  if (['succeeded', 'success', 'completed', 'done'].includes(job.status)) return 'done';
+  if (['failed', 'error'].includes(job.status)) return 'failed';
+  return 'stopped';
+}
+function jobSubject(job) {
+  const params = job.params && typeof job.params === 'object' ? job.params : {};
+  const channel = firstChannel(params.channels) || String(params.username || '').trim().replace(/^@/, '');
+  if (channel) return `@${channel}`;
+  if (typeof params.keyword === 'string' && params.keyword.trim()) return `“${params.keyword.trim().slice(0, 40)}”`;
+  if (params.message_id) return `#${params.message_id}`;
+  return '';
+}
+export function jobDuration(job, now = Date.now()) {
+  const start = Date.parse(job.started_at || ''), end = job.ended_at ? Date.parse(job.ended_at) : now;
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) return '';
+  const seconds = Math.round((end - start) / 1000);
+  if (seconds < 60) return `${seconds} giây`;
+  if (seconds < 3600) return `${Math.floor(seconds / 60)} phút ${seconds % 60} giây`;
+  return `${Math.floor(seconds / 3600)} giờ ${Math.floor(seconds % 3600 / 60)} phút`;
+}
+function jobNote(job, phase) {
+  const took = jobDuration(job);
+  const status = STATUS_NAMES[job.status] || job.status || 'Không rõ';
+  const head = phase === 'run' ? `${job.status === 'cancelling' ? 'Đang dừng' : 'Đang chạy'}${took ? ` ${took}` : ''}`
+    : phase === 'queued' ? `Đang chờ · tạo ${date(job.created_at)}`
+    : phase === 'done' ? `Xong ${date(job.ended_at)}${took ? ` · chạy ${took}` : ''}`
+    : phase === 'failed' ? `${status}${job.exit_code === undefined || job.exit_code === null ? '' : ` · mã thoát ${job.exit_code}`} · ${date(job.ended_at || job.created_at)}`
+    : `${status} · ${date(job.ended_at || job.created_at)}`;
+  const params = jobParamsShort(job);
+  return params === '—' ? head : `${head} · ${params}`;
+}
+const JOB_ICONS = {
+  done: '<svg class="job-item-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m4 12 5 5L20 6"/></svg>',
+  failed: '<svg class="job-item-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>',
+};
+function jobItem(job) {
+  const id = String(job.id), phase = jobPhase(job), opened = state.expandedJobs.has(id), target = jobResultTarget(job);
+  const name = JOB_NAMES[job.kind] || job.kind || 'Tác vụ', subject = jobSubject(job);
+  // Rebuilt every poll: a negative delay keeps the stripes and dot moving continuously.
+  const sync = (...periods) => `animation-delay:${periods.map(period => `-${Date.now() % period}ms`).join(',')}`;
+  return `<article class="job-item is-${phase}" data-job-id="${esc(id)}">
+    <div class="job-item-head"><span class="job-item-dot" aria-hidden="true" style="${sync(1200)}"></span><h2 class="job-item-title"><span class="job-item-id">#${esc(id.slice(0, 8))}</span> · ${esc(name)}${subject ? ` ${esc(subject)}` : ''}</h2><span class="job-item-state" data-fx-job-status>${JOB_ICONS[phase] || ''}${esc(STATUS_NAMES[job.status] || job.status || '—')}</span></div>
+    <div class="job-item-bar" aria-hidden="true"><i style="${sync(1800, 700)}"></i></div>
+    <p class="job-item-note">${esc(jobNote(job, phase))}</p>
+    <div class="job-item-actions">${button(opened ? 'Ẩn chi tiết' : 'Xem chi tiết', 'job-log', `data-id="${esc(id)}" aria-expanded="${opened}" aria-controls="job-log-${esc(id)}"`)}${target ? button(target.label, 'job-result', `data-id="${esc(id)}"`) : ''}${activeJob(job) ? button('Dừng tác vụ', 'cancel-job', `data-id="${esc(id)}"`) : ''}</div>
+    ${opened ? jobDetail(job) : ''}
+  </article>`;
 }
 export async function renderJobs(signal) {
   const data = await api('jobs', { signal, db: false });
@@ -100,19 +152,7 @@ export function jobsMarkup() {
   if (!state.jobs.length) {
     return `<div class="section-stack">${info(running ? `${running} tác vụ đang chờ hoặc đang chạy.` : 'Không có tác vụ đang chạy.')}${panel('Lịch sử tác vụ', '', empty('Chưa có tác vụ', 'Bắt đầu một lần thu thập hoặc phân loại để xem tiến trình tại đây.', button('Thu thập dữ liệu', 'collect')))}</div>`;
   }
-  const rows = state.jobs.map((job) => {
-    const target = jobResultTarget(job);
-    const opened = state.expandedJobs.has(String(job.id));
-    return `<tr data-job-id="${esc(job.id)}">
-      <td data-label="Tác vụ" class="fx-job-cell">${fxJobStrip(job)}<div class="source-name">${esc(JOB_NAMES[job.kind] || job.kind || 'Tác vụ')}</div><div class="source-meta">#${esc(String(job.id).slice(0, 8))}</div></td>
-      <td data-label="Thời gian"><div>${esc(date(job.created_at))}</div><div class="source-meta">${fxJobStatus(job)}</div></td>
-      <td data-label="Tham số" class="job-params">${esc(jobParamsShort(job))}</td>
-      <td data-label="Chi tiết">${button(opened ? 'Ẩn chi tiết' : 'Xem chi tiết', 'job-log', `data-id="${esc(job.id)}" aria-expanded="${opened}" aria-controls="job-log-${esc(job.id)}"`)}</td>
-      <td data-label="Điều hướng">${target ? button('Điều hướng', 'job-result', `data-id="${esc(job.id)}"`) : '<span class="muted">—</span>'}</td>
-    </tr>`;
-  }).join('');
-  const openedJobs = state.jobs.filter((job) => state.expandedJobs.has(String(job.id)));
-  return `<div class="section-stack">${info(running ? `${running} tác vụ đang chờ hoặc đang chạy. Cập nhật mỗi 2 giây khi tab đang hiển thị.` : 'Không có tác vụ đang chạy. Trạng thái và mã thoát dưới đây là kết quả từ máy chủ.')}${panel('Lịch sử tác vụ', `${number(state.jobs.length)} tác vụ gần đây`, `<div class="table-wrap"><table class="data-table jobs-table"><thead><tr><th scope="col">Tác vụ</th><th scope="col">Thời gian</th><th scope="col">Tham số</th><th scope="col">Chi tiết</th><th scope="col">Điều hướng</th></tr></thead><tbody>${rows}</tbody></table></div>`)}${openedJobs.map(jobDetail).join('')}</div>`;
+  return `<div class="section-stack">${info(running ? `${running} tác vụ đang chờ hoặc đang chạy. Cập nhật mỗi 2 giây khi tab đang hiển thị.` : 'Không có tác vụ đang chạy. Trạng thái và mã thoát dưới đây là kết quả từ máy chủ.')}<section class="job-list" aria-label="Lịch sử tác vụ · ${number(state.jobs.length)} tác vụ gần đây">${state.jobs.map(jobItem).join('')}</section></div>`;
 }
 export function updateJobs(jobs) {
   const previous = new Map(state.jobs.map((job) => [String(job.id), job.status]));
@@ -266,35 +306,18 @@ export async function createJob(kind, params) {
 export function fxJobTransitions(previous, jobs) {
   return jobs.filter(job => ['queued', 'pending', 'running', 'cancelling'].includes(previous.get(String(job.id))) && ['succeeded', 'failed'].includes(job.status));
 }
-function fxJobStrip(job) {
-  if (!activeJob(job) || !fxOn('minimal')) return '';
-  return `<span class="fx-job-strip" aria-hidden="true" style="animation-delay:-${Date.now() % 1200}ms"></span>`;
-}
-function fxJobStatus(job) {
-  return `<span data-fx-job-status>${activeJob(job) && fxOn('minimal') ? `<span class="fx-job-dot" aria-hidden="true" style="animation-delay:-${Date.now() % 1600}ms"></span>` : ''}${statusBadge(job.status)}</span>`;
-}
 export function fxJobEffects(root) {
   if (!state.fxJobPending?.size) return;
   for (const [fxId, fxStatus] of state.fxJobPending) {
     state.fxJobPending.delete(fxId);
     if (!fxOn()) continue;
-    const fxNodes = [...(root?.querySelectorAll?.('[data-job-id]') || [])].filter(el => String(el.dataset.jobId) === fxId);
-    const fxCard = fxNodes.find(el => el.tagName === 'ARTICLE') || fxNodes[0]?.querySelector?.('.fx-job-cell');
+    const fxCard = [...(root?.querySelectorAll?.('[data-job-id]') || [])].find(el => String(el.dataset.jobId) === fxId);
     if (!fxCard?.animate) continue;
-    const fxColor = fxStatus === 'succeeded' ? '24,128,56' : '197,34,31';
-    fxAnimate(fxCard, [{ boxShadow: `0 0 0 0 rgba(${fxColor},0)` }, { boxShadow: `0 0 0 3px rgba(${fxColor},.65)` }, { boxShadow: `0 0 0 9px rgba(${fxColor},0)` }], { duration: 650 });
-    if (fxStatus === 'succeeded') {
-      const fxHost = (fxNodes.find(el => el.tagName === 'ARTICLE') || fxNodes[0])?.querySelector?.('[data-fx-job-status]');
-      if (!fxHost || !document.createElement) continue;
-      const fxCheck = document.createElement('span');
-      fxCheck.className = 'fx-job-check'; fxCheck.setAttribute('aria-hidden', 'true');
-      fxCheck.innerHTML = '<svg viewBox="0 0 24 24"><path d="m4 12 5 5L20 6"/></svg>';
-      fxHost.appendChild(fxCheck);
-      const fxPath = fxCheck.querySelector?.('path');
-      if (fxPath?.animate) {
-        const fxDraw = fxAnimate(fxPath, [{ strokeDashoffset: 30 }, { strokeDashoffset: 0 }], { duration: 500 });
-        fxDone(fxDraw).then(() => fxCheck.remove());
-      } else fxCheck.remove();
-    }
+    const fxColor = fxStatus === 'succeeded' ? '24,128,56' : '217,48,37';
+    // The card was just rebuilt already finished: grow the bar from where a run usually is, then draw the mark.
+    fxAnimate(fxCard.querySelector?.('.job-item-bar i'), [{ transform: 'scaleX(.45)' }, { transform: 'scaleX(1)' }], { duration: 420, easing: 'cubic-bezier(.05,.7,.1,1)' });
+    fxAnimate(fxCard, [{ boxShadow: `0 0 0 0 rgba(${fxColor},.45)` }, { boxShadow: `0 0 0 12px rgba(${fxColor},0)` }], { duration: 900, delay: 200, easing: 'ease-out' });
+    const fxPath = fxCard.querySelector?.('[data-fx-job-status] path');
+    if (fxPath) fxAnimate(fxPath, [{ strokeDashoffset: 30 }, { strokeDashoffset: 0 }], { duration: 450, delay: 260, easing: 'cubic-bezier(.05,.7,.1,1)' });
   }
 }

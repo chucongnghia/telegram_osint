@@ -178,7 +178,7 @@ Cách khác: bật `networkingMode=mirrored` trong `%UserProfile%\.wslconfig` r�
 | Phân tích video | Ba tab: **Thư viện và tải video**, **Phân tích video**, **Kết quả đã lưu**. Dưới từng khung hình có ba phần mở/thu gọn: **Văn bản giọng nói**, **Văn bản OCR**, **Mô tả thị giác**. Lời nói ghép theo khoảng giữa các mốc lấy mẫu, giữ thời gian gốc của câu; OCR và thị giác ghép đúng mốc, không ghép theo thứ tự ảnh. Chữ chưa có mốc được giữ riêng, không lặp dưới mọi ảnh. Cấu hình gửi thành công được lưu làm mặc định; thao tác Jev giữ nguyên. |
 | Phân tích ảnh | Ba tab: **Thư viện ảnh**, **Phân tích ảnh**, **Kết quả đã lưu**. Ảnh gốc nằm trên hai phần mở/thu gọn: **Văn bản OCR** và **Mô tả thị giác**. Không hiện JSON dài hay tọa độ từ; lỗi, phần chưa chạy và kết quả rỗng vẫn được phân biệt. Ảnh không có lời nói nên không tạo bản chép giả. Cấu hình gửi thành công được lưu làm mặc định; thao tác Jev giữ nguyên. |
 | Tra cứu hồ sơ | Xem hồ sơ đã lưu, lookup hoặc tìm username bằng các CLI hiện có. |
-| Nhật ký tác vụ | Trạng thái thật, log có giới hạn, xem lỗi và dừng tác vụ. Một worker chạy tuần tự. |
+| Nhật ký tác vụ | Mỗi tác vụ là một thẻ: tên + nguồn, trạng thái, thanh tiến trình (sọc chạy khi đang làm — không phải phần trăm thật vì máy chủ không báo tiến độ; xanh khi xong, đỏ khi lỗi), thời gian chạy và tham số rút gọn. Nút xem log, đến trang kết quả, dừng tác vụ. Một worker chạy tuần tự. |
 | Cài đặt | **Hiệu ứng** (Đầy đủ / Tối giản / Tắt, lưu trên trình duyệt này), api_id/api_hash cho phiên Telegram, key Jev/thị giác lưu file cục bộ 0600 và sao lưu SQLite. |
 
 DB picker liệt kê DB ứng dụng trong `data/`, bỏ qua bản backup và file không đúng định dạng. DB truyền bằng `--db` được cho phép riêng. Mở/chuyển trang chỉ đọc DB, không tự thu thập hay phân loại. Muốn xem ví dụ Jev văn bản, chọn `jev-demo.sqlite3` rồi mở **Tin nhắn**; bảng heuristic `analyses` không chứa nhãn Jev.
@@ -264,6 +264,11 @@ kết quả khi kết thúc. Có thể tự chọn từ khoá và giới hạn 1
 Trong lúc tìm, khung **Các lượt tìm gần đây** hiện radar và pha đang làm (chỉ để nhìn,
 không phải tiến độ thật). Cột **Mức khớp** có thanh phần trăm: trùng khớp là 100%, gần
 giống và một phần là tỉ lệ nội dung tin gốc có trong bản tìm thấy.
+Khung **Đường lan truyền** cạnh tin gốc vẽ nguồn gốc (chấm đặc) và mỗi nơi tìm thấy
+(một nút cho mỗi nhóm/kênh, tối đa 10, phần còn lại đếm ở dưới): nét gạch dài là bản
+chuyển tiếp, nét chấm cam là cùng nội dung (nhạt hơn nếu chỉ khớp một phần). Rê chuột
+hoặc Tab tới một nút để làm nổi nhánh; bấm/Enter để cuộn tới dòng kết quả của nguồn đó.
+Khi đang tìm, nút nguồn gốc có vòng sáng lan ra.
 
 Tìm đã tham gia chỉ thấy nhóm/kênh tài khoản đọc được. Tìm công khai chỉ thấy bài đăng
 **kênh**, không mở rộng sang nhóm chưa tham gia hay nhóm kín. Telegram tìm theo từ,

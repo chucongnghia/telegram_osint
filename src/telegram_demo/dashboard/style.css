@@ -1142,20 +1142,44 @@ html[data-fx="minimal"] [data-m-loop] *, html[data-fx="off"] [data-m-loop] * { a
 .fx-tab-ink { position: absolute; left: 0; top: 0; width: 1px; height: 2px; background: var(--md-primary, #673ab7); transform-origin: left center; pointer-events: none; }
 html:not([data-fx="off"]) .fx-has-ink .filter-tab.active,
 html:not([data-fx="off"]) .fx-has-ink .collection-tab[aria-selected="true"] { border-bottom-color: transparent; }
-.job-card, .fx-job-cell { position: relative; }
-.fx-job-strip { position: absolute; inset: 0 0 auto; height: 3px; pointer-events: none; background: repeating-linear-gradient(115deg, var(--md-primary, #673ab7) 0 8px, #d8c5ed 8px 16px); background-size: 32px 100%; }
-.fx-job-dot { display: inline-block; width: 6px; height: 6px; margin-right: 5px; border-radius: 50%; background: var(--md-primary, #673ab7); }
-html[data-fx="full"] .fx-job-strip { animation: fx-job-stripes 1200ms linear infinite; }
-html[data-fx="full"] .fx-job-dot { animation: fx-job-pulse 1600ms var(--fx-ease) infinite; }
-.fx-job-check svg { width: 18px; height: 18px; vertical-align: middle; margin-left: 5px; fill: none; stroke: #188038; stroke-width: 2; }
-.fx-job-check path { stroke-dasharray: 30; stroke-dashoffset: 0; }
-@keyframes fx-job-stripes { to { background-position: 32px 0; } }
-@keyframes fx-job-pulse { 50% { opacity: .35; transform: scale(.8); } }
+/* Job cards: progress bar with moving stripes while running, mark + colour when finished. */
+.job-list { display: grid; gap: 10px; }
+.job-item { position: relative; padding: 16px 20px; border-radius: 8px; background: var(--md-surface, #fff); box-shadow: var(--md-elev-1); }
+.job-item-head { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.job-item-title { flex: 1 1 0; margin: 0; min-width: 0; font-size: 15px; font-weight: 500; color: var(--md-ink, #202124); overflow-wrap: anywhere; }
+.job-item-id { font-variant-numeric: tabular-nums; }
+.job-item-state { display: inline-flex; align-items: center; gap: 6px; flex: none; color: var(--md-muted, #5f6368); font-size: 13px; }
+.job-item.is-done .job-item-state { color: var(--md-success, #188038); }
+.job-item.is-failed .job-item-state { color: var(--md-danger, #d93025); }
+.job-item-icon { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
+.job-item-icon path { stroke-dasharray: 30; stroke-dashoffset: 0; }
+.job-item-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--md-outline-strong, #bdc1c6); }
+.job-item.is-run .job-item-dot { background: var(--md-primary, #673ab7); }
+.job-item.is-queued .job-item-dot { background: #d1c4e9; }
+.job-item.is-done .job-item-dot { background: var(--md-success, #188038); }
+.job-item.is-failed .job-item-dot { background: var(--md-danger, #d93025); }
+.job-item-bar { height: 8px; margin: 12px 0 8px; border-radius: 4px; background: #efeaf6; overflow: hidden; }
+.job-item-bar i { display: block; width: 100%; height: 100%; border-radius: 4px; background-color: var(--md-outline-strong, #bdc1c6); transform-origin: left center; }
+.job-item.is-queued .job-item-bar i { width: 0; }
+.job-item.is-done .job-item-bar i { background-color: var(--md-success, #188038); }
+.job-item.is-failed .job-item-bar i { background-color: var(--md-danger, #d93025); }
+.job-item.is-run .job-item-bar i { background-color: var(--md-primary, #673ab7); opacity: .6; background-image: linear-gradient(45deg, rgb(255 255 255 / .28) 25%, transparent 25%, transparent 50%, rgb(255 255 255 / .28) 50%, rgb(255 255 255 / .28) 75%, transparent 75%, transparent); background-size: 16px 16px; }
+html[data-fx="full"] .job-item.is-run .job-item-bar i { width: 42%; opacity: 1; animation: job-slide 1800ms cubic-bezier(.4,0,.2,1) infinite, job-stripes 700ms linear infinite; }
+html[data-fx="full"] .job-item.is-run .job-item-dot, html[data-fx="full"] .job-item.is-queued .job-item-dot { animation: job-blink 1200ms ease-in-out infinite; }
+@keyframes job-slide { from { transform: translateX(-100%); } to { transform: translateX(240%); } }
+@keyframes job-stripes { from { background-position: 16px 0; } to { background-position: 0 0; } }
+@keyframes job-blink { 50% { opacity: .2; } }
+.job-item-note { margin: 0; color: var(--md-muted, #5f6368); font-size: 13px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.job-item-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.job-item-actions .btn { min-height: 32px; padding: 4px 14px; font-size: 13px; }
+.job-item .job-log-panel { margin-top: 14px; }
+@media (max-width: 767px) { .job-item { padding: 14px 16px; } .job-item-head { flex-wrap: wrap; row-gap: 4px; } .job-item-state { flex-basis: 100%; padding-left: 18px; } .job-item-actions .btn { min-height: 44px; } }
 html[data-fx="off"] .fx-count-final { opacity: 1; }
-html[data-fx="off"] :is(.fx-count-twin, .fx-tab-ink, .fx-job-strip, .fx-job-dot, .fx-job-check, .fx-badge-ring::after) { display: none; }
+html[data-fx="off"] :is(.fx-count-twin, .fx-tab-ink, .fx-badge-ring::after) { display: none; }
 @media (prefers-reduced-motion: reduce) {
   .fx-count-final { opacity: 1; }
-  .fx-count-twin, .fx-tab-ink, .fx-job-strip, .fx-job-dot, .fx-job-check, .fx-badge-ring::after { display: none; animation: none !important; }
+  .fx-count-twin, .fx-tab-ink, .fx-badge-ring::after { display: none; animation: none !important; }
+  .job-item-bar i, .job-item-dot { animation: none !important; }
   .fx-has-ink .filter-tab.active, .fx-has-ink .collection-tab[aria-selected="true"] { border-bottom-color: var(--md-primary, #673ab7) !important; }
 }
 
@@ -1188,3 +1212,31 @@ html[data-fx=minimal] .content-search-rings i, html[data-fx=off] .content-search
 html[data-fx=minimal] .palette-highlight, html[data-fx=off] .palette-highlight { transition: none; }
 @media (prefers-reduced-motion: reduce) { .content-search-rings i { animation: none; } .palette-highlight { transition: none; } }
 @media (max-width: 767px) { .palette-launch kbd { display: none; } }
+
+/* Content search: origin card + "Đường lan truyền" side by side, results below. */
+.content-search-top { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); gap: 16px; align-items: start; }
+@media (max-width: 1099px) { .content-search-top { grid-template-columns: minmax(0, 1fr); } }
+.content-origin { padding: 14px 16px; border-radius: 8px; background: var(--md-surface-2, #f8f9fa); }
+.content-origin small { display: block; color: var(--md-muted, #5f6368); font-size: 13px; }
+.content-origin .spread-text { margin: 6px 0 0; font-size: 15px; }
+.content-graph { position: relative; min-height: 220px; overflow: hidden; }
+.content-graph-svg { display: block; max-width: 100%; overflow: visible; }
+.content-graph-cap { margin: 6px 0 0; color: var(--md-muted, #5f6368); font-size: 13px; }
+.content-graph-edge { stroke: var(--md-primary, #673ab7); stroke-width: 2; opacity: .75; }
+.content-graph-edge.is-found { stroke: var(--md-warning, #b06000); stroke-dasharray: 2 5; stroke-linecap: round; opacity: .9; }
+.content-graph-edge.is-partial { opacity: .45; }
+html[data-fx="full"] .content-graph-edge.is-forward { stroke-dasharray: 7 6; animation: content-graph-flow 1s linear infinite; }
+@keyframes content-graph-flow { to { stroke-dashoffset: -13; } }
+.content-graph-node { cursor: pointer; outline: none; transform-box: fill-box; transform-origin: center; }
+.content-graph-node.is-origin { cursor: default; }
+.content-graph-node circle { fill: var(--md-surface, #fff); stroke: var(--md-primary, #673ab7); stroke-width: 2.5; }
+.content-graph-node.is-origin circle { fill: var(--md-primary, #673ab7); }
+.content-graph-node.is-found circle { stroke: var(--md-warning, #b06000); }
+.content-graph-node.is-partial circle { stroke-opacity: .6; }
+.content-graph-node:focus-visible circle { stroke-width: 4; stroke: var(--md-focus, #4285f4); }
+.content-graph-node text { font-size: 13px; fill: var(--md-ink, #202124); paint-order: stroke; stroke: var(--md-surface, #fff); stroke-width: 4px; stroke-linejoin: round; }
+.content-graph-node.is-origin .content-graph-ring { fill: none; stroke: var(--md-primary, #673ab7); stroke-width: 2; opacity: 0; transform-box: fill-box; transform-origin: center; }
+html[data-fx="full"] .content-graph-ring { animation: content-graph-ring 1600ms var(--fx-decel, ease-out) infinite; }
+@keyframes content-graph-ring { from { opacity: .65; transform: scale(1); } to { opacity: 0; transform: scale(2.6); } }
+html:not([data-fx=off]) :is(.content-graph-edge, .content-graph-node) { transition: opacity 220ms var(--fx-ease); }
+.content-graph-svg.is-dimmed :is(.content-graph-edge, .content-graph-node):not(.is-hot) { opacity: .15; }
