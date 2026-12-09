@@ -1040,16 +1040,22 @@ body { letter-spacing: 0; }
 .spread-card .badge { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
 .spread-timeline { padding-left: 24px; }
 .spread-timeline li { padding: 12px 0 20px 12px; border-left: 2px solid var(--md-outline); overflow-wrap: anywhere; }
-.spread-graph-scroll { overflow: auto; max-height: 760px; }
-.spread-graph { display: block; width: 100%; min-width: 650px; max-width: 1000px; margin: auto; }
-.spread-edges > path { stroke: var(--md-outline-strong); fill: none; opacity: .7; }
-.spread-graph marker path { fill: var(--md-ink); }
-.spread-nodes circle { fill: var(--md-primary); }
-.spread-nodes text { fill: var(--md-ink); font-size: 13px; }
-.spread-nodes .spread-node-index { fill: var(--md-surface); font-size: 16px; }
-.spread-legend { columns: 3 200px; padding-left: 30px; }
-.spread-legend li { padding: 4px 8px; overflow-wrap: anywhere; break-inside: avoid; }
-.spread-edges > path:hover { stroke: var(--md-primary); opacity: 1; }
+.spread-network { width: 100%; height: clamp(320px, 42vw, 420px); min-width: 0; overflow: hidden; }
+.spread-graph { display: block; width: 100%; height: 100%; }
+.spread-network-edge { fill: none; stroke: var(--md-primary); stroke: color-mix(in srgb, var(--md-primary), var(--md-warning) var(--spread-flagged, 0%)); }
+.spread-graph marker path { fill: context-stroke; }
+.spread-network-node { cursor: pointer; transform-box: fill-box; transform-origin: center; outline: none; }
+.spread-network-node circle { fill: #fff; stroke: var(--md-primary); stroke-width: 2; }
+.spread-network-origin circle { fill: var(--md-primary); }
+.spread-network-node text { fill: var(--md-ink); font-size: 12px; paint-order: stroke; stroke: var(--md-surface); stroke-width: 4px; stroke-linejoin: round; }
+.spread-network-node:focus-visible circle, .spread-network-node[aria-pressed=true] circle { stroke-width: 4; stroke: var(--md-warning); }
+.spread-network-node.is-hot circle { stroke-width: 3; }
+.spread-network.is-dimmed :is(.spread-network-edge, .spread-network-node):not(.is-hot) { opacity: .15; }
+html:not([data-fx=off]) :is(.spread-network-edge, .spread-network-node) { transition: opacity 200ms var(--fx-ease); }
+html[data-fx=full] .spread-network-edge { stroke-dasharray: 8 6; animation: spread-edge-flow 1s linear infinite; }
+@keyframes spread-edge-flow { to { stroke-dashoffset: -14; } }
+@media (prefers-reduced-motion: reduce) { html .spread-network :is(.spread-network-edge, .spread-network-node) { animation: none; transition: none; } }
+.spread-network-filter { margin-top: 16px; }
 .spread-edge-table caption { text-align: left; padding: 16px 0; color: var(--md-ink); }
 .spread-edge-table td { overflow-wrap: anywhere; }
 /* Trends reuse the Material palette and the overview's dependency-free SVG. */

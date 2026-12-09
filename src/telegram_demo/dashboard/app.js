@@ -1,7 +1,7 @@
 import { installPalette } from './js/palette.js';
 import { fxCharts, fxCounts, fxTabs, fxAnimate, fxDone, fxEase, fxEnter, fxInstall, fxNavPill, fxSetLevel, fxSkeleton, fxTime } from './js/fx.js';
 import { contentSearchAction, mountContentSearchEffects, stopContentSearchEffects } from './js/content_search.js';
-import { renderSpread, spreadAction } from './js/spread.js';
+import { mountSpreadGraph, renderSpread, spreadAction, stopSpreadGraph } from './js/spread.js';
 import { healthAction, renderHealth } from './js/health.js';
 import { caseAction, renderCases } from './js/cases.js';
 import { accountAction, renderIdentity } from './js/accounts.js';
@@ -87,6 +87,7 @@ export function showPageError(error) {
 }
 export async function loadView({ quiet = false } = {}) {
   stopContentSearchEffects();
+  stopSpreadGraph();
   rememberCollectionDrafts();
   rememberMediaDrafts();
   stopWatchPoll();
@@ -122,6 +123,7 @@ export async function loadView({ quiet = false } = {}) {
     root.innerHTML = html;
     if (!quiet) { fxEnter(root); fxCounts(root, number); fxCharts(root); }
     mountContentSearchEffects(root, { quiet });
+    mountSpreadGraph(root, { quiet });
     applyPermissions(root);
     root.dataset.view = state.view;
     root.dataset.db = state.db;

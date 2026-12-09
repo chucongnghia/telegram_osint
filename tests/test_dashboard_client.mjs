@@ -73,6 +73,7 @@ function element() {
     focus() { document.activeElement = this; }, scrollIntoView() {},
     showModal() { this.open = true; }, close() { this.open = false; },
     addEventListener(type, callback) { if (!listeners.has(type)) listeners.set(type, []); listeners.get(type).push(callback); }, closest() { return null; }, querySelector() { return null; }, querySelectorAll() { return []; },
+    removeEventListener(type, callback) { listeners.set(type, (listeners.get(type) || []).filter(fn => fn !== callback)); },
   };
 }
 const document = {
@@ -175,7 +176,7 @@ vm.runInContext(source.replace(/^export (?=(?:async )?function|const|let|class)/
     fxLevel, fxSetLevel, fxOn, fxAnimate, fxDone, fxRipple, fxFlip, fxEnter, fxNavPill, fxOpenDialog, fxCloseDialog, fxInstall, fxSkeleton, toast,
     renderHealth, maintenanceForm, healthAction,
     pollJobs, openMessage, contentSearchForm, contentSearchHits, contentSearchError, contentSearchQuota, renderContentSearch, submitContentSearch, contentSearchAction,
-    renderSpread, clusterMarkup, spreadTimeline, graphMarkup, spreadAction, spreadForm,
+    renderSpread, clusterMarkup, spreadTimeline, graphMarkup, spreadAction, spreadForm, spreadGraphLayout, spreadGraphSvg, spreadGraphRows, spreadTableMarkup, mountSpreadGraph, stopSpreadGraph, spreadGraphHighlight,
     renderCases, caseItemMarkup, caseAction, caseForm,
     renderReviews, reviewCards, reviewForm, openReview, saveReview, handleReviewKeydown, rememberReviewer, reviewerName,
     accountsEnabled, canAdmin, canReview, actionAllowed, formAllowed, applyPermissions, adminSection, renderIdentity, logout, openPasswordDialog, accountForm,
@@ -2647,12 +2648,165 @@ assert(spreadHtml.includes('<svg') && spreadHtml.includes('marker-end="url(#spre
 assert(spreadHtml.includes('<caption>') && spreadHtml.includes('data-action="spread-sort"'), 'graph has a sortable accessible table');
 assert(!spreadHtml.includes(hostile), 'graph titles and fallback labels are escaped');
 await client.spreadAction('spread-sort', { dataset: { key: 'count' } });
-const ascendingGraph = nodes.get('#spread-results').innerHTML;
+const ascendingGraph = nodes.get('#spread-table-results').innerHTML;
 assert(ascendingGraph.includes('aria-sort="ascending"') && ascendingGraph.indexOf('<td>2</td>') < ascendingGraph.indexOf('<td>7</td>'), 'edge table sorts by count');
 const manyNodes = Array.from({ length: 55 }, (_, i) => ({ id: String(i), label: `Source ${i}` }));
 const largeGraph = client.graphMarkup({ nodes: manyNodes, edges: manyNodes.slice(1).map(n => ({ origin: '0', target: n.id, count: 1, flagged_share: 0 })) });
-assert.equal((largeGraph.match(/<circle /g) || []).length, 50, 'SVG is bounded to 50 sources');
-assert(largeGraph.includes('50/55') && (largeGraph.match(/<tr>/g) || []).length === 55, 'visible top-source note accompanies complete edge fallback');
+assert.equal((largeGraph.match(/<circle /g) || []).length, 41, 'SVG contains only the nodes on the 40 heaviest edges');
+assert(largeGraph.includes('Hiển thị 40/54 cạnh nhiều nhất; bảng bên dưới có đủ.') && (largeGraph.match(/<tr>/g) || []).length === 55, 'edge cap note accompanies the complete table');
+
+// FX4: pure layout, real dimensions, interaction and cleanup without browser-only APIs.
+const layoutFixture = {
+  nodes: ['root', 'a', 'z', 'm', 'n', 'end'].map(id => ({ id, label: id + ' nhãn rất dài để rút gọn' })),
+  edges: [['root', 'a'], ['root', 'z'], ['a', 'n'], ['z', 'm'], ['root', 'end'], ['m', 'end']].map(([origin, target], i) => ({ origin, target, count: i + 1 })),
+};
+const layoutBefore = JSON.stringify(layoutFixture);
+const layered = client.spreadGraphLayout(layoutFixture, 390, 330);
+assert.equal(JSON.stringify(layoutFixture), layoutBefore, 'layout does not mutate API data');
+assert.equal(JSON.stringify(layered), JSON.stringify(client.spreadGraphLayout(layoutFixture, 390, 330)), 'layout is deterministic');
+assert.equal(JSON.stringify(layered.layers), JSON.stringify([['root'], ['a', 'z'], ['n', 'm'], ['end']]), 'longest paths determine layers and predecessor barycentres reduce crossings');
+for (const node of layered.nodes) {
+  assert(node.radius >= 6 && node.radius <= 16 && node.x - node.radius >= 0 && node.x + node.radius <= 390 && node.y - node.radius >= 0 && node.y + node.radius <= 330, 'nodes fit the actual graph box');
+  assert(Array.from(node.shortLabel).length <= 14 && node.shortLabel.endsWith('…'), 'narrow labels have at most 14 characters and an ellipsis');
+}
+assert.equal(client.spreadGraphLayout(layoutFixture, 800, 50).height, 320, 'height has a 320px minimum');
+assert.equal(client.spreadGraphLayout(layoutFixture, 800, 900).height, 420, 'height has a 420px maximum');
+const cycleData = { nodes: ['a', 'b', 'c', 'd'].map(id => ({ id, label: id })), edges: [
+  { origin: 'a', target: 'b', count: 1 }, { origin: 'b', target: 'c', count: 1 }, { origin: 'c', target: 'a', count: 1 }, { origin: 'd', target: 'd', count: 1 },
+] };
+const cycleLayout = client.spreadGraphLayout(cycleData);
+assert.equal(JSON.stringify(cycleLayout.layers), JSON.stringify([['a', 'd'], ['b'], ['c']]), 'cycle back edges are broken by lexical visit order; self loops terminate');
+assert.equal(cycleLayout.edges.length, 4, 'cycle breaking only affects layout, all cycle edges are still drawn');
+assert(!client.spreadGraphSvg(cycleLayout).includes('NaN'), 'cycle and self-loop geometry is finite');
+assert.equal(JSON.stringify(cycleLayout), JSON.stringify(client.spreadGraphLayout({ nodes: [...cycleData.nodes].reverse(), edges: [...cycleData.edges].reverse() })), 'input ordering does not change cycle handling');
+const cappedData = { nodes: manyNodes, edges: manyNodes.slice(1).map((node, i) => ({ origin: '0', target: node.id, count: i + 1 })) };
+const cappedLayout = client.spreadGraphLayout(cappedData);
+assert.equal(cappedLayout.edges.length, 40, 'only 40 edges enter the layout');
+assert.equal(Math.min(...cappedLayout.edges.map(edge => edge.count)), 15, 'cap keeps the heaviest counts');
+assert.equal(cappedLayout.note, 'Hiển thị 40/54 cạnh nhiều nhất; bảng bên dưới có đủ.');
+assert.equal(client.spreadGraphLayout(layoutFixture).note, '', 'no truncation note below the cap');
+assert.equal(cappedLayout.nodes.find(node => node.id === '0').outgoing, 1485, 'accessible counts include edges outside the drawn cap');
+const unsafeGraph = { nodes: [{ id: hostile, label: hostile }, { id: 'safe', label: 'Safe' }], edges: [{ origin: hostile, target: 'safe', count: 2, flagged_share: .5, first_at: hostile, last_at: hostile }] };
+const safeSvg = client.spreadGraphSvg(client.spreadGraphLayout(unsafeGraph));
+assert(!safeSvg.includes(hostile) && safeSvg.includes('&lt;script') && safeSvg.includes('tabindex="0"') && safeSvg.includes('2 tin chuyển tiếp đi, 0 tin nhận'), 'SVG labels, ids, dates and accessible names are escaped');
+assert(safeSvg.includes('đầu tiên:') && safeSvg.includes('cuối cùng:') && safeSvg.includes('--spread-flagged:50%'), 'edge titles contain dates and warning share controls colour');
+const filterFixture = { nodes: [{ id: 'a', label: hostile }, { id: 'b', label: 'B' }, { id: 'c', label: 'C' }], edges: [
+  { origin: 'a', target: 'b', count: 2 }, { origin: 'b', target: 'a', count: 7 }, { origin: 'b', target: 'c', count: 20 },
+] };
+assert.equal(client.spreadGraphRows(filterFixture, 'a').length, 2, 'filter matches incoming and outgoing edges');
+assert.equal(client.spreadGraphRows(filterFixture, null).length, 3, 'clear includes every edge');
+client.state.spread = { db: client.state.db, view: 'graph', data: filterFixture, sort: 'count', descending: true, selectedNode: null };
+const graphHost = element();
+let graphWrites = 0, graphValue = '';
+Object.defineProperty(graphHost, 'innerHTML', { get() { return graphValue; }, set(value) { graphWrites++; graphValue = value; } });
+const graphRoot = { querySelector(selector) { return selector === '#spread-network' ? graphHost : null; } };
+client.mountSpreadGraph(graphRoot);
+assert.equal(graphWrites, 1, 'without ResizeObserver the graph draws once');
+assert(graphValue.includes('width="800" height="360"') && graphValue.includes('viewBox="0 0 800 360"'), 'missing DOM dimensions use a visible static fallback');
+await client.spreadAction('spread-node', { dataset: { node: 'a' } });
+let filteredTable = nodes.get('#spread-table-results').innerHTML;
+assert(filteredTable.includes('Bỏ lọc') && !filteredTable.includes('<td>20</td>') && !filteredTable.includes(hostile), 'click filters the complete table and escapes the filter label');
+await client.spreadAction('spread-sort', { dataset: { key: 'count' } });
+filteredTable = nodes.get('#spread-table-results').innerHTML;
+assert(filteredTable.includes('aria-sort="ascending"') && filteredTable.indexOf('<td>2</td>') < filteredTable.indexOf('<td>7</td>'), 'sort preserves the active node filter');
+assert.equal(graphWrites, 1, 'sorting and node filtering never redraw the graph');
+await client.spreadAction('spread-node', { dataset: { node: 'unknown' } });
+assert.equal(client.state.spread.selectedNode, 'a', 'unknown nodes cannot change the filter');
+await client.spreadAction('spread-clear-filter', { dataset: {} });
+assert(nodes.get('#spread-table-results').innerHTML.includes('<td>20</td>') && !nodes.get('#spread-table-results').innerHTML.includes('Bỏ lọc'), 'clear restores the complete sorted table');
+client.stopSpreadGraph();
+
+let resizeCallback, disconnected = 0, observed = null;
+context.window.ResizeObserver = class {
+  constructor(callback) { resizeCallback = callback; }
+  observe(host) { observed = host; }
+  disconnect() { disconnected++; }
+};
+graphHost.clientWidth = 390; graphHost.clientHeight = 340;
+client.mountSpreadGraph(graphRoot);
+assert.equal(observed, graphHost, 'observer watches the real graph container');
+assert(graphValue.includes('width="390" height="340"'), 'graph uses container pixel dimensions');
+let resizeWrites = graphWrites;
+resizeCallback();
+assert.equal(graphWrites, resizeWrites, 'unchanged observer notifications do not replay entrances');
+graphHost.clientWidth = 700;
+resizeCallback();
+assert.equal(graphWrites, resizeWrites + 1, 'a changed container size redraws the graph');
+client.state.params.set('view', 'search');
+client.mountSpreadGraph(graphRoot);
+assert.equal(disconnected, 1, 'switching to content search disconnects the graph observer');
+resizeWrites = graphWrites;
+resizeCallback();
+assert.equal(graphWrites, resizeWrites, 'a queued observer callback cannot redraw an old route');
+delete context.window.ResizeObserver;
+client.state.params.set('view', 'graph');
+
+{
+  const oldHtml = document.documentElement;
+  document.documentElement = element();
+  const graphClasses = node => {
+    const classes = new Set();
+    node.classList = {
+      toggle(name, enabled) { if (enabled) classes.add(name); else classes.delete(name); },
+      contains(name) { return classes.has(name); },
+    };
+    return node;
+  };
+  const interactiveHost = graphClasses(element());
+  const graphNodes = ['a', 'b', 'c', 'd'].map((id, layer) => {
+    const node = graphClasses(element()); node.dataset = { node: id, layer: String(layer) };
+    node.closest = selector => selector === '.spread-network-node' ? node : null;
+    return node;
+  });
+  const graphEdges = [['a', 'b'], ['b', 'c'], ['c', 'd']].map(([origin, target]) => {
+    const edge = graphClasses(element()); edge.dataset = { origin, target }; return edge;
+  });
+  interactiveHost.querySelectorAll = selector => selector === '.spread-network-node' ? graphNodes : selector === '.spread-network-edge' ? graphEdges : [];
+  const interactiveRoot = { querySelector() { return interactiveHost; } };
+  const calls = [];
+  let cancels = 0;
+  for (const item of [...graphNodes, ...graphEdges]) item.animate = (frames, options) => {
+    calls.push({ frames, options });
+    return { finished: new Promise(() => {}), cancel() { cancels++; } };
+  };
+  document.documentElement.setAttribute('data-fx', 'full');
+  client.mountSpreadGraph(interactiveRoot);
+  assert.equal(calls.length, 7, 'full motion pops nodes and fades edges');
+  assert.equal(calls[1].options.delay - calls[0].options.delay, 60, 'nodes enter with a 60ms layer stagger');
+  assert.equal(calls[0].frames[0].transform, 'scale(0)');
+  interactiveHost.dispatchEvent({ type: 'pointerover', target: graphNodes[0] });
+  assert(interactiveHost.classList.contains('is-dimmed') && graphNodes[0].classList.contains('is-hot') && graphNodes[1].classList.contains('is-hot') && !graphNodes[2].classList.contains('is-hot'), 'hover highlights only the chosen node and its neighbours');
+  assert(graphEdges[0].classList.contains('is-hot') && !graphEdges[1].classList.contains('is-hot'), 'hover highlights incident edges');
+  interactiveHost.dispatchEvent({ type: 'keydown', target: graphNodes[0], key: 'Escape' });
+  assert(!interactiveHost.classList.contains('is-dimmed'), 'Escape clears hover');
+  interactiveHost.dispatchEvent({ type: 'focusin', target: graphNodes[1] });
+  assert(graphNodes[0].classList.contains('is-hot') && graphNodes[2].classList.contains('is-hot') && !graphNodes[3].classList.contains('is-hot'), 'keyboard focus highlights incoming and outgoing neighbours');
+  interactiveHost.dispatchEvent({ type: 'focusout', target: graphNodes[1] });
+  assert(!interactiveHost.classList.contains('is-dimmed'), 'focusout clears highlight');
+  interactiveHost.dispatchEvent({ type: 'pointerover', target: graphNodes[0] });
+  interactiveHost.dispatchEvent({ type: 'pointerleave' });
+  assert(!interactiveHost.classList.contains('is-dimmed'), 'leaving clears hover');
+  for (const level of ['minimal', 'off']) {
+    document.documentElement.setAttribute('data-fx', level);
+    client.mountSpreadGraph(interactiveRoot);
+    assert.equal(calls.length, 7, `${level} starts no animations`);
+    interactiveHost.dispatchEvent({ type: 'pointerover', target: graphNodes[0] });
+    assert(graphNodes[1].classList.contains('is-hot'), `${level} retains static hover highlights`);
+    interactiveHost.dispatchEvent({ type: 'keydown', target: graphNodes[0], key: 'Enter', preventDefault() {} });
+    assert.equal(client.state.spread.selectedNode, 'a', `${level} retains keyboard filtering`);
+    assert.equal(graphNodes[0].getAttribute('aria-pressed'), 'true', 'selected filter is exposed on the node');
+    await client.spreadAction('spread-clear-filter', { dataset: {} });
+    assert.equal(document.activeElement, graphNodes[0], 'clear filter returns focus to the selected node');
+  }
+  assert.equal(cancels, 7, 'remount cancels the previous entrances');
+  interactiveHost.dispatchEvent({ type: 'pointerover', target: graphNodes[0] });
+  client.stopSpreadGraph();
+  assert(!interactiveHost.classList.contains('is-dimmed'), 'route cleanup drops hover state');
+  interactiveHost.dispatchEvent({ type: 'pointerover', target: graphNodes[0] });
+  assert(!interactiveHost.classList.contains('is-dimmed'), 'route cleanup removes old event handlers');
+  if (oldHtml) document.documentElement = oldHtml; else delete document.documentElement;
+}
+console.log('PASS FX4 deterministic layered graph, escaping, filtering and resize lifecycle');
 fixtures.spread = { supported: false, clusters: [], nodes: [], edges: [] };
 assert((await client.renderSpread()).includes('chưa hỗ trợ'), 'old schema is explained without a write');
 fixtures.spread = { supported: true, clusters: [], nodes: [], edges: [] };
@@ -2672,7 +2826,7 @@ client.state.db = 'other.db';
 const beforeStaleSpread = nodes.get('#drawer-content').innerHTML;
 await client.spreadAction('spread-cluster', { dataset: { id: '1' } });
 assert.equal(nodes.get('#drawer-content').innerHTML, beforeStaleSpread, 'stale database actions do not reuse cluster evidence');
-console.log('PASS source propagation clusters/graph, escaped text, timeline links, sortable SVG fallback, top-50 limit, viewer filters, old schema and atomic case batch');
+console.log('PASS source propagation clusters/graph, escaped text, timeline links, sortable SVG fallback, top-40 edges, viewer filters, old schema and atomic case batch');
 
 // Overview trends: viewer filters, CSP-safe SVG, accessible figures and search links.
 {

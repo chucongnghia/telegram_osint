@@ -1,4 +1,4 @@
-import { fxOpenDialog } from './fx.js';
+import { fxAnimate, fxDone, fxEase, fxOn, fxOpenDialog } from './fx.js';
 import { renderContentSearch } from './content_search.js';
 import { $, badge, button, canReview, date, empty, esc, field, list, number, panel, selectOptions, state, textInput } from './common.js';
 import { api } from './api.js';
@@ -24,37 +24,200 @@ export function clusterMarkup(cluster) {
 export function spreadTimeline(cluster) {
   return `<h2 id="spread-dialog-title">Dòng thời gian lan truyền</h2><p class="muted">Nội dung tương tự là đầu mối cần kiểm tra, chưa chứng minh phối hợp. Cụm có thể nối qua các bản sửa gần nhau.</p><pre class="detail-text">${esc(String(cluster.representative_text || '').slice(0, 16000))}</pre>${canReview() ? button('Thêm cả cụm vào hồ sơ', 'case-pick', `data-ids="${esc(list(cluster.timeline).map(item => item.message_row_id).join(','))}"`) : ''}<ol class="spread-timeline">${list(cluster.timeline).map(item => `<li><strong>${esc(item.source?.label)}</strong><p class="muted">${esc(date(item.posted_at))} · Telegram ${esc(item.message_id)}</p>${button('Mở chi tiết tin nhắn', 'message', `data-id="${esc(item.message_row_id)}"`)}</li>`).join('')}</ol>`;
 }
-export function graphMarkup(data, sort = 'count', descending = true) {
-  const degree = new Map(list(data.nodes).map(node => [node.id, 0]));
-  list(data.edges).forEach(edge => { for (const id of [edge.origin, edge.target]) degree.set(id, (degree.get(id) || 0) + edge.count); });
-  const nodes = [...list(data.nodes)].sort((a, b) => (degree.get(b.id) - degree.get(a.id)) || String(a.id).localeCompare(String(b.id))).slice(0, 50);
-  const labels = new Map(list(data.nodes).map(node => [node.id, node.label]));
-  const positions = new Map(nodes.map((node, index) => {
-    const angle = index * 2 * Math.PI / nodes.length - Math.PI / 2;
-    return [node.id, { x: 500 + 355 * Math.cos(angle), y: 500 + 355 * Math.sin(angle) }];
+// Pure layout: remove DFS back edges for layering only; still draw every shown edge.
+// Roots are visited first, then remaining ids in lexical order to break cycles consistently.
+export function spreadGraphLayout(data, width = 800, height = 360) {
+  const w = Math.max(1, Number(width) || 800), h = Math.max(320, Math.min(420, Number(height) || 360));
+  const compare = (a, b) => String(a) < String(b) ? -1 : String(a) > String(b) ? 1 : 0;
+  const allEdges = list(data.edges);
+  const edges = [...allEdges].sort((a, b) => (Number(b.count) - Number(a.count)) || compare(a.origin, b.origin) || compare(a.target, b.target)).slice(0, 40);
+  const shownIds = new Set(edges.flatMap(edge => [String(edge.origin), String(edge.target)]));
+  const labels = new Map(list(data.nodes).map(node => [String(node.id), node.label]));
+  const nodes = [...shownIds].sort(compare).map(id => ({ id, label: String(labels.get(id) ?? id), incoming: 0, outgoing: 0, layer: 0 }));
+  const byId = new Map(nodes.map(node => [node.id, node]));
+  allEdges.forEach(edge => {
+    const count = Math.max(0, Number(edge.count) || 0);
+    if (byId.has(String(edge.origin))) byId.get(String(edge.origin)).outgoing += count;
+    if (byId.has(String(edge.target))) byId.get(String(edge.target)).incoming += count;
+  });
+  const outgoing = new Map(nodes.map(node => [node.id, []]));
+  const incoming = new Map(nodes.map(node => [node.id, []]));
+  edges.forEach(edge => { outgoing.get(String(edge.origin)).push(String(edge.target)); incoming.get(String(edge.target)).push(String(edge.origin)); });
+  outgoing.forEach(ids => ids.sort(compare));
+  const visited = new Map(), dag = new Map(nodes.map(node => [node.id, []]));
+  const visit = id => {
+    visited.set(id, 1);
+    outgoing.get(id).forEach(next => {
+      if (visited.get(next) === 1) return;
+      dag.get(id).push(next);
+      if (!visited.has(next)) visit(next);
+    });
+    visited.set(id, 2);
+  };
+  nodes.filter(node => !incoming.get(node.id).length).forEach(node => { if (!visited.has(node.id)) visit(node.id); });
+  nodes.forEach(node => { if (!visited.has(node.id)) visit(node.id); });
+  const parents = new Map(nodes.map(node => [node.id, []]));
+  dag.forEach((ids, id) => ids.forEach(next => parents.get(next).push(id)));
+  const pending = new Map(nodes.map(node => [node.id, parents.get(node.id).length]));
+  const ready = nodes.filter(node => !pending.get(node.id));
+  for (let i = 0; i < ready.length; i++) {
+    const node = ready[i];
+    dag.get(node.id).forEach(id => {
+      const next = byId.get(id);
+      next.layer = Math.max(next.layer, node.layer + 1);
+      pending.set(id, pending.get(id) - 1);
+      if (!pending.get(id)) ready.push(next);
+    });
+  }
+  const layers = [];
+  nodes.forEach(node => { (layers[node.layer] ||= []).push(node); });
+  const rank = new Map();
+  layers.forEach(layer => {
+    const barycentre = node => {
+      const ids = parents.get(node.id);
+      return ids.length ? ids.reduce((sum, id) => sum + rank.get(id), 0) / ids.length : .5;
+    };
+    layer.sort((a, b) => barycentre(a) - barycentre(b) || compare(a.id, b.id));
+    layer.forEach((node, index) => rank.set(node.id, (index + .5) / layer.length));
+  });
+  const maxTotal = Math.max(1, ...nodes.map(node => node.incoming + node.outgoing));
+  const margin = Math.min(150, w * .3);
+  layers.forEach((layer, layerIndex) => layer.forEach((node, index) => {
+    node.x = layers.length === 1 ? w / 2 : margin + layerIndex * (w - 2 * margin) / (layers.length - 1);
+    node.y = layer.length === 1 ? h / 2 : 36 + index * (h - 72) / (layer.length - 1);
+    node.radius = 6 + 10 * Math.sqrt((node.incoming + node.outgoing) / maxTotal);
+    node.origin = node.outgoing > 0 && node.incoming === 0;
+    // Labels prefer the side with fewer shown edges. Reserve actual pixel room at both edges.
+    node.labelSide = incoming.get(node.id).length <= outgoing.get(node.id).length ? 'left' : 'right';
+    const available = (node.labelSide === 'left' ? node.x : w - node.x) - node.radius - 14;
+    node.labelWidth = Math.max(1, available);
+    const limit = Math.max(1, Math.min(w < 520 ? 14 : 28, Math.floor(available / 7)));
+    const chars = Array.from(node.label);
+    node.shortLabel = chars.length > limit ? chars.slice(0, limit - 1).join('') + '…' : node.label;
   }));
-  const edges = list(data.edges).filter(edge => positions.has(edge.origin) && positions.has(edge.target));
-  const lines = edges.map(edge => {
-    const a = positions.get(edge.origin), b = positions.get(edge.target);
-    const dx = b.x-a.x, dy = b.y-a.y, distance = Math.hypot(dx, dy) || 1;
-    const path = edge.origin === edge.target ? `M ${a.x-10} ${a.y-10} c -55 -65 65 -65 20 0` : `M ${a.x+dx*19/distance} ${a.y+dy*19/distance} Q ${(a.x+b.x)/2-dy*50/distance} ${(a.y+b.y)/2+dx*50/distance} ${b.x-dx*22/distance} ${b.y-dy*22/distance}`;
-    return `<path d="${path}" stroke-width="${Math.min(9, 1 + Math.log2(1+edge.count))}" marker-end="url(#spread-arrow)"><title>${esc(labels.get(edge.origin))} → ${esc(labels.get(edge.target))}: ${number(edge.count)} tin; ${number(edge.flagged_share*100)}% cần duyệt</title></path>`;
+  return { width: w, height: h, nodes, edges, layers: layers.map(layer => layer.map(node => node.id)), note: allEdges.length > 40 ? `Hiển thị 40/${allEdges.length} cạnh nhiều nhất; bảng bên dưới có đủ.` : '' };
+}
+export function spreadGraphSvg(layout) {
+  const byId = new Map(layout.nodes.map(node => [node.id, node]));
+  const maxCount = Math.max(1, ...layout.edges.map(edge => Number(edge.count) || 0));
+  const lines = layout.edges.map(edge => {
+    const a = byId.get(String(edge.origin)), b = byId.get(String(edge.target));
+    let path;
+    if (a === b) path = `M ${a.x - a.radius * .7} ${a.y - a.radius * .7} C ${a.x - 32} ${a.y - 34} ${a.x + 32} ${a.y - 34} ${a.x + a.radius * .7} ${a.y - a.radius * .7}`;
+    else {
+      const dx = b.x - a.x, dy = b.y - a.y;
+      const cx = Math.max(8, Math.min(layout.width - 8, (a.x + b.x) / 2 - Math.max(-26, Math.min(26, dy * .12))));
+      const cy = Math.max(8, Math.min(layout.height - 8, (a.y + b.y) / 2 + Math.max(-26, Math.min(26, dx * .12))));
+      const start = Math.hypot(cx - a.x, cy - a.y) || 1, end = Math.hypot(b.x - cx, b.y - cy) || 1;
+      const ra = Math.min(a.radius + 2, start * .65), rb = Math.min(b.radius + 7, end * .65);
+      path = `M ${a.x + (cx - a.x) * ra / start} ${a.y + (cy - a.y) * ra / start} Q ${cx} ${cy} ${b.x - (b.x - cx) * rb / end} ${b.y - (b.y - cy) * rb / end}`;
+    }
+    const share = Math.max(0, Math.min(1, Number(edge.flagged_share) || 0));
+    return `<path class="spread-network-edge" data-origin="${esc(a.id)}" data-target="${esc(b.id)}" d="${path}" stroke-width="${1 + 4 * Math.sqrt(Math.max(0, Number(edge.count) || 0) / maxCount)}" style="--spread-flagged:${share * 100}%" marker-end="url(#spread-arrow)"><title>${esc(a.label)} → ${esc(b.label)}: ${number(edge.count)} tin; ${number(share * 100)}% cần duyệt; đầu tiên: ${esc(date(edge.first_at))}; cuối cùng: ${esc(date(edge.last_at))}</title></path>`;
   }).join('');
-  const circles = nodes.map((node, index) => {
-    const p = positions.get(node.id);
-    return `<g><title>${esc(node.label)} · ${number(degree.get(node.id))} lượt</title><circle cx="${p.x}" cy="${p.y}" r="18"/><text x="${p.x}" y="${p.y+4}" text-anchor="middle" class="spread-node-index">${index+1}</text></g>`;
+  const circles = layout.nodes.map(node => {
+    const left = node.labelSide === 'left';
+    return `<g class="spread-network-node${node.origin ? ' spread-network-origin' : ''}" data-action="spread-node" data-node="${esc(node.id)}" data-layer="${node.layer}" tabindex="0" role="button" aria-pressed="false" aria-label="${esc(node.label)}: ${number(node.outgoing)} tin chuyển tiếp đi, ${number(node.incoming)} tin nhận"><title>${esc(node.label)}</title><circle cx="${node.x}" cy="${node.y}" r="${node.radius}"/><text x="${node.x + (left ? -1 : 1) * (node.radius + 8)}" y="${node.y + 4}" text-anchor="${left ? 'end' : 'start'}" data-label-width="${node.labelWidth}">${esc(node.shortLabel)}</text></g>`;
   }).join('');
-  const legend = `<ol class="spread-legend" aria-label="Nguồn theo số trên sơ đồ">${nodes.map(node => `<li>${esc(node.label)}</li>`).join('')}</ol>`;
+  return `<svg class="spread-graph" width="${layout.width}" height="${layout.height}" viewBox="0 0 ${layout.width} ${layout.height}" role="group" aria-labelledby="spread-graph-title"><title id="spread-graph-title">Chuyển tiếp từ nguồn gốc đến nguồn đăng lại; mũi tên chỉ hướng. Chọn một nguồn để lọc bảng.</title><defs><marker id="spread-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" markerUnits="userSpaceOnUse" orient="auto"><path d="M 0 0 L 10 5 L 0 10 z"/></marker></defs><g class="spread-edges">${lines}</g><g class="spread-nodes">${circles}</g></svg>`;
+}
+export function spreadGraphRows(data, selectedNode = null) {
+  return list(data.edges).filter(edge => selectedNode === null || String(edge.origin) === selectedNode || String(edge.target) === selectedNode);
+}
+export function spreadTableMarkup(data, sort = 'count', descending = true, selectedNode = null) {
+  const labels = new Map(list(data.nodes).map(node => [node.id, node.label]));
   const key = ['origin', 'target', 'count', 'flagged_share', 'first_at', 'last_at'].includes(sort) ? sort : 'count';
-  const ordered = [...list(data.edges)].sort((a, b) => {
+  const ordered = spreadGraphRows(data, selectedNode).sort((a, b) => {
     const left = key === 'origin' || key === 'target' ? labels.get(a[key]) : a[key];
     const right = key === 'origin' || key === 'target' ? labels.get(b[key]) : b[key];
     return (typeof left === 'number' ? left-right : String(left || '').localeCompare(String(right || ''))) * (descending ? -1 : 1);
   });
   const headers = [['origin', 'Nguồn gốc'], ['target', 'Nguồn chuyển tiếp'], ['count', 'Số tin'], ['flagged_share', 'Tỷ lệ cần duyệt'], ['first_at', 'Đầu tiên'], ['last_at', 'Cuối cùng']].map(([name, label]) => `<th scope="col"${name === key ? ` aria-sort="${descending ? 'descending' : 'ascending'}"` : ''}>${button(label, 'spread-sort', `data-key="${name}"`)}</th>`).join('');
-  return `${data.nodes.length > 50 ? `<p class="muted">Sơ đồ hiển thị 50/${number(data.nodes.length)} nguồn có tổng số lượt chuyển tiếp cao nhất. Bảng bên dưới chứa mọi cạnh.</p>` : ''}${edges.length ? `<div class="spread-graph-scroll" tabindex="0" aria-label="Sơ đồ chuyển tiếp; bảng dữ liệu đầy đủ bên dưới"><svg class="spread-graph" viewBox="80 80 840 840" role="img" aria-labelledby="spread-graph-title"><title id="spread-graph-title">Chuyển tiếp từ nguồn gốc đến nguồn đăng lại; mũi tên chỉ hướng</title><defs><marker id="spread-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z"/></marker></defs><g class="spread-edges">${lines}</g><g class="spread-nodes">${circles}</g></svg></div><p class="muted">Số trên nút tương ứng thứ tự nguồn bên dưới. Rê chuột để đọc tên đầy đủ và số lượt.</p>${legend}` : ''}<div class="table-scroll"><table class="spread-edge-table"><caption>Chuyển tiếp giữa nguồn — dùng tiêu đề cột để sắp xếp</caption><thead><tr>${headers}</tr></thead><tbody>${ordered.map(edge => `<tr><td>${esc(labels.get(edge.origin))}</td><td>${esc(labels.get(edge.target))}</td><td>${number(edge.count)}</td><td>${number(edge.flagged_share*100)}%</td><td>${esc(date(edge.first_at))}</td><td>${esc(date(edge.last_at))}</td></tr>`).join('')}</tbody></table></div>`;
+  const filter = selectedNode === null ? '' : `<div class="quick-actions spread-network-filter"><span role="status">Đang lọc: ${esc(list(data.nodes).find(node => String(node.id) === selectedNode)?.label ?? selectedNode)}</span>${button('Bỏ lọc', 'spread-clear-filter')}</div>`;
+  return `${filter}<div class="table-scroll"><table class="spread-edge-table"><caption>Chuyển tiếp giữa nguồn — dùng tiêu đề cột để sắp xếp</caption><thead><tr>${headers}</tr></thead><tbody>${ordered.map(edge => `<tr><td>${esc(labels.get(edge.origin))}</td><td>${esc(labels.get(edge.target))}</td><td>${number(edge.count)}</td><td>${number(edge.flagged_share*100)}%</td><td>${esc(date(edge.first_at))}</td><td>${esc(date(edge.last_at))}</td></tr>`).join('')}</tbody></table></div>`;
+}
+export function graphMarkup(data, sort = 'count', descending = true) {
+  const layout = spreadGraphLayout(data);
+  return `${layout.note ? `<p class="muted">${esc(layout.note)}</p>` : ''}<div id="spread-network" class="spread-network">${spreadGraphSvg(layout)}</div><div id="spread-table-results">${spreadTableMarkup(data, sort, descending)}</div>`;
+}
+
+let spreadGraphMount = null;
+export function spreadGraphHighlight(host, id = null) {
+  const neighbours = new Set(id === null ? [] : [id]);
+  const edges = [...(host?.querySelectorAll?.('.spread-network-edge') || [])];
+  edges.forEach(edge => {
+    const hot = id !== null && (edge.dataset.origin === id || edge.dataset.target === id);
+    edge.classList.toggle('is-hot', hot);
+    if (hot) { neighbours.add(edge.dataset.origin); neighbours.add(edge.dataset.target); }
+  });
+  host?.classList?.toggle('is-dimmed', id !== null);
+  host?.querySelectorAll?.('.spread-network-node').forEach(node => node.classList.toggle('is-hot', neighbours.has(node.dataset.node)));
+}
+export function stopSpreadGraph() {
+  const mount = spreadGraphMount;
+  if (!mount) return;
+  spreadGraphMount = null;
+  mount.observer?.disconnect();
+  mount.animations.forEach(animation => animation.cancel?.());
+  mount.handlers.forEach(([event, handler]) => mount.host.removeEventListener?.(event, handler));
+  spreadGraphHighlight(mount.host);
+}
+export function mountSpreadGraph(root, { quiet = false } = {}) {
+  stopSpreadGraph();
+  const current = state.spread;
+  const host = root?.querySelector?.('#spread-network');
+  if (!host || state.view !== 'spread' || state.params.get('view') !== 'graph' || current?.view !== 'graph' || current.db !== state.db) return;
+  const mount = { host, handlers: [], animations: new Set(), observer: null, size: '', hovered: null, focused: null };
+  spreadGraphMount = mount;
+  const track = animation => {
+    if (!animation) return;
+    mount.animations.add(animation);
+    fxDone(animation).then(() => mount.animations.delete(animation));
+  };
+  const draw = (entrance = false) => {
+    if (spreadGraphMount !== mount || host.isConnected === false) return;
+    const layout = spreadGraphLayout(current.data, host.clientWidth, host.clientHeight);
+    const size = `${layout.width}:${layout.height}`;
+    if (size === mount.size) return;
+    mount.size = size;
+    mount.animations.forEach(animation => animation.cancel?.());
+    mount.animations.clear();
+    host.innerHTML = spreadGraphSvg(layout);
+    spreadGraphHighlight(host, mount.hovered ?? mount.focused);
+    host.querySelectorAll?.('.spread-network-node').forEach(node => {
+      node.setAttribute('aria-pressed', String(node.dataset.node === current.selectedNode));
+      const label = node.querySelector?.('text');
+      // Wide glyphs can exceed the pure layout estimate; constrain them without measuring boxes.
+      if (typeof label?.getComputedTextLength === 'function' && label.getComputedTextLength() > Number(label.dataset.labelWidth)) {
+        label.setAttribute('textLength', label.dataset.labelWidth);
+        label.setAttribute('lengthAdjust', 'spacingAndGlyphs');
+      }
+      if (!entrance && node.dataset.node === mount.focused) node.focus?.({ preventScroll: true });
+      if (entrance && !quiet && fxOn()) track(fxAnimate(node, [{ transform: 'scale(0)' }, { transform: 'scale(1)' }], { duration: 480, delay: Number(node.dataset.layer) * 60, easing: fxEase('spring') }));
+    });
+    if (entrance && !quiet && fxOn()) host.querySelectorAll?.('.spread-network-edge').forEach(edge => track(fxAnimate(edge, [{ opacity: 0 }, { opacity: 1 }], { duration: 380 })));
+  };
+  const bind = (event, handler) => { host.addEventListener?.(event, handler); mount.handlers.push([event, handler]); };
+  const nodeAt = target => target?.closest?.('.spread-network-node');
+  const highlight = () => spreadGraphHighlight(host, mount.hovered ?? mount.focused);
+  bind('pointerover', event => { const node = nodeAt(event.target); if (node) { mount.hovered = node.dataset.node; highlight(); } });
+  bind('pointerout', event => { const node = nodeAt(event.target); if (node && !node.contains?.(event.relatedTarget)) { mount.hovered = null; highlight(); } });
+  bind('pointerleave', () => { mount.hovered = null; mount.focused = null; highlight(); });
+  bind('focusin', event => { const node = nodeAt(event.target); if (node) { mount.focused = node.dataset.node; highlight(); } });
+  bind('focusout', event => { if (nodeAt(event.target)) { mount.focused = null; highlight(); } });
+  bind('keydown', event => {
+    if (event.key === 'Escape') { mount.hovered = null; mount.focused = null; highlight(); }
+    const node = nodeAt(event.target);
+    if (node && ['Enter', ' '].includes(event.key)) { event.preventDefault(); spreadAction('spread-node', node); }
+  });
+  draw(true);
+  if (typeof window !== 'undefined' && typeof window.ResizeObserver === 'function') {
+    mount.observer = new window.ResizeObserver(() => draw());
+    mount.observer.observe(host);
+  }
 }
 export async function renderSpread(signal) {
+  stopSpreadGraph();
   const db = state.db;
   const view = ['graph', 'search'].includes(state.params.get('view')) ? state.params.get('view') : 'clusters';
   if (view === 'search') return renderContentSearch(signal, spreadFilters(view));
@@ -62,7 +225,7 @@ export async function renderSpread(signal) {
   const keys = view === 'graph' ? ['since', 'until', 'min_count'] : ['since', 'until', 'min_sources', 'max_hamming', 'limit'];
   for (const key of keys) if (state.params.get(key)) params.set(key, state.params.get(key));
   const data = await api(`spread/${view}?${params}`, { signal });
-  if (!signal?.aborted && db === state.db) state.spread = { db, view, data, sort: 'count', descending: true };
+  if (!signal?.aborted && db === state.db) state.spread = { db, view, data, sort: 'count', descending: true, selectedNode: null };
   const content = !data.supported ? '<p class="muted">Database chưa hỗ trợ lan truyền. Nâng cấp bằng CLI thu thập hoặc db stats trước khi xem.</p>' : view === 'clusters' ? list(data.clusters).map(clusterMarkup).join('') || empty('Chưa có cụm', 'Cần ít nhất hai nguồn trong khoảng thời gian đã chọn.') : list(data.edges).length ? graphMarkup(data) : empty('Chưa có chuyển tiếp', 'Chỉ thống kê nguồn gốc là kênh/nhóm đã ghi nhận.');
   return `<div class="section-stack">${panel('Phạm vi lan truyền', 'Chỉ phân tích nguồn kênh/nhóm; không tổng hợp theo tác giả.', spreadFilters(view))}${panel(view === 'graph' ? 'Đồ thị chuyển tiếp' : 'Cụm nội dung tương tự', '', `<div id="spread-results">${content}</div>`)}</div>`;
 }
@@ -73,8 +236,22 @@ export async function spreadAction(action, target) {
   if (action === 'spread-sort' && current.view === 'graph') {
     current.descending = current.sort === target.dataset.key ? !current.descending : false;
     current.sort = target.dataset.key;
-    $('#spread-results').innerHTML = graphMarkup(current.data, current.sort, current.descending);
-    $(`[data-key="${current.sort}"]`, $('#spread-results'))?.focus();
+    const table = $('#spread-table-results');
+    if (table) {
+      table.innerHTML = spreadTableMarkup(current.data, current.sort, current.descending, current.selectedNode);
+      $(`[data-key="${current.sort}"]`, table)?.focus();
+    }
+  } else if (['spread-node', 'spread-clear-filter'].includes(action) && current.view === 'graph') {
+    const selected = action === 'spread-node' ? target.dataset.node : null;
+    if (selected !== null && !spreadGraphLayout(current.data).nodes.some(node => node.id === selected)) return true;
+    const previous = current.selectedNode;
+    current.selectedNode = selected;
+    const table = $('#spread-table-results');
+    if (table) table.innerHTML = spreadTableMarkup(current.data, current.sort, current.descending, selected);
+    spreadGraphMount?.host.querySelectorAll?.('.spread-network-node').forEach(node => {
+      node.setAttribute('aria-pressed', String(node.dataset.node === selected));
+      if (selected === null && node.dataset.node === previous) node.focus?.();
+    });
   } else if (action === 'spread-cluster' && current.view === 'clusters') {
     const cluster = list(current.data.clusters).find(item => String(item.id) === target.dataset.id);
     if (!cluster) return true;
