@@ -132,8 +132,38 @@ export function updateJobs(jobs) {
     fxBadge(fxCounter, fxRunning);
   }
   const finished = jobs.filter((job) => previous.has(String(job.id)) && ['queued', 'pending', 'running', 'cancelling'].includes(previous.get(String(job.id))) && !activeJob(job));
-  for (const job of finished) toast(`${JOB_NAMES[job.kind] || 'Tác vụ'} #${job.id}: ${STATUS_NAMES[job.status] || job.status}`, ['failed', 'error'].includes(job.status));
+  for (const job of finished) {
+    if (job.kind !== 'content_search') {
+      toast(`${JOB_NAMES[job.kind] || 'Tác vụ'} #${job.id}: ${STATUS_NAMES[job.status] || job.status}`, ['failed', 'error'].includes(job.status));
+    }
+  }
   return finished.length > 0;
+}
+async function contentSearchFinishedToast(job) {
+  // Jobs do not carry the saved search ID. Resolve it once at completion so a
+  // later click still opens this result, even after another search has run.
+  let search;
+  try {
+    const params = new URLSearchParams({ db: job.params?.db || state.db, message_id: String(job.params?.message_id), limit: '20' });
+    const data = await api(`spread/searches?${params}`, { db: false });
+    const started = Date.parse(job.started_at || job.created_at);
+    const ended = Date.parse(job.ended_at);
+    search = list(data.searches).find(item => {
+      const created = Date.parse(item.created_at);
+      return (!Number.isFinite(started) || created >= started - 1000) && (!Number.isFinite(ended) || created <= ended + 1000);
+    });
+  } catch { /* Completion still gets a status toast if saved results are unavailable. */ }
+  const searchId = search?.id;
+  const looking = state.db === job.params?.db && state.view === 'spread' && state.params.get('view') === 'search'
+    && (state.params.get('search') ? String(state.params.get('search')) === String(searchId) :
+      String(state.params.get('message') || state.contentSearch?.detail?.search?.message_row_id) === String(job.params?.message_id));
+  const destination = jobResultTarget(job);
+  const options = looking ? {} : { action: 'Xem kết quả', onAction: async () => {
+    state.db = job.params?.db || state.db;
+    await navigate(destination.view, { ...destination.params, ...(searchId ? { search: searchId } : {}) });
+  } };
+  const summary = search ? `${number(search.exact_count)} trùng khớp · ${number(search.near_count)} gần giống · ${number(search.partial_count)} một phần` : `${STATUS_NAMES[job.status] || job.status} · tin #${job.params?.message_id || ''}`;
+  toast(`Tìm xong: ${summary}`, ['failed', 'error'].includes(job.status), options);
 }
 export function stopPoll() { clearTimeout(state.pollTimer); state.pollTimer = null; }
 export function schedulePoll() {
@@ -148,7 +178,9 @@ export async function pollJobs() {
   const revision = state.revision;
   try {
     const data = await api('jobs', { db: false });
+    const previousSearchJobs = new Set(state.jobs.filter(job => job.kind === 'content_search' && activeJob(job)).map(job => String(job.id)));
     const finished = updateJobs(list(data.items));
+    for (const job of state.jobs.filter(job => previousSearchJobs.has(String(job.id)) && !activeJob(job))) await contentSearchFinishedToast(job);
     if (state.contentSearchJob) {
       const context = state.contentSearchJob;
       const contentJob = state.jobs.find(job => String(job.id) === String(context.id));

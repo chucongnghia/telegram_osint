@@ -138,6 +138,7 @@ export function fxNavPill(instant = false) {
   fxNavState.x = x; fxNavState.y = y; fxNavState.visible = true;
 }
 function fxDialogFrames(dialog, closing) {
+  if (dialog.classList?.contains?.('command-palette')) return closing ? [{ opacity: 1 }, { opacity: 0 }] : [{ transform: 'translateY(-10px) scale(.96)', opacity: 0 }, { transform: 'none', opacity: 1 }];
   const account = dialog.classList?.contains?.('account-dialog');
   // Drawers slide as a solid sheet; fading them would show the page through the panel mid-slide.
   const start = account ? { transform: 'scale(.96)', opacity: 0 } : { transform: 'translateX(100%)' };
@@ -171,7 +172,7 @@ export function fxOpenDialog(dialog) {
   ++control.token; control.closing = false; control.animation?.cancel?.(); control.backdrop?.cancel?.();
   if (dialog.open && !reopening) { if (dialog.id === 'drawer') fxEnter(dialog.querySelector?.('#drawer-content'), { children: true, limit: 6 }); fxToastsInto(dialog); return; }
   if (!dialog.open) dialog.showModal();
-  control.animation = fxAnimate(dialog, fxDialogFrames(dialog, false), { duration: fxTime('slow', 380), easing: fxEase('decel') }, 'minimal');
+  control.animation = fxAnimate(dialog, fxDialogFrames(dialog, false), { duration: dialog.classList?.contains?.('command-palette') ? 320 : fxTime('slow', 380), easing: dialog.classList?.contains?.('command-palette') ? fxEase('spring') : fxEase('decel') }, 'minimal');
   control.backdrop = fxAnimate(dialog, [{ opacity: 0 }, { opacity: 1 }], { duration: fxTime('slow', 380), pseudoElement: '::backdrop', easing: fxEase('decel') }, 'minimal');
   if (dialog.id === 'drawer') fxEnter(dialog.querySelector?.('#drawer-content'), { children: true, limit: 6 });
   const token = control.token;
@@ -219,7 +220,7 @@ export function fxInstall() {
   const media = window.matchMedia?.('(prefers-reduced-motion: reduce)');
   media?.addEventListener?.('change', () => fxSetLevel(fxPreference));
   document.fonts?.ready?.then(instant);
-  document.querySelectorAll?.('dialog.detail-drawer, dialog.account-dialog').forEach(fxBindDialog);
+  document.querySelectorAll?.('dialog.detail-drawer, dialog.account-dialog, dialog.command-palette').forEach(fxBindDialog);
   instant();
 }
 

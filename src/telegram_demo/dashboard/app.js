@@ -1,5 +1,6 @@
+import { installPalette } from './js/palette.js';
 import { fxCharts, fxCounts, fxTabs, fxAnimate, fxDone, fxEase, fxEnter, fxInstall, fxNavPill, fxSetLevel, fxSkeleton, fxTime } from './js/fx.js';
-import { contentSearchAction } from './js/content_search.js';
+import { contentSearchAction, mountContentSearchEffects, stopContentSearchEffects } from './js/content_search.js';
 import { renderSpread, spreadAction } from './js/spread.js';
 import { healthAction, renderHealth } from './js/health.js';
 import { caseAction, renderCases } from './js/cases.js';
@@ -85,6 +86,7 @@ export function showPageError(error) {
   connection(error.status === 401 || error.status === 403 ? 'Phiên không hợp lệ' : 'Không tải được dữ liệu', true);
 }
 export async function loadView({ quiet = false } = {}) {
+  stopContentSearchEffects();
   rememberCollectionDrafts();
   rememberMediaDrafts();
   stopWatchPoll();
@@ -119,6 +121,7 @@ export async function loadView({ quiet = false } = {}) {
     rememberMediaDrafts();
     root.innerHTML = html;
     if (!quiet) { fxEnter(root); fxCounts(root, number); fxCharts(root); }
+    mountContentSearchEffects(root, { quiet });
     applyPermissions(root);
     root.dataset.view = state.view;
     root.dataset.db = state.db;
@@ -398,6 +401,7 @@ async function handleAction(event) {
 }
 function bindShell() {
   fxInstall();
+  installPalette();
   if (typeof MutationObserver !== 'undefined') new MutationObserver(() => applyPermissions()).observe(document.body, { childList: true, subtree: true });
   if ($('#global-query')) $('#global-query').maxLength = 256;
   document.addEventListener('click', (event) => {
@@ -495,7 +499,7 @@ function bindShell() {
     if (document.hidden) { stopPoll(); stopWatchPoll(); }
     else { if (state.jobs.some(activeJob)) pollJobs(); if (watchViewVisible()) pollWatches(); }
   });
-  window.addEventListener('pagehide', () => { stopPoll(); stopWatchPoll(); state.controller?.abort(); });
+  window.addEventListener('pagehide', () => { stopPoll(); stopWatchPoll(); stopContentSearchEffects(); state.controller?.abort(); });
 }
 async function start() {
   bindShell();

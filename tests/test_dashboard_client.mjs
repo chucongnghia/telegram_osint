@@ -170,6 +170,7 @@ const context = vm.createContext({
 // Remove module declaration keywords only in the isolated copy. Production source is unchanged.
 vm.runInContext(source.replace(/^export (?=(?:async )?function|const|let|class)/gm, '') + `
   globalThis.clientTest = {
+    contentSearchFinishedToast, paletteCommands, paletteNormalize, paletteSelection, contentSearchReveal, contentSearchPhases, contentSearchBusy, mountContentSearchEffects, stopContentSearchEffects,
     fxCountMarkup, fxCounts, fxCharts, fxBadge, fxTabInk, fxTabs, fxJobTransitions, fxJobEffects, updateJobs, fxReviewPositions, fxReviewFlip,
     fxLevel, fxSetLevel, fxOn, fxAnimate, fxDone, fxRipple, fxFlip, fxEnter, fxNavPill, fxOpenDialog, fxCloseDialog, fxInstall, fxSkeleton, toast,
     renderHealth, maintenanceForm, healthAction,
@@ -3096,3 +3097,117 @@ console.log('PASS FX2 accessible final counts, pure job transitions, once-only c
   if (home && home !== document.body) home.appendChild(host);
 }
 console.log('PASS toast stack follows the open modal drawer and returns before it closes');
+
+
+// FX3: pure palette commands and search reveal state work without browser animation APIs.
+{
+  assert(shell.includes('id="command-palette" class="command-palette"'));
+  assert(shell.includes('id="palette-launch"') && !/class="[^"\n]*nav-link[^"\n]*"[^>]*id="palette-launch"/.test(shell));
+  const views = [{ id: 'messages', label: 'Tin nhắn' }, { id: 'health', label: 'Tình trạng hệ thống', admin: true }];
+  const viewer = client.paletteCommands('', views, false);
+  assert(!viewer.some(item => item.view === 'health' || item.label === 'Thu thập dữ liệu'));
+  assert(client.paletteCommands('', views, true).some(item => item.view === 'health'));
+  assert(client.paletteCommands('', views, true).some(item => item.label === 'Thu thập dữ liệu' && item.view === 'collection'));
+  assert.equal(client.paletteCommands('#123', views)[0].message, 123);
+  assert.equal(client.paletteCommands('123', views)[0].message, 123);
+  assert.equal(client.paletteCommands('nội dung', views)[0].params.query, 'nội dung');
+  assert.equal(client.paletteNormalize('ĐI TỚI Tin nhắn'), 'di toi tin nhan');
+  assert(client.paletteCommands('tin nhan', views).some(item => item.label === 'Đi tới Tin nhắn'));
+  const fxDuyet = client.paletteCommands('duyet', [...views, { id: 'reviews', label: 'Duyệt' }]);
+  assert.equal(fxDuyet[0].label, 'Đi tới Duyệt', 'matching commands rank above the full-text fallback');
+  assert.equal(fxDuyet.at(-1).params.query, 'duyet', 'full-text search stays available as the last option');
+  assert.equal(client.paletteSelection(0, 'ArrowUp', 3), 2);
+  assert.equal(client.paletteSelection(2, 'ArrowDown', 3), 0);
+  assert.equal(client.paletteSelection(-1, 'ArrowDown', 3), 0);
+  assert.equal(client.paletteSelection(-1, 'ArrowUp', 3), 2);
+  assert.equal(client.paletteSelection(1, 'End', 3), 2);
+  assert.equal(client.paletteSelection(2, 'Home', 3), 0);
+  assert.equal(client.paletteSelection(0, 'ArrowDown', 0), -1);
+  const oldHtml = document.documentElement;
+  document.documentElement = element();
+  client.fxSetLevel('full');
+  const seen = client.state.revealedSearches;
+  client.state.revealedSearches = new Set();
+  assert.equal(client.contentSearchReveal({ id: 1 }, 'a', []), false);
+  assert.equal(client.contentSearchReveal({ id: 1 }, 'a', [{}]), true);
+  assert.equal(client.contentSearchReveal({ id: 1 }, 'a', [{}]), false);
+  assert.equal(client.contentSearchReveal({ id: 1 }, 'b', [{}]), true, 'database isolates IDs');
+  assert.equal(client.contentSearchReveal({ id: 2 }, 'a', [{}], true), false, 'quiet refresh is static');
+  assert.equal(client.contentSearchReveal({ id: 2 }, 'a', [{}]), false, 'quiet reveal remains remembered');
+  assert.equal(client.contentSearchBusy(null), '');
+  assert.equal(client.contentSearchBusy({ status: 'succeeded' }), '');
+  const joined = { status: 'running', params: { scopes: ['joined'] } };
+  const publicJob = { status: 'queued', params: { scopes: ['joined', 'public'] } };
+  assert.equal(client.contentSearchPhases(joined).length, 2);
+  assert.equal(client.contentSearchPhases(publicJob).length, 3);
+  assert(client.contentSearchBusy(joined).includes('content-search-rings'));
+  assert(!client.contentSearchBusy(joined).includes('kênh công khai'));
+  assert(client.contentSearchBusy(publicJob).includes('kênh công khai'));
+  const fxRadar = client.contentSearchBusy(publicJob);
+  assert(/<p class="muted" aria-hidden="true" data-search-phase>/.test(fxRadar), 'cycling phases are visual only, never re-announced');
+  assert.equal((fxRadar.match(/role="status"/g) || []).length, 1, 'one static status line for screen readers');
+  for (const level of ['minimal', 'off']) {
+    client.fxSetLevel(level);
+    assert(!client.contentSearchBusy(publicJob).includes('content-search-rings'));
+    assert(client.contentSearchBusy(publicJob).includes('Đang tìm trên Telegram.'));
+    assert.equal(client.contentSearchReveal({ id: level }, 'a', [{}]), false);
+    assert(client.contentSearchHits([{ similarity: 'near', containment: .72 }]).includes('aria-valuenow="72"'));
+  }
+  client.fxSetLevel('full');
+  const radar = element(), status = element(), root = element();
+  radar.dataset.searchPhases = JSON.stringify(['joined', 'public', 'match']);
+  radar.querySelector = () => status;
+  root.querySelector = selector => selector === '[data-search-phases]' ? radar : null;
+  client.mountContentSearchEffects(root);
+  assert(['joined', 'public', 'match'].includes(status.textContent));
+  assert(client.state.contentSearchPhaseTimer !== null);
+  const timer = client.state.contentSearchPhaseTimer;
+  client.stopContentSearchEffects();
+  assert(!timers.has(timer) && client.state.contentSearchPhaseTimer === null);
+  const originalContext = client.state.contentSearch, originalView = client.state.view, originalParams = client.state.params;
+  const rows = Array.from({ length: 12 }, () => element());
+  const animations = [];
+  rows.forEach((row, i) => {
+    row.dataset.searchExact = String(i === 0);
+    row.animate = (frames, options) => { animations.push({ frames, options }); return { finished: Promise.resolve() }; };
+    const fill = element();
+    fill.animate = row.animate;
+    row.querySelector = () => fill;
+  });
+  const hitRoot = element();
+  hitRoot.querySelector = selector => selector === '.content-search-table' ? element() : null;
+  hitRoot.querySelectorAll = selector => selector === '.content-search-table tbody tr' ? rows : [];
+  client.state.view = 'spread'; client.state.params = new URLSearchParams('view=search');
+  client.state.contentSearch = { db: client.state.db, detail: { search: { id: 'mount' }, hits: [{}] } };
+  client.mountContentSearchEffects(hitRoot);
+  assert.equal(animations.filter(item => item.options.duration === 320).length, 10);
+  assert.equal(animations.filter(item => item.options.duration === 320)[9].options.delay, 540);
+  assert.equal(animations.filter(item => item.options.duration === 700).length, 12);
+  assert.equal(animations.filter(item => item.options.duration === 900).length, 1);
+  const animationCount = animations.length;
+  client.mountContentSearchEffects(hitRoot);
+  assert.equal(animations.length, animationCount, 'polling cannot replay a revealed search');
+  const savedSearches = fixtures.contentSearches;
+  fixtures.contentSearches = { supported: true, searches: [{ id: 731, exact_count: 3, near_count: 2, partial_count: 1 }] };
+  const completion = { kind: 'content_search', status: 'succeeded', params: { db: client.state.db, message_id: 99 } };
+  const toastHost = nodes.get('#toast');
+  client.state.params = new URLSearchParams('view=search&message=99&search=731');
+  await client.contentSearchFinishedToast(completion);
+  assert(!toastHost.children.at(-1).children.some(node => node.tagName === 'BUTTON' || node.textContent === 'Xem kết quả'), 'current search has no redundant action');
+  client.state.view = 'messages';
+  await client.contentSearchFinishedToast(completion);
+  assert(toastHost.children.at(-1).children.some(node => node.textContent === 'Xem kết quả'), 'elsewhere gets a result action');
+  fixtures.contentSearches = savedSearches;
+  client.state.contentSearch = originalContext; client.state.view = originalView; client.state.params = originalParams;
+  const palette = element();
+  palette.classList.contains = name => name === 'command-palette';
+  const calls = [];
+  palette.animate = (frames, options) => { calls.push({ frames, options }); return { finished: Promise.resolve(), cancel() {} }; };
+  client.fxOpenDialog(palette);
+  assert.equal(calls[0].frames[0].transform, 'translateY(-10px) scale(.96)');
+  assert.equal(calls[0].options.duration, 320);
+  client.fxCloseDialog(palette, { instant: true });
+  client.state.revealedSearches = seen;
+  if (oldHtml) document.documentElement = oldHtml; else delete document.documentElement;
+}
+console.log('PASS FX3 palette commands/roles/keyboard, radar scopes/levels/cleanup, reveal bookkeeping and spring dialog');

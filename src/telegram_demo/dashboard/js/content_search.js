@@ -1,4 +1,4 @@
-import { fxCloseDialog } from './fx.js';
+import { fxAnimate, fxCloseDialog, fxCountMarkup, fxCounts, fxEase, fxOn } from './fx.js';
 import { $, badge, button, canAdmin, check, date, empty, esc, externalUrl, field, formError, list, number, panel, state, textInput, toast } from './common.js';
 import { api } from './api.js';
 import { postJob, schedulePoll } from './jobs.js';
@@ -31,12 +31,62 @@ export function contentSearchForm(origin = {}) {
   const id = state.params.get('message') || '';
   return `<form class="section-stack" data-form="content-search" data-db="${esc(state.db)}"><div class="form-grid">${field('content-search-message', 'Tin gốc #ID', textInput('content-search-message', 'message_id', id, 'type="number" min="1" step="1" required'))}${field('content-search-limit', 'Số kết quả mỗi phạm vi', textInput('content-search-limit', 'limit', 50, 'type="number" min="1" max="200" required'))}${field('content-search-query', 'Từ khoá tự chọn', textInput('content-search-query', 'query', '', 'maxlength="200"'))}</div>${origin.text ? `<p class="spread-text">${esc(String(origin.text).slice(0, 240))}</p>` : ''}<fieldset class="analyze-group"><legend>Phạm vi tìm</legend>${check('content-search-joined', 'joined', 'Nhóm/kênh tài khoản đã tham gia', true)}${check('content-search-public', 'public', 'Bài đăng kênh công khai (dùng lượt tìm miễn phí mỗi ngày, không trả Stars)', false)}</fieldset>${check('content-search-save', 'save', 'Lưu các tin khớp vào CSDL', true)}<p class="muted">Telegram tìm theo từ; có thể bỏ sót diễn đạt lại. Nhóm chưa tham gia và nhóm kín ngoài tài khoản không hiển thị. Không đọc tin nhắn riêng, không lưu ID người gửi. Kết quả là đầu mối cần người duyệt. Tin trùng khớp/gần giống được lưu vào Lan truyền và có thể thêm vào Hồ sơ; tin một phần chỉ để đối chiếu.</p><p data-form-error class="field-error" role="alert" hidden></p><button class="btn btn--primary" type="submit">Tìm nơi khác có tin này</button></form>`;
 }
+export function contentSearchReveal(search, db, hits, quiet = false) {
+  if (!search?.id || !list(hits).length) return false;
+  const key = `${db}:${search.id}`;
+  if (state.revealedSearches.has(key)) return false;
+  state.revealedSearches.add(key);
+  return !quiet && fxOn();
+}
+export function contentSearchPhases(job) {
+  return ['Tìm trong các nhóm/kênh tài khoản đã tham gia…', ...(list(job?.params?.scopes).includes('public') ? ['Tìm bài đăng kênh công khai…'] : []), 'So khớp nội dung với tin gốc…'];
+}
+export function contentSearchBusy(job) {
+  if (!job || !['queued', 'running', 'cancelling'].includes(job.status)) return '';
+  if (!fxOn()) return '<p class="muted" role="status">Đang tìm trên Telegram. Kết quả tự cập nhật khi tác vụ kết thúc.</p>';
+  const phases = contentSearchPhases(job);
+  const phase = Math.floor(Date.now() / 1400) % phases.length;
+  return `<div class="content-search-radar" data-search-phases="${esc(JSON.stringify(phases))}"><div class="content-search-rings" aria-hidden="true">${[0, 600, 1200].map(offset => `<i style="animation-delay:-${(Date.now() + offset) % 1800}ms"></i>`).join('')}<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="10" cy="10" r="6"/><path d="m15 15 6 6"/></svg></div><p class="muted" aria-hidden="true" data-search-phase>${esc(phases[phase])}</p><p class="sr-only" role="status">Đang tìm trên Telegram. Kết quả tự cập nhật khi tác vụ kết thúc.</p></div>`;
+}
+export function stopContentSearchEffects() {
+  clearTimeout(state.contentSearchPhaseTimer); state.contentSearchPhaseTimer = null;
+}
+export function mountContentSearchEffects(root, { quiet = false } = {}) {
+  stopContentSearchEffects();
+  const radar = root?.querySelector?.('[data-search-phases]');
+  const status = radar?.querySelector?.('[data-search-phase]');
+  if (status && fxOn()) {
+    const phases = JSON.parse(radar.dataset.searchPhases);
+    const tick = () => {
+      if (radar.isConnected === false || !fxOn()) { stopContentSearchEffects(); return; }
+      const text = phases[Math.floor(Date.now() / 1400) % phases.length];
+      if (status.textContent !== text) status.textContent = text;
+      state.contentSearchPhaseTimer = setTimeout(tick, 1400 - Date.now() % 1400);
+    };
+    tick();
+  }
+  const context = state.contentSearch;
+  if (!root?.querySelector?.('.content-search-table') || !context || context.db !== state.db || state.view !== 'spread' || state.params.get('view') !== 'search') return;
+  if (!contentSearchReveal(context.detail?.search, context.db, context.detail?.hits, quiet)) return;
+  root.querySelectorAll?.('.content-search-table tbody tr').forEach((row, index) => {
+    const delay = Math.min(index, 9) * 60;
+    if (index < 10) fxAnimate(row, [{ opacity: 0, transform: 'translateY(8px)' }, { opacity: 1, transform: 'translateY(0)' }], { duration: 320, delay, easing: fxEase('decel') });
+    fxAnimate(row.querySelector?.('.content-match-fill'), [{ transform: 'scaleX(0)' }, { transform: 'scaleX(1)' }], { duration: 700, delay, easing: fxEase('decel') });
+    if (row.dataset.searchExact === 'true') fxAnimate(row, [{ boxShadow: '0 0 0 0 rgba(103,58,183,0)' }, { boxShadow: '0 0 0 3px rgba(103,58,183,.4)' }, { boxShadow: '0 0 0 8px rgba(103,58,183,0)' }], { duration: 900, delay: delay + 320 });
+  });
+  root.querySelectorAll?.('[data-search-counts]').forEach(line => {
+    if (line.dataset.searchCounts !== String(context.detail.search.id)) return;
+    line.querySelectorAll?.('[data-search-count]').forEach(node => { node.innerHTML = fxCountMarkup(Number(node.dataset.searchCount), number); });
+    fxCounts(line, number);
+  });
+}
 export function contentSearchHits(hits) {
   if (!list(hits).length) return empty('Chưa có bản sao phù hợp', 'Telegram có thể chưa lập chỉ mục hoặc dùng từ khác. Thử từ khoá tự chọn.');
   return `<div class="table-wrap"><table class="data-table content-search-table"><caption>Các bản sao cần đối chiếu</caption><thead><tr>${['Mức khớp', 'Nguồn', 'Phạm vi', 'Thời gian', 'Người gửi / Chuyển tiếp', 'Nội dung', 'Thao tác'].map(label => `<th scope="col">${label}</th>`).join('')}</tr></thead><tbody>${hits.map(hit => {
     const label = hit.similarity === 'exact' ? 'Trùng khớp' : hit.similarity === 'near' ? 'Gần giống' : `Một phần ${number(Math.round(hit.containment * 100))}%`;
+    const percent = hit.similarity === 'exact' ? 100 : Math.round(Math.max(0, Math.min(1, Number(hit.containment) || 0)) * 100);
     const url = externalUrl(hit.url);
-    return `<tr><td data-label="Mức khớp">${badge(label, hit.similarity === 'partial' ? 'warning' : 'blue')}</td><td data-label="Nguồn"><strong>${esc(hit.title)}</strong>${hit.username ? `<div>@${esc(hit.username)}</div>` : ''}<div class="source-meta">${hit.is_broadcast ? 'Kênh' : 'Nhóm'} · ${esc(hit.telegram_id)}</div>${badge(hit.collected_source ? 'Đã thu thập' : 'Chưa thu thập', hit.collected_source ? 'neutral' : 'warning')}</td><td data-label="Phạm vi">${list(hit.scopes).map(scope => scope === 'joined' ? 'Đã tham gia' : 'Kênh công khai').join(' · ')}</td><td data-label="Thời gian">${esc(date(hit.posted_at))}</td><td data-label="Người gửi / Chuyển tiếp">${hit.same_sender ? `${badge('Cùng người gửi', 'blue')}<span class="source-meta">${hit.same_sender_basis === 'telegram_id' ? 'cùng tài khoản' : 'trùng tên hiển thị'}</span>` : ''}${hit.is_forward ? badge('Chuyển tiếp') : ''}</td><td data-label="Nội dung">${esc(String(hit.snippet || '').slice(0, 280))}</td><td data-label="Thao tác"><div class="section-stack">${url ? `<a class="btn btn--secondary" href="${esc(url)}" target="_blank" rel="noopener noreferrer">Mở trên Telegram</a>` : ''}${hit.saved ? button('Xem tin đã lưu', 'message', `data-id="${esc(hit.saved_message_row_id)}"`) : ''}${button('Thu thập nguồn này', 'content-search-collect', `data-id="${esc(hit.id)}"`)}</div></td></tr>`;
+    return `<tr data-search-exact="${hit.similarity === 'exact'}"><td data-label="Mức khớp">${badge(label, hit.similarity === 'partial' ? 'warning' : 'blue')}<div class="content-match" role="meter" aria-label="Mức khớp" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${percent}"><span class="content-match-track"><span class="content-match-fill" style="width:${percent}%"></span></span><span>${percent}%</span></div></td><td data-label="Nguồn"><strong>${esc(hit.title)}</strong>${hit.username ? `<div>@${esc(hit.username)}</div>` : ''}<div class="source-meta">${hit.is_broadcast ? 'Kênh' : 'Nhóm'} · ${esc(hit.telegram_id)}</div>${badge(hit.collected_source ? 'Đã thu thập' : 'Chưa thu thập', hit.collected_source ? 'neutral' : 'warning')}</td><td data-label="Phạm vi">${list(hit.scopes).map(scope => scope === 'joined' ? 'Đã tham gia' : 'Kênh công khai').join(' · ')}</td><td data-label="Thời gian">${esc(date(hit.posted_at))}</td><td data-label="Người gửi / Chuyển tiếp">${hit.same_sender ? `${badge('Cùng người gửi', 'blue')}<span class="source-meta">${hit.same_sender_basis === 'telegram_id' ? 'cùng tài khoản' : 'trùng tên hiển thị'}</span>` : ''}${hit.is_forward ? badge('Chuyển tiếp') : ''}</td><td data-label="Nội dung">${esc(String(hit.snippet || '').slice(0, 280))}</td><td data-label="Thao tác"><div class="section-stack">${url ? `<a class="btn btn--secondary" href="${esc(url)}" target="_blank" rel="noopener noreferrer">Mở trên Telegram</a>` : ''}${hit.saved ? button('Xem tin đã lưu', 'message', `data-id="${esc(hit.saved_message_row_id)}"`) : ''}${button('Thu thập nguồn này', 'content-search-collect', `data-id="${esc(hit.id)}"`)}</div></td></tr>`;
   }).join('')}</tbody></table></div>`;
 }
 export async function renderContentSearch(signal, filters) {
@@ -52,11 +102,11 @@ export async function renderContentSearch(signal, filters) {
   const detail = selected ? await api(`spread/searches/${encodeURIComponent(selected)}`, { signal }) : { hits: [] };
   if (!signal?.aborted && db === state.db) state.contentSearch = { db, data, detail };
   const latestPublic = list(data.searches).find(item => item.public_quota);
-  const recent = list(data.searches).map(item => `<li>${button(`#${item.id} · ${CONTENT_SEARCH_STATUS[item.status] || item.status} · ${date(item.created_at)}`, 'content-search-select', `data-id="${esc(item.id)}" data-message="${esc(item.message_row_id)}"`)}<span class="muted"> ${number(item.exact_count)} trùng khớp · ${number(item.near_count)} gần giống · ${number(item.partial_count)} một phần</span>${item.error_code ? `<p class="muted">${esc(contentSearchError(item.error_code))}</p>` : ''}</li>`).join('');
+  const recent = list(data.searches).map(item => `<li>${button(`#${item.id} · ${CONTENT_SEARCH_STATUS[item.status] || item.status} · ${date(item.created_at)}`, 'content-search-select', `data-id="${esc(item.id)}" data-message="${esc(item.message_row_id)}"`)}<span class="muted" data-search-counts="${esc(item.id)}"> <span data-search-count="${Number(item.exact_count) || 0}">${number(item.exact_count)}</span> trùng khớp · <span data-search-count="${Number(item.near_count) || 0}">${number(item.near_count)}</span> gần giống · <span data-search-count="${Number(item.partial_count) || 0}">${number(item.partial_count)}</span> một phần</span>${item.error_code ? `<p class="muted">${esc(contentSearchError(item.error_code))}</p>` : ''}</li>`).join('');
   const search = detail.search;
   const errors = search ? Object.values(search.stats?.errors || {}).map(error => `<p class="muted">${esc(contentSearchError(error))}</p>`).join('') : '';
-  const busy = state.jobs.some(job => job.kind === 'content_search' && job.params?.db === db && ['queued', 'running', 'cancelling'].includes(job.status) && (!message || String(job.params?.message_id) === message));
-  return `<div class="section-stack">${panel('Tìm ngoài nguồn đã thu thập', '', filters + upgrade + contentSearchForm(origin))}${panel('Các lượt tìm gần đây', '', `${busy ? '<p class="muted" role="status">Đang tìm trên Telegram. Kết quả tự cập nhật khi tác vụ kết thúc.</p>' : ''}${contentSearchQuota(latestPublic?.public_quota)}${recent ? `<ul class="section-stack">${recent}</ul>` : '<p class="muted">Chưa có lượt tìm.</p>'}`)}${panel(search ? `Kết quả lượt #${search.id} · ${CONTENT_SEARCH_STATUS[search.status] || search.status}` : 'Kết quả', '', `${errors}${search?.queries ? `<p class="muted">Từ khoá: ${esc(search.queries.join(' · '))}</p>` : ''}${contentSearchQuota(search?.public_quota)}${contentSearchHits(detail.hits)}`)}</div>`;
+  const busy = state.jobs.find(job => job.kind === 'content_search' && job.params?.db === db && ['queued', 'running', 'cancelling'].includes(job.status) && (!message || String(job.params?.message_id) === message));
+  return `<div class="section-stack">${panel('Tìm ngoài nguồn đã thu thập', '', filters + upgrade + contentSearchForm(origin))}${panel('Các lượt tìm gần đây', '', `${contentSearchBusy(busy)}${contentSearchQuota(latestPublic?.public_quota)}${recent ? `<ul class="section-stack">${recent}</ul>` : '<p class="muted">Chưa có lượt tìm.</p>'}`)}${panel(search ? `Kết quả lượt #${search.id} · ${CONTENT_SEARCH_STATUS[search.status] || search.status}` : 'Kết quả', '', `${errors}${search?.queries ? `<p class="muted">Từ khoá: ${esc(search.queries.join(' · '))}</p>` : ''}${contentSearchQuota(search?.public_quota)}${contentSearchHits(detail.hits)}`)}</div>`;
 }
 export async function contentSearchAction(action, target) {
   if (!action.startsWith('content-search-')) return false;

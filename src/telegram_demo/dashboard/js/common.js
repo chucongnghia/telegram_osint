@@ -72,6 +72,7 @@ export const state = {
   watchCreate: null, watchTrigger: null, watchActions: new Set(),
   collectSources: [], collectRange: { since: '', until: '', sinceTime: '', untilTime: '' }, searchResults: [], searchJobId: '', linkedJobId: '', resultsLoaded: false,
   collectionDrafts: new Map(), mediaDrafts: new Map(), librarySources: new Map(),
+  revealedSearches: new Set(), contentSearchPhaseTimer: null,
   overview: null, overviewDb: '', overviewSource: '', overviewChart: 'bar',
 };
 const COLLECTION_TABS = Object.freeze([
