@@ -209,7 +209,7 @@ export async function postJob(kind, params) {
 }
 export async function createJob(kind, params) {
   const job = await postJob(kind, params);
-  toast(`Đã tiếp nhận tác vụ #${job.id}. Kết quả chỉ có sau khi tiến trình hoàn tất.`);
+  toast(`Đã tiếp nhận tác vụ #${job.id}. Kết quả chỉ có sau khi tiến trình hoàn tất.`, false, { action: 'Xem tác vụ', onAction: () => navigate('jobs') });
   await navigate('jobs');
   schedulePoll();
 }

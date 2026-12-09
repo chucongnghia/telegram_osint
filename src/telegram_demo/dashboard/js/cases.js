@@ -1,3 +1,4 @@
+import { fxOpenDialog } from './fx.js';
 import { $, badge, button, canReview, date, empty, esc, field, formError, list, panel, selectOptions, state, textInput, toast } from './common.js';
 import { api } from './api.js';
 import { loadView, navigate } from '../app.js';
@@ -31,7 +32,7 @@ function openCaseDrawer(html, trigger) {
   const drawer = $('#drawer');
   drawer.setAttribute('aria-labelledby', 'case-dialog-title');
   $('#drawer-content').innerHTML = html;
-  if (!drawer.open) drawer.showModal();
+  fxOpenDialog(drawer);
 }
 export async function caseAction(action, target) {
   if (!action.startsWith('case-')) return false;

@@ -1,3 +1,4 @@
+import { fxAnimate, fxDone, fxEase, fxEnter, fxInstall, fxNavPill, fxSetLevel, fxSkeleton, fxTime } from './js/fx.js';
 import { contentSearchAction } from './js/content_search.js';
 import { renderSpread, spreadAction } from './js/spread.js';
 import { healthAction, renderHealth } from './js/health.js';
@@ -37,7 +38,7 @@ export async function navigate(view = 'overview', params = {}) {
   if (location.hash === hash) return loadView();
   location.hash = hash;
 }
-function setHeader() {
+function setHeader(instant = false) {
   const [title, description] = VIEWS[state.view];
   if ($('#page-title')) $('#page-title').textContent = title;
   if ($('#page-description')) $('#page-description').textContent = description;
@@ -47,6 +48,7 @@ function setHeader() {
     node.classList.toggle('active', active);
     if (active) node.setAttribute('aria-current', 'page'); else node.removeAttribute('aria-current');
   });
+  fxNavPill(instant);
   const action = $('#page-action');
   if (action) {
     action.hidden = state.view !== 'overview';
@@ -86,18 +88,26 @@ export async function loadView({ quiet = false } = {}) {
   rememberCollectionDrafts();
   rememberMediaDrafts();
   stopWatchPoll();
-  closeWatchCreate();
+  closeWatchCreate({ instant: quiet });
   state.controller?.abort();
   state.controller = new AbortController();
   const signal = state.controller.signal;
   const revision = ++state.revision;
   const current = route();
   state.view = current.view; state.params = current.params;
-  setHeader();
+  setHeader(quiet);
   const root = $('#view-root');
   if (!root) return;
   root.setAttribute('aria-busy', 'true');
-  if (!quiet) root.innerHTML = '<div class="section-stack" role="status" aria-label="Đang tải dữ liệu"><div class="skeleton" style="height:140px"></div><div class="skeleton" style="height:320px"></div></div>';
+  if (!quiet) {
+    if (!root.querySelector?.('.initial-loading, .skeleton') && root.innerHTML) {
+      const exit = fxAnimate(root, [{ opacity: 1, transform: 'translateY(0)' }, { opacity: 0, transform: 'translateY(-6px)' }], { duration: fxTime('page-exit', 130), easing: fxEase('accel'), fill: 'forwards' }, 'minimal');
+      if (exit) await fxDone(exit);
+      exit?.cancel?.();
+      if (revision !== state.revision) return;
+    }
+    root.innerHTML = fxSkeleton(state.view);
+  }
   try {
     if (!state.bootstrap) await bootstrap();
     const renderers = { health: renderHealth, overview: renderOverview, spread: renderSpread, cases: renderCases, reviews: renderReviews, messages: renderMessages, sources: renderSources, collection: renderCollection, profiles: renderProfiles, video: renderVideo, image: renderImage, jobs: renderJobs, settings: renderSettings };
@@ -107,6 +117,7 @@ export async function loadView({ quiet = false } = {}) {
     // A quiet refresh keeps forms live while awaiting the API; keep edits made meanwhile.
     rememberMediaDrafts();
     root.innerHTML = html;
+    if (!quiet) fxEnter(root);
     applyPermissions(root);
     root.dataset.view = state.view;
     root.dataset.db = state.db;
@@ -383,6 +394,7 @@ async function handleAction(event) {
   } catch (error) { target.disabled = false; toast(error.message, true); }
 }
 function bindShell() {
+  fxInstall();
   if (typeof MutationObserver !== 'undefined') new MutationObserver(() => applyPermissions()).observe(document.body, { childList: true, subtree: true });
   if ($('#global-query')) $('#global-query').maxLength = 256;
   document.addEventListener('click', (event) => {
@@ -417,6 +429,7 @@ function bindShell() {
   });
   document.addEventListener('change', (event) => {
     const target = event.target;
+    if (target.name === 'dashboard-fx') { fxSetLevel(target.value); return; }
     if (target.closest('form[data-form="collect"],form[data-form="watch"]')) syncFormOptions();
     if (target.closest('form[data-form="image_analyze"],form[data-form="video_analyze"]')) syncFormOptions();
     if (target.closest('form[data-form="vision"]')) syncVisionForm(target.closest('form[data-form="vision"]'));

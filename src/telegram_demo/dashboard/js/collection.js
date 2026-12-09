@@ -1,3 +1,4 @@
+import { fxOpenDialog, fxCloseDialog } from './fx.js';
 import { $, DEFAULT_COLLECT_LIMIT, MAX_COLLECT_LIMIT, SOURCE_KINDS, badge, button, check, empty, esc, field, icon, iconAction, info, keyWarning, list, number, panel, state, textInput, toast } from './common.js';
 import { api } from './api.js';
 import { postJob, schedulePoll } from './jobs.js';
@@ -34,12 +35,12 @@ export function openSourceCollect(handle, label, trigger) {
   state.sourceCollectTrigger = trigger;
   state.sourceCollectRange = { since: '', until: '', sinceTime: '', untilTime: '' };
   content.innerHTML = sourceCollectForm();
-  if (!dialog.open) dialog.showModal();
+  fxOpenDialog(dialog);
   $('#source-collect-limit')?.focus();
 }
 export function closeSourceCollect() {
   const dialog = $('#collect-source');
-  if (dialog?.open) dialog.close();
+  fxCloseDialog(dialog);
 }
 function sourcesRows(items) {
   return list(items).map((item) => {

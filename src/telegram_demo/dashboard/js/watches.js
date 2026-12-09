@@ -1,3 +1,4 @@
+import { fxOpenDialog, fxCloseDialog } from './fx.js';
 import { $, $$, badge, canAdmin, check, button, date, esc, field, formError, icon, list, number, panel, selectOptions, state, textInput, toast } from './common.js';
 import { collectionTab } from './workspace.js';
 import { api } from './api.js';
@@ -112,9 +113,9 @@ export function openWatchCreate(trigger) {
   if (state.watchesDb !== state.db || !state.watches) { toast('Danh sách nguồn chưa sẵn sàng. Hãy thử lại.', true); return; }
   state.watchCreate = { db: state.db }; state.watchTrigger = trigger;
   $('#watch-create-content').innerHTML = watchCreateForm();
-  $('#watch-create').showModal(); $('#watch-source')?.focus();
+  fxOpenDialog($('#watch-create')); $('#watch-source')?.focus();
 }
-export function closeWatchCreate() { $('#watch-create')?.close(); state.watchCreate = null; }
+export function closeWatchCreate({ instant = false } = {}) { fxCloseDialog($('#watch-create'), { instant }); state.watchCreate = null; }
 export async function submitWatchCreate(form, raw) {
   const context = state.watchCreate;
   if (!context || context.db !== state.db || !$('#watch-create')?.open) { formError(form, 'Cơ sở dữ liệu đã thay đổi. Hãy mở lại cửa sổ.'); return; }

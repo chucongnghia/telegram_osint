@@ -1,3 +1,4 @@
+import { fxOpenDialog, fxCloseDialog } from './fx.js';
 import { canAdmin, visionErrorText, $, BASE_MEDIA_DEFAULTS, MEDIA_DEFAULTS_KEY, SOURCE_KINDS, STATUS_NAMES, check, date, empty, esc, field, formEnd, formError, info, keyWarning, labelBadge, list, mediaUrl, number, panel, safeMediaUrl, selectOptions, state, statusBadge, textInput, toast } from './common.js';
 import { collectLimit, collectRangeLabel } from './collection.js';
 import { closeDrawer, messagePartActive } from './messages.js';
@@ -87,7 +88,7 @@ export function openMessageAnalysis(ids, kind, trigger) {
   state.messageAnalysis = { ids: wanted, kind, db: state.db };
   state.analysisTrigger = trigger;
   content.innerHTML = messageAnalysisForm(kind, messageAnalysisLegend(wanted));
-  if (!dialog.open) dialog.showModal();
+  fxOpenDialog(dialog);
 }
 export async function submitMessageAnalysis(form, raw) {
   const context = state.messageAnalysis;
@@ -127,11 +128,11 @@ export function openAnalyzeBatch() {
   state.messageAnalysis = null;
   content.innerHTML = analyzeBatchForm();
   syncAnalyzeBatch();
-  if (!dialog.open) dialog.showModal();
+  fxOpenDialog(dialog);
 }
 export function closeAnalyzeBatch() {
   const dialog = $('#analyze-batch');
-  if (dialog?.open) dialog.close();
+  fxCloseDialog(dialog);
 }
 export function syncAnalyzeBatch() {
   const form = $('#collect-analyze-form');

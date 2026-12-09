@@ -1,3 +1,4 @@
+import { fxAnimate, fxDone, fxEase, fxFlip, fxOn, fxTime } from './fx.js';
 /* Local dashboard client. Only the review module remembers a reviewer name; credentials stay server-side. */
 export const $ = (selector, scope = document) => scope.querySelector(selector);
 export const $$ = (selector, scope = document) => [...scope.querySelectorAll(selector)];
@@ -93,7 +94,7 @@ export const BASE_MEDIA_DEFAULTS = Object.freeze({
   image: Object.freeze({ ocr_language: 'vie+eng', vision: false }),
   video: Object.freeze({ language: 'vi', model: 'tiny', interval: 5, ocr: true, ocr_language: 'vie+eng', vision: true }),
 });
-let toastTimer;
+const fxToastStacks = new WeakMap();
 
 export function icon(name, size = 20) {
   const paths = {
@@ -178,15 +179,65 @@ export function safeMediaUrl(value) {
     return url.origin === location.origin && url.pathname === '/api/media' ? url.href : '';
   } catch { return ''; }
 }
-export function toast(message, error = false) {
-  const target = $('#toast');
-  if (!target) return;
-  clearTimeout(toastTimer);
-  target.textContent = message;
-  target.classList.toggle('is-error', error);
-  target.classList.add('visible');
-  target.hidden = false;
-  toastTimer = setTimeout(() => { target.classList.remove('visible'); target.hidden = true; }, error ? 9000 : 5000);
+export function toast(message, error = false, options = {}) {
+  const host = $('#toast');
+  if (!host || typeof document.createElement !== 'function' || !host.appendChild) return null;
+  let stack = fxToastStacks.get(host);
+  if (!stack) { stack = []; fxToastStacks.set(host, stack); }
+  const node = document.createElement('div');
+  node.className = `toast${error ? ' is-error' : ''}`;
+  const symbol = document.createElement('span'); symbol.className = 'fx-toast-icon'; symbol.setAttribute('aria-hidden', 'true'); symbol.innerHTML = icon(error ? 'alert' : 'check');
+  const text = document.createElement('span'); text.className = 'fx-toast-message'; text.textContent = String(message);
+  node.appendChild(symbol); node.appendChild(text);
+  const bar = document.createElement('span'); bar.className = 'fx-toast-countdown'; bar.setAttribute('aria-hidden', 'true');
+  bar.hidden = !fxOn(); node.appendChild(bar);
+  const duration = Number.isFinite(options.duration) && options.duration >= 0 ? options.duration : error ? 9000 : 5000;
+  const entry = { node, remaining: duration, timer: null, started: 0, gone: false, hover: false, focus: false };
+  const elements = () => stack.filter(item => !item.gone).map(item => item.node);
+  const dismiss = (immediate = false) => {
+    if (entry.gone) return;
+    entry.gone = true; clearTimeout(entry.timer); entry.barAnimation?.cancel?.();
+    const remove = () => {
+      if (entry.removed) return;
+      entry.removed = true;
+      fxFlip(elements, () => {
+        node.remove();
+        const index = stack.indexOf(entry);
+        if (index >= 0) stack.splice(index, 1);
+        host.hidden = !host.children.length;
+      });
+    };
+    entry.remove = remove;
+    const exit = immediate ? null : fxAnimate(node, [{ opacity: 1, transform: 'translateX(0)' }, { opacity: 0, transform: 'translateX(-24px)' }], { duration: fxTime('toast-exit', 180), easing: fxEase('accel'), fill: 'forwards' }, 'minimal');
+    if (exit) fxDone(exit).then(remove); else remove();
+  };
+  entry.dismiss = dismiss;
+  if (options.action) {
+    const action = document.createElement('button'); action.type = 'button'; action.className = 'fx-toast-action'; action.textContent = String(options.action);
+    action.addEventListener('click', () => { try { options.onAction?.(); } finally { dismiss(); } }); node.appendChild(action);
+  }
+  // Finish an older exit before inserting, so even rapid actions keep three visible snacks.
+  stack.filter(item => item.gone).forEach(item => item.remove());
+  if (stack.length >= 3) stack[0].dismiss(true);
+  fxFlip(elements, () => { host.hidden = false; host.appendChild(node); });
+  stack.push(entry);
+  fxAnimate(node, [{ opacity: 0, transform: 'translateY(18px)' }, { opacity: 1, transform: 'translateY(0)' }], { duration: fxTime('toast-enter', 300), easing: fxEase('decel') }, 'minimal');
+  entry.barAnimation = fxAnimate(bar, [{ transform: 'scaleX(1)' }, { transform: 'scaleX(0)' }], { duration, easing: 'linear', fill: 'forwards' });
+  const resume = () => {
+    if (entry.gone || entry.hover || entry.focus || entry.timer !== null) return;
+    entry.started = Date.now(); entry.timer = setTimeout(() => dismiss(), entry.remaining); entry.barAnimation?.play?.();
+  };
+  const pause = () => {
+    if (entry.timer === null) return;
+    clearTimeout(entry.timer); entry.timer = null;
+    entry.remaining = Math.max(0, entry.remaining - (Date.now() - entry.started)); entry.barAnimation?.pause?.();
+  };
+  node.addEventListener('pointerenter', () => { entry.hover = true; pause(); });
+  node.addEventListener('pointerleave', () => { entry.hover = false; resume(); });
+  node.addEventListener('focusin', () => { entry.focus = true; pause(); });
+  node.addEventListener('focusout', event => { if (!node.contains?.(event.relatedTarget)) { entry.focus = false; resume(); } });
+  resume();
+  return node;
 }
 export function connection(text, failed = false) {
   const target = $('#connection-status');

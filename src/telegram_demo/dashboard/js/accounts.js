@@ -1,3 +1,4 @@
+import { fxOpenDialog, fxCloseDialog } from './fx.js';
 import { $, accountsEnabled, badge, button, canAdmin, date, esc, field, formError, panel, selectOptions, state, textInput, toast } from './common.js';
 import { api } from './api.js';
 import { bootstrap, loadView } from '../app.js';
@@ -31,14 +32,14 @@ export async function adminSection() {
 export function openPasswordDialog(id) {
   const dialog = $('#account-password');
   dialog.innerHTML = `<h2 id="account-password-title">Đặt lại mật khẩu</h2><form data-form="user-password" data-id="${esc(id)}">${field('reset-password', 'Mật khẩu mới', '<input id="reset-password" name="password" type="password" minlength="10" required autocomplete="new-password">')}${field('reset-confirm', 'Nhập lại mật khẩu', '<input id="reset-confirm" name="confirm" type="password" minlength="10" required autocomplete="new-password">')}<p data-form-error class="field-error" role="alert" hidden></p><div class="quick-actions"><button class="btn btn--primary" type="submit">Đặt lại mật khẩu</button>${button('Hủy', 'password-close')}</div></form>`;
-  dialog.showModal();
+  fxOpenDialog(dialog);
 }
 export async function accountAction(action, target) {
   if (action === 'logout') { await logout(); return true; }
   if (!['user-toggle', 'user-password', 'password-close', 'audit-page'].includes(action)) return false;
   if (!canAdmin()) return true;
   if (action === 'user-password') openPasswordDialog(target.dataset.id);
-  if (action === 'password-close') { $('#account-password').close(); $('#account-password').innerHTML = ''; }
+  if (action === 'password-close') { fxCloseDialog($('#account-password')); }
   if (action === 'user-toggle') {
     await api(`users/${encodeURIComponent(target.dataset.id)}/${target.dataset.operation}`, { method: 'POST', db: false, body: {} });
     await bootstrap(); await loadView({ quiet: true }); toast('Đã cập nhật tài khoản.');
@@ -58,7 +59,7 @@ export async function accountForm(form, params) {
     const body = kind === 'user-add' ? { username: params.username, password: params.password, role: params.role } : kind === 'user-role' ? { role: params.role } : { password: params.password };
     await api(path, { method: 'POST', db: false, body });
     form.reset();
-    if (kind === 'user-password') { $('#account-password').close(); $('#account-password').innerHTML = ''; }
+    if (kind === 'user-password') { fxCloseDialog($('#account-password')); }
     await bootstrap(); await loadView({ quiet: true }); toast('Đã lưu tài khoản.');
   } catch (error) { formError(form, error.message); }
   finally { form.dataset.busy = 'false'; }

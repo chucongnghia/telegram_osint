@@ -1,3 +1,4 @@
+import { fxOpenDialog } from './fx.js';
 import { accountsEnabled, canReview } from './common.js';
 import { $, $$, LABELS, REVIEW_STATUSES, badge, button, date, empty, esc, field, formError, info, labelBadge, levelLabel, list, number, panel, reviewChip, telegramBadges, messageVersions, selectOptions, state, textInput, toast } from './common.js';
 import { api } from './api.js';
@@ -73,7 +74,7 @@ export async function openReview(id, trigger) {
   const drawer = $('#drawer'), content = $('#drawer-content');
   drawer.removeAttribute('aria-labelledby'); drawer.setAttribute('aria-label', 'Duyệt tin');
   content.innerHTML = '<p role="status">Đang tải bằng chứng…</p>';
-  if (!drawer.open) drawer.showModal();
+  fxOpenDialog(drawer);
   try {
     const data = await api(`messages/${encodeURIComponent(id)}`);
     if (revision !== state.drawerRevision || db !== state.db || !drawer.open) return;

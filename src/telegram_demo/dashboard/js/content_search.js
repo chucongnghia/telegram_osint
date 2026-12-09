@@ -1,3 +1,4 @@
+import { fxCloseDialog } from './fx.js';
 import { $, badge, button, canAdmin, check, date, empty, esc, externalUrl, field, formError, list, number, panel, state, textInput, toast } from './common.js';
 import { api } from './api.js';
 import { postJob, schedulePoll } from './jobs.js';
@@ -62,7 +63,7 @@ export async function contentSearchAction(action, target) {
   if (action === 'content-search-open') {
     if (!canAdmin()) return true;
     ++state.drawerRevision;
-    $('#drawer')?.close();
+    fxCloseDialog($('#drawer'));
     await navigate('spread', { view: 'search', message: target.dataset.id });
   } else if (action === 'content-search-select') {
     await navigate('spread', { view: 'search', message: target.dataset.message, search: target.dataset.id });

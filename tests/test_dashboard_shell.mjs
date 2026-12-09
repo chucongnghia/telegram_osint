@@ -29,12 +29,13 @@ function setup(stored = '0', narrow = false) {
     querySelectorAll: () => [link],
     events: {}, addEventListener(key, handler) { this.events[key] = handler; },
   };
+  const windowEvents = {};
   vm.runInNewContext(source, {
-    document, window: { matchMedia: () => media },
+    document, window: { matchMedia: () => media, addEventListener(type, handler) { windowEvents[type] = handler; } },
     localStorage: { getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value) },
     MutationObserver: class { observe() {} },
   });
-  return { nodes, document, classes, storage, link, media };
+  return { nodes, document, classes, storage, link, media, windowEvents };
 }
 
 const desktop = setup();
@@ -64,3 +65,26 @@ assert(!mobile.classes.has('nav-open'));
 assert.equal(mobile.nodes.sidebar.inert, true);
 assert(mobile.nodes['mobile-menu'].focused, 'closing returns focus to the inline menu button');
 console.log('PASS mobile sidebar visibility, Escape and focus restoration');
+
+for (const level of ['full', 'minimal', 'off']) {
+  desktop.windowEvents['dashboard:fx-level']({ detail: level });
+  assert.equal(desktop.storage.get('dashboard-fx'), level);
+}
+desktop.windowEvents['dashboard:fx-level']({ detail: 'invalid' });
+assert.equal(desktop.storage.get('dashboard-fx'), 'off');
+const entrance = await readFile(new URL('../src/telegram_demo/dashboard/entrance.js', import.meta.url), 'utf8');
+for (const stored of ['full', 'minimal', 'off', 'invalid', null]) {
+  for (const reduced of [false, true]) {
+    const attrs = new Map(); const classes = new Set();
+    vm.runInNewContext(entrance, {
+      document: { documentElement: { setAttribute(key, value) { attrs.set(key, value); }, classList: { add(name) { classes.add(name); } } } },
+      window: { matchMedia: () => ({ matches: reduced }) },
+      localStorage: { getItem() { return stored; } }, setTimeout() {},
+    });
+    const expected = reduced ? 'off' : ['full', 'minimal', 'off'].includes(stored) ? stored : 'full';
+    assert.equal(attrs.get('data-fx'), expected);
+    assert.equal(attrs.get('data-motion'), expected === 'off' ? 'off' : '');
+    assert.equal(classes.has('m-enter'), expected === 'full');
+  }
+}
+console.log('PASS motion preference persistence, validation, prepaint levels and reduced motion entrance');

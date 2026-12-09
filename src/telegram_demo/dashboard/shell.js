@@ -1,3 +1,7 @@
+window.addEventListener('dashboard:fx-level', event => {
+  if (!['full', 'minimal', 'off'].includes(event.detail)) return;
+  try { localStorage.setItem('dashboard-fx', event.detail); } catch { /* Browser storage may be unavailable. */ }
+});
 (() => {
   const toggle = document.getElementById('mobile-menu');
   const sidebar = document.getElementById('sidebar');

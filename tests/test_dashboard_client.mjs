@@ -58,19 +58,25 @@ let confirmations = 0;
 
 function element() {
   const attrs = new Map();
+  const listeners = new Map();
   return {
-    innerHTML: '', textContent: '', value: '', dataset: {}, hidden: false,
+    innerHTML: '', textContent: '', value: '', dataset: {}, hidden: false, style: {}, children: [],
+    appendChild(child) { child.remove?.(); this.children.push(child); child.parentNode = this; return child; },
+    prepend(child) { child.remove?.(); this.children.unshift(child); child.parentNode = this; },
+    remove() { if (this.parentNode) { const children = this.parentNode.children; children.splice(children.indexOf(this), 1); this.parentNode = null; } },
+    contains(child) { return child === this || this.children.some(node => node.contains?.(child)); },
+    dispatchEvent(event) { for (const fn of listeners.get(event.type) || []) fn(event); return true; },
     classList: { toggle() {}, add() {}, remove() {} },
     setAttribute(name, value) { attrs.set(name, value); },
     removeAttribute(name) { attrs.delete(name); },
     getAttribute(name) { return attrs.get(name); },
     focus() { document.activeElement = this; }, scrollIntoView() {},
     showModal() { this.open = true; }, close() { this.open = false; },
-    addEventListener() {}, closest() { return null; }, querySelector() { return null; }, querySelectorAll() { return []; },
+    addEventListener(type, callback) { if (!listeners.has(type)) listeners.set(type, []); listeners.get(type).push(callback); }, closest() { return null; }, querySelector() { return null; }, querySelectorAll() { return []; },
   };
 }
 const document = {
-  readyState: 'loading', hidden: false, body: element(), addEventListener() {},
+  readyState: 'loading', hidden: false, body: element(), addEventListener() {}, createElement() { return element(); },
   querySelector(selector) {
     assert(!/\[name="(?:backend|session)"\]/.test(selector), 'client never queries obsolete Telegram controls');
     if (removedControls.has(selector)) return null;
@@ -164,6 +170,7 @@ const context = vm.createContext({
 // Remove module declaration keywords only in the isolated copy. Production source is unchanged.
 vm.runInContext(source.replace(/^export (?=(?:async )?function|const|let|class)/gm, '') + `
   globalThis.clientTest = {
+    fxLevel, fxSetLevel, fxOn, fxAnimate, fxDone, fxRipple, fxFlip, fxEnter, fxNavPill, fxOpenDialog, fxCloseDialog, fxInstall, fxSkeleton, toast,
     renderHealth, maintenanceForm, healthAction,
     pollJobs, openMessage, contentSearchForm, contentSearchHits, contentSearchError, contentSearchQuota, renderContentSearch, submitContentSearch, contentSearchAction,
     renderSpread, clusterMarkup, spreadTimeline, graphMarkup, spreadAction, spreadForm,
@@ -483,7 +490,7 @@ for (const status of [401, 403, 500]) {
     assert.equal(error.status, status);
     assert.equal(error.message, status === 401 ? 'Cần đăng nhập.' : status === 403 ? 'Tài khoản không đủ quyền.' : 'Máy chủ gặp lỗi. ' + hostile);
     if (status === 401) assert.equal(location.href, '/login');
-    if (status === 403) assert.equal(document.querySelector('#toast').textContent, 'Tài khoản không đủ quyền.');
+    if (status === 403) assert.equal(document.querySelector('#toast').children.at(-1).children.find(child => child.className === 'fx-toast-message').textContent, 'Tài khoản không đủ quyền.');
     client.showPageError(error);
     const html = document.querySelector('#view-root').innerHTML;
     assert(html.includes('role="alert"'));
@@ -2818,3 +2825,135 @@ console.log('PASS admin health checks, escaped logs, visible policy instructions
   client.stopPoll();
 }
 console.log('PASS content search forms, quota consent, escaped hits, badges, source actions, message/cluster entry points and roles');
+
+// FX1 stays safe in the deliberately tiny DOM, with browser APIs absent.
+{
+  assert.equal(client.fxLevel(), 'full');
+  assert.equal(client.fxAnimate(element(), [{ opacity: 0 }]), null);
+  assert.equal(client.fxRipple(element(), 0, 0), null);
+  await client.fxDone(null);
+  await client.fxDone({ finished: Promise.reject(new Error('cancelled')) });
+  client.fxEnter(element()); client.fxNavPill();
+  let mutated = 0; client.fxFlip(() => [element()], () => mutated++);
+  assert.equal(mutated, 1, 'FLIP always applies its mutation without geometry APIs');
+  const dialog = element();
+  client.fxOpenDialog(dialog); assert.equal(dialog.open, true);
+  client.fxCloseDialog(dialog); assert.equal(dialog.open, false, 'dialog fallback closes synchronously');
+  const html = element(); document.documentElement = html;
+  const events = [];
+  context.window.CustomEvent = class { constructor(type, options) { this.type = type; this.detail = options.detail; } };
+  context.window.dispatchEvent = event => events.push(event);
+  client.fxSetLevel('minimal');
+  assert.equal(html.getAttribute('data-fx'), 'minimal');
+  assert.equal(html.getAttribute('data-motion'), '');
+  assert.equal(events.at(-1).detail, 'minimal');
+  assert.equal(client.fxOn(), false); assert.equal(client.fxOn('minimal'), true);
+  client.fxSetLevel('off');
+  assert.equal(html.getAttribute('data-motion'), 'off');
+  assert.equal(client.fxOn('minimal'), false);
+  context.window.matchMedia = () => ({ matches: true });
+  assert.equal(client.fxSetLevel('full'), 'off');
+  assert.equal(client.fxLevel(), 'off');
+  assert.equal(events.at(-1).detail, 'full', 'persist user preference separately from OS override');
+  context.window.matchMedia = () => ({ matches: false });
+  client.fxSetLevel('full'); assert.equal(client.fxLevel(), 'full');
+  delete context.window.matchMedia;
+  client.fxSetLevel('invalid'); assert.equal(client.fxLevel(), 'full');
+  const savedMe = client.state.me;
+  client.state.me = { role: 'viewer' };
+  client.fxSetLevel('minimal');
+  const settings = await client.renderSettings();
+  for (const copy of ['Hiệu ứng', 'Đầy đủ', 'Tối giản', 'Tắt', 'giảm chuyển động']) assert(settings.includes(copy));
+  assert(settings.includes('value="minimal" checked'));
+  assert(!/data-form="dashboard-fx"|data-admin-only/.test(settings.match(/<fieldset class="fx-settings">[\s\S]*?<\/fieldset>/)[0]), 'motion controls remain available to viewers');
+  client.state.me = savedMe;
+  const host = nodes.get('#toast');
+  let acted = 0;
+  const first = client.toast('<img src=x>', false, { action: 'Xem tác vụ', onAction: () => acted++, duration: 1234 });
+  assert.equal(first.children.find(child => child.className === 'fx-toast-message').textContent, '<img src=x>');
+  assert.equal(first.children.find(child => child.className === 'fx-toast-countdown').hidden, true);
+  const timer = [...timers.entries()].find(([, value]) => value.delay === 1234);
+  assert(timer);
+  first.dispatchEvent({ type: 'pointerenter' }); assert(!timers.has(timer[0]), 'hover pauses dismissal');
+  first.dispatchEvent({ type: 'focusin' }); first.dispatchEvent({ type: 'pointerleave' });
+  assert(![...timers.values()].some(value => value.delay === 1234), 'focus retains pause after hover ends');
+  first.dispatchEvent({ type: 'focusout', relatedTarget: null });
+  first.children.find(child => child.className === 'fx-toast-action').dispatchEvent({ type: 'click' });
+  assert.equal(acted, 1); assert(!host.children.includes(first));
+  const oldest = client.toast('oldest'); client.toast('second'); client.toast('third'); const newest = client.toast('newest', true);
+  assert.equal(host.children.length, 3); assert(!host.children.includes(oldest));
+  assert.equal(host.children.at(-1), newest);
+  assert(newest.className.includes('is-error'));
+  assert([...timers.values()].some(value => value.delay === 9000));
+  for (const view of ['overview', 'messages', 'reviews', 'jobs', 'settings']) assert(client.fxSkeleton(view).includes('role="status"'));
+  assert.equal((client.fxSkeleton('messages').match(/fx-skeleton-row/g) || []).length, 8);
+  client.fxSetLevel('off');
+  client.fxEnter(element()); client.fxRipple(element(), 1, 1); client.fxNavPill();
+  delete document.documentElement;
+  delete context.window.CustomEvent; delete context.window.dispatchEvent;
+}
+console.log('PASS FX1 levels, OS override, attributes/event, viewer settings, safe helpers, toast actions, pause and stack limit');
+
+// Native close is delayed exactly once; cancel/reopen invalidates an older exit.
+{
+  const dialog = element();
+  const animations = [];
+  dialog.animate = (frames, options) => {
+    let resolve;
+    const finished = new Promise(done => { resolve = done; });
+    const animation = { finished, frames, options, cancel() { resolve(); }, finish() { resolve(); } };
+    animations.push(animation); return animation;
+  };
+  let closes = 0;
+  dialog.close = function () { this.open = false; closes++; this.dispatchEvent({ type: 'close' }); };
+  client.fxOpenDialog(dialog);
+  let prevented = false;
+  dialog.dispatchEvent({ type: 'cancel', preventDefault() { prevented = true; } });
+  assert(prevented && dialog.open, 'Escape retains the modal during its exit');
+  const exit = animations.at(-2);
+  const pending = client.fxCloseDialog(dialog);
+  assert.equal(animations.at(-2), exit, 'repeated close reuses its exit');
+  exit.finish(); await pending;
+  assert.equal(closes, 1); assert.equal(dialog.open, false);
+  client.fxOpenDialog(dialog);
+  const interrupted = client.fxCloseDialog(dialog);
+  client.fxOpenDialog(dialog);
+  await interrupted;
+  assert(dialog.open); assert.equal(closes, 1, 'reopen cancels the pending native close');
+  const finalClose = client.fxCloseDialog(dialog); animations.at(-2).finish(); await finalClose;
+  assert.equal(closes, 2);
+}
+
+// Quiet refresh and stale navigation must never add motion or overwrite a newer route.
+{
+  const root = nodes.get('#view-root');
+  const saved = { hash: location.hash, view: client.state.view, params: client.state.params };
+  let calls = 0, resolveExit;
+  root.animate = () => {
+    calls++;
+    return { finished: new Promise(done => { resolveExit = done; }), cancel() { resolveExit(); } };
+  };
+  const watch = nodes.get('#watch-create');
+  let watchCalls = 0;
+  watch.open = true;
+  watch.animate = () => { watchCalls++; throw new Error('quiet refresh must not animate dialogs'); };
+  location.hash = '#messages';
+  await client.loadView({ quiet: true });
+  assert.equal(calls, 0, 'quiet refresh never animates the root');
+  assert.equal(watchCalls, 0, 'quiet refresh closes an open watch dialog without animation');
+  assert.equal(watch.open, false);
+  delete watch.animate;
+  location.hash = '#jobs';
+  const stale = client.loadView();
+  assert.equal(calls, 1);
+  location.hash = '#messages';
+  await client.loadView({ quiet: true });
+  const latest = root.innerHTML;
+  resolveExit(); await stale;
+  assert.equal(root.innerHTML, latest, 'an interrupted exit cannot install an old skeleton');
+  assert.equal(root.dataset.view, 'messages');
+  delete root.animate;
+  location.hash = saved.hash; client.state.view = saved.view; client.state.params = saved.params;
+  client.stopPoll(); client.stopWatchPoll();
+}
+console.log('PASS FX1 animated Escape, single close, interrupted reopen, quiet refresh and stale navigation');

@@ -1,3 +1,4 @@
+import { fxOpenDialog } from './fx.js';
 import { renderContentSearch } from './content_search.js';
 import { $, badge, button, canReview, date, empty, esc, field, list, number, panel, selectOptions, state, textInput } from './common.js';
 import { api } from './api.js';
@@ -81,7 +82,7 @@ export async function spreadAction(action, target) {
     const drawer = $('#drawer');
     drawer.setAttribute('aria-labelledby', 'spread-dialog-title');
     $('#drawer-content').innerHTML = spreadTimeline(cluster);
-    if (!drawer.open) drawer.showModal();
+    fxOpenDialog(drawer);
   }
   return true;
 }

@@ -1,3 +1,4 @@
+import { fxOpenDialog, fxCloseDialog } from './fx.js';
 import { VISION_ERRORS, visionErrorText, $, $$, LABELS, LEVEL_LABELS, badge, button, date, demoBadge, empty, esc, externalUrl, field, icon, info, labelBadge, levelLabel, list, number, panel, pretty, selectOptions, state, reviewChip, telegramBadges, messageVersions, statusBadge, textInput, toast } from './common.js';
 import { activeJob, createJob } from './jobs.js';
 import { api } from './api.js';
@@ -201,8 +202,7 @@ export function closeDrawer() {
   state.reviewPanel = null;
   ++state.drawerRevision;
   const drawer = $('#drawer');
-  if (drawer?.open) drawer.close();
-  state.drawerTrigger?.focus({ preventScroll: true });
+  fxCloseDialog(drawer);
 }
 const HEURISTIC_CONTEXT = Object.freeze({
   neutral: 'Câu trung tính, không nghiêng về tường thuật hay kêu gọi',
@@ -257,7 +257,7 @@ export async function openMessage(id, trigger, selectedKind = '') {
   drawer.removeAttribute('aria-labelledby');
   drawer.setAttribute('aria-label', 'Chi tiết tin nhắn');
   content.innerHTML = '<div class="empty-state" role="status">Đang tải chi tiết tin nhắn…</div>';
-  if (!drawer.open) drawer.showModal();
+  fxOpenDialog(drawer);
   try {
     const data = await api(`messages/${encodeURIComponent(id)}`);
     if (revision !== state.drawerRevision || db !== state.db || !drawer.open) return;
