@@ -22,6 +22,7 @@ from urllib.parse import parse_qs, urlsplit
 from ..message_parts import attach_message_parts
 from ..private_io import unlink_private_file
 from ..retention import JOB_JSON_PATTERN
+from ..sqlite_util import enable_wal
 
 from .common import (
     CANCEL_GRACE_SECONDS,
@@ -64,7 +65,7 @@ class JobStore:
         self.conn = sqlite3.connect(path, timeout=10, check_same_thread=False)
         self.conn.row_factory = sqlite3.Row
         with self._lock:
-            self.conn.execute("PRAGMA journal_mode=WAL")
+            enable_wal(self.conn, timeout=10)
             self.conn.execute("PRAGMA synchronous=NORMAL")
             self.conn.executescript(self.SCHEMA)
             self.conn.commit()

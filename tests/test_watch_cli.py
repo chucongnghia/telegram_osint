@@ -9,6 +9,7 @@ import sys
 import tempfile
 import threading
 import time
+import traceback
 import unittest
 from unittest.mock import Mock, patch
 
@@ -234,22 +235,27 @@ class WatchCliTests(unittest.TestCase):
         def install(sig, handler):
             callbacks[sig] = handler
             return previous[sig]
+        thread_errors = []
         def interrupt():
-            deadline = time.monotonic() + 5
-            while time.monotonic() < deadline:
-                if self.rows()[0]["collected_count"] == 1:
-                    # Let the CLI print the updated count before the signal.
-                    time.sleep(0.05)
-                    callbacks[signal.SIGINT](signal.SIGINT, None)
-                    return
-                time.sleep(0.01)
-            callbacks[signal.SIGINT](signal.SIGINT, None)
+            try:
+                deadline = time.monotonic() + 5
+                while time.monotonic() < deadline:
+                    if self.rows()[0]["collected_count"] == 1:
+                        # Let the CLI print the updated count before the signal.
+                        time.sleep(0.05)
+                        return
+                    time.sleep(0.01)
+            except Exception:
+                thread_errors.append(traceback.format_exc())
+            finally:
+                callbacks[signal.SIGINT](signal.SIGINT, None)
         timer = threading.Thread(target=interrupt)
         with patch.object(lw, "_typed_peer", side_effect=lambda kind, tid: (kind, tid)), \
                 patch.object(watch.signal, "signal", side_effect=install):
             timer.start()
             code, out, err = self.cli("run", connection_factory=lambda session: client, snapshot_seconds=0.01)
             timer.join(timeout=6)
+        self.assertEqual(thread_errors, [], "\n".join(thread_errors))
         self.assertEqual(code, 130, err)
         self.assertIn("collected_count=1", out)
         self.assertNotIn("x" * 81, out)
@@ -270,6 +276,7 @@ class WatchCliTests(unittest.TestCase):
         def install(sig, handler):
             callbacks[sig] = handler
             return previous[sig]
+        thread_errors = []
         def external_add():
             try:
                 deadline = time.monotonic() + 6
@@ -285,6 +292,8 @@ class WatchCliTests(unittest.TestCase):
                 finally:
                     manager.close()
                 client.fetch_started.wait(5)
+            except Exception:
+                thread_errors.append(traceback.format_exc())
             finally:
                 callbacks[signal.SIGTERM](signal.SIGTERM, None)
         worker = threading.Thread(target=external_add)
@@ -293,6 +302,7 @@ class WatchCliTests(unittest.TestCase):
             worker.start()
             code, _, err = self.cli("run", connection_factory=lambda session: client, snapshot_seconds=0.01)
             worker.join(timeout=7)
+        self.assertEqual(thread_errors, [], "\n".join(thread_errors))
         self.assertEqual(code, 0, err)
         self.assertTrue(client.fetch_started.is_set())
         self.assertGreater(client.disconnected, 0)

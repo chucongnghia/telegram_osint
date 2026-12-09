@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING
 
 from . import paths, versions
 from .paths import DATA_DIR
+from .sqlite_util import enable_wal
 from .video_schema import VIDEO_SCHEMA
 from .image_schema import IMAGE_SCHEMA
 from . import reviews, propagation, content_search
@@ -292,18 +293,23 @@ class Database(CasesMixin):
             self.conn = sqlite3.connect(self.path, timeout=30)
             self.conn.row_factory = sqlite3.Row
             self.conn.execute("PRAGMA foreign_keys=ON")
-            version = self.conn.execute("PRAGMA user_version").fetchone()[0]
-            app_id = self.conn.execute("PRAGMA application_id").fetchone()[0]
-            if version not in (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, SCHEMA_VERSION):
-                raise ValueError(f"Schema version {version} chưa được hỗ trợ (cần {SCHEMA_VERSION})")
-            if version != 0 and app_id != APPLICATION_ID:
-                raise ValueError("Database không thuộc ứng dụng Telegram scanner")
+            self.conn.execute("BEGIN")
+            try:
+                version = self.conn.execute("PRAGMA user_version").fetchone()[0]
+                app_id = self.conn.execute("PRAGMA application_id").fetchone()[0]
+                if version not in (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, SCHEMA_VERSION):
+                    raise ValueError(f"Schema version {version} chưa được hỗ trợ (cần {SCHEMA_VERSION})")
+                if version != 0 and app_id != APPLICATION_ID:
+                    raise ValueError("Database không thuộc ứng dụng Telegram scanner")
+                if version == 0:
+                    existing = self.conn.execute(
+                        "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+                    ).fetchall()
+                    if existing:
+                        raise ValueError("Không khởi tạo trên database không thuộc ứng dụng (ví dụ session Telethon)")
+            finally:
+                self.conn.rollback()
             if version == 0:
-                existing = self.conn.execute(
-                    "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
-                ).fetchall()
-                if existing:
-                    raise ValueError("Không khởi tạo trên database không thuộc ứng dụng (ví dụ session Telethon)")
                 self.conn.executescript("BEGIN IMMEDIATE;\n" + SCHEMA)
             if version in (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11):
                 # Additive migration: no historical runs/scores/evidence are rewritten.
@@ -336,7 +342,7 @@ class Database(CasesMixin):
                 self.conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
                 self.conn.execute(f"PRAGMA application_id={APPLICATION_ID}")
                 self.conn.commit()
-            self.conn.execute("PRAGMA journal_mode=WAL")
+            enable_wal(self.conn, timeout=30)
             self.conn.execute("PRAGMA synchronous=NORMAL")
         except Exception:
             self.close()

@@ -35,6 +35,7 @@ from uuid import uuid4
 
 from .analyzer import ANALYZER_VERSION, analyze, clean_text
 from .storage import Database
+from .sqlite_util import enable_wal
 from .time_range import as_utc
 from .record_ocr import apply_ocr_record
 from .collection_jev import CollectionJev
@@ -222,9 +223,11 @@ class WatchManager:
         self._store = sqlite3.connect(self.store_path, timeout=10, check_same_thread=False)
         self._store.row_factory = sqlite3.Row
         self._store.execute("PRAGMA foreign_keys=ON")
-        self._store.execute("PRAGMA journal_mode=WAL")
+        enable_wal(self._store, timeout=10)
         self._store.executescript(_SCHEMA)
         with self._store:
+            if not self._store.in_transaction:
+                self._store.execute("BEGIN IMMEDIATE")
             columns = {row["name"] for row in self._store.execute("PRAGMA table_info(longterm_watches)")}
             for name, definition in (("last_reconciled_at", "TEXT"), ("retry_count", "INTEGER"),
                                      ("last_tick_at", "TEXT"), ("interval_seconds", "REAL"),

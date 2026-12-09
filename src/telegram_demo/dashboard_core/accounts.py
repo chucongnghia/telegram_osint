@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import sqlite3
 
+from ..sqlite_util import enable_wal
 from .common import DashboardError
 
 ROLES = {"viewer": 0, "reviewer": 1, "admin": 2}
@@ -78,7 +79,7 @@ class AccountStore:
         finally:
             os.close(fd)
         with self.connect() as conn:
-            conn.execute("PRAGMA journal_mode=WAL")
+            enable_wal(conn, timeout=5)
             conn.executescript(SCHEMA)
 
     @contextmanager
