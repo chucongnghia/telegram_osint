@@ -1040,9 +1040,10 @@ body { letter-spacing: 0; }
 .spread-card .badge { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
 .spread-timeline { padding-left: 24px; }
 .spread-timeline li { padding: 12px 0 20px 12px; border-left: 2px solid var(--md-outline); overflow-wrap: anywhere; }
-.spread-network { width: 100%; height: clamp(320px, 42vw, 420px); min-width: 0; overflow: hidden; }
-.spread-graph { display: block; width: 100%; height: 100%; }
-.spread-network-edge { fill: none; stroke: var(--md-primary); stroke: color-mix(in srgb, var(--md-primary), var(--md-warning) var(--spread-flagged, 0%)); }
+.spread-network { width: 100%; max-width: 100%; height: clamp(320px, 42vw, 420px); min-width: 0; overflow-x: auto; overflow-y: hidden; }
+.spread-graph { display: block; max-width: none; }
+.spread-network-edge { fill: none; opacity: .8; stroke: var(--md-primary); stroke: color-mix(in srgb, var(--md-primary), var(--md-warning) var(--spread-flagged, 0%)); }
+.spread-network-edge.is-hot { opacity: 1; }
 .spread-graph marker path { fill: context-stroke; }
 .spread-network-node { cursor: pointer; transform-box: fill-box; transform-origin: center; outline: none; }
 .spread-network-node circle { fill: #fff; stroke: var(--md-primary); stroke-width: 2; }

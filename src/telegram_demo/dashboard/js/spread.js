@@ -24,13 +24,17 @@ export function clusterMarkup(cluster) {
 export function spreadTimeline(cluster) {
   return `<h2 id="spread-dialog-title">Dòng thời gian lan truyền</h2><p class="muted">Nội dung tương tự là đầu mối cần kiểm tra, chưa chứng minh phối hợp. Cụm có thể nối qua các bản sửa gần nhau.</p><pre class="detail-text">${esc(String(cluster.representative_text || '').slice(0, 16000))}</pre>${canReview() ? button('Thêm cả cụm vào hồ sơ', 'case-pick', `data-ids="${esc(list(cluster.timeline).map(item => item.message_row_id).join(','))}"`) : ''}<ol class="spread-timeline">${list(cluster.timeline).map(item => `<li><strong>${esc(item.source?.label)}</strong><p class="muted">${esc(date(item.posted_at))} · Telegram ${esc(item.message_id)}</p>${button('Mở chi tiết tin nhắn', 'message', `data-id="${esc(item.message_row_id)}"`)}</li>`).join('')}</ol>`;
 }
+function spreadGraphShownEdges(data) {
+  const compare = (a, b) => String(a) < String(b) ? -1 : String(a) > String(b) ? 1 : 0;
+  return [...list(data.edges)].sort((a, b) => (Number(b.count) - Number(a.count)) || compare(a.origin, b.origin) || compare(a.target, b.target)).slice(0, 40);
+}
 // Pure layout: remove DFS back edges for layering only; still draw every shown edge.
 // Roots are visited first, then remaining ids in lexical order to break cycles consistently.
 export function spreadGraphLayout(data, width = 800, height = 360) {
-  const w = Math.max(1, Number(width) || 800), h = Math.max(320, Math.min(420, Number(height) || 360));
+  const containerWidth = Math.max(1, Number(width) || 800), h = Math.max(320, Math.min(420, Number(height) || 360));
   const compare = (a, b) => String(a) < String(b) ? -1 : String(a) > String(b) ? 1 : 0;
   const allEdges = list(data.edges);
-  const edges = [...allEdges].sort((a, b) => (Number(b.count) - Number(a.count)) || compare(a.origin, b.origin) || compare(a.target, b.target)).slice(0, 40);
+  const edges = spreadGraphShownEdges(data);
   const shownIds = new Set(edges.flatMap(edge => [String(edge.origin), String(edge.target)]));
   const labels = new Map(list(data.nodes).map(node => [String(node.id), node.label]));
   const nodes = [...shownIds].sort(compare).map(id => ({ id, label: String(labels.get(id) ?? id), incoming: 0, outgoing: 0, layer: 0 }));
@@ -81,17 +85,26 @@ export function spreadGraphLayout(data, width = 800, height = 360) {
     layer.forEach((node, index) => rank.set(node.id, (index + .5) / layer.length));
   });
   const maxTotal = Math.max(1, ...nodes.map(node => node.incoming + node.outgoing));
-  const margin = Math.min(150, w * .3);
-  layers.forEach((layer, layerIndex) => layer.forEach((node, index) => {
-    node.x = layers.length === 1 ? w / 2 : margin + layerIndex * (w - 2 * margin) / (layers.length - 1);
-    node.y = layer.length === 1 ? h / 2 : 36 + index * (h - 72) / (layer.length - 1);
+  const perColumn = Math.max(1, Math.floor((h - 58) / 46)), columns = [];
+  // Split only after ranking the whole layer, so the next layer keeps its barycentre order.
+  layers.forEach(layer => {
+    for (let index = 0; index < layer.length; index += perColumn) columns.push(layer.slice(index, index + perColumn));
+  });
+  const count = columns.length;
+  const w = Math.max(containerWidth, count > 1 ? (count - 1) * 120 + 2 * 70 : 232);
+  // Labels are centred under their nodes, so the outer margin must hold half a label (plus 6px):
+  // full 220px labels need 116px; mid widths give every column an equal cell; tight graphs keep 70px.
+  let margin = 70, columnGap = count > 1 ? (w - 2 * 70) / (count - 1) : 0;
+  if (count > 1 && w / count >= 232) { margin = 116; columnGap = (w - 2 * 116) / (count - 1); }
+  else if (count > 1 && w / count > 140) { columnGap = w / count; margin = columnGap / 2; }
+  const labelWidth = count > 1 ? Math.min(220, columnGap - 12) : 220;
+  columns.forEach((column, columnIndex) => column.forEach((node, row) => {
+    node.x = count === 1 ? w / 2 : margin + columnIndex * columnGap;
+    node.y = 24 + (row + .5) * (h - 34 - 24) / column.length;
     node.radius = 6 + 10 * Math.sqrt((node.incoming + node.outgoing) / maxTotal);
     node.origin = node.outgoing > 0 && node.incoming === 0;
-    // Labels prefer the side with fewer shown edges. Reserve actual pixel room at both edges.
-    node.labelSide = incoming.get(node.id).length <= outgoing.get(node.id).length ? 'left' : 'right';
-    const available = (node.labelSide === 'left' ? node.x : w - node.x) - node.radius - 14;
-    node.labelWidth = Math.max(1, available);
-    const limit = Math.max(1, Math.min(w < 520 ? 14 : 28, Math.floor(available / 7)));
+    node.labelWidth = labelWidth;
+    const limit = Math.floor(labelWidth / 6.6);
     const chars = Array.from(node.label);
     node.shortLabel = chars.length > limit ? chars.slice(0, limit - 1).join('') + '…' : node.label;
   }));
@@ -116,8 +129,7 @@ export function spreadGraphSvg(layout) {
     return `<path class="spread-network-edge" data-origin="${esc(a.id)}" data-target="${esc(b.id)}" d="${path}" stroke-width="${1 + 4 * Math.sqrt(Math.max(0, Number(edge.count) || 0) / maxCount)}" style="--spread-flagged:${share * 100}%" marker-end="url(#spread-arrow)"><title>${esc(a.label)} → ${esc(b.label)}: ${number(edge.count)} tin; ${number(share * 100)}% cần duyệt; đầu tiên: ${esc(date(edge.first_at))}; cuối cùng: ${esc(date(edge.last_at))}</title></path>`;
   }).join('');
   const circles = layout.nodes.map(node => {
-    const left = node.labelSide === 'left';
-    return `<g class="spread-network-node${node.origin ? ' spread-network-origin' : ''}" data-action="spread-node" data-node="${esc(node.id)}" data-layer="${node.layer}" tabindex="0" role="button" aria-pressed="false" aria-label="${esc(node.label)}: ${number(node.outgoing)} tin chuyển tiếp đi, ${number(node.incoming)} tin nhận"><title>${esc(node.label)}</title><circle cx="${node.x}" cy="${node.y}" r="${node.radius}"/><text x="${node.x + (left ? -1 : 1) * (node.radius + 8)}" y="${node.y + 4}" text-anchor="${left ? 'end' : 'start'}" data-label-width="${node.labelWidth}">${esc(node.shortLabel)}</text></g>`;
+    return `<g class="spread-network-node${node.origin ? ' spread-network-origin' : ''}" data-action="spread-node" data-node="${esc(node.id)}" data-layer="${node.layer}" tabindex="0" role="button" aria-pressed="false" aria-label="${esc(node.label)}: ${number(node.outgoing)} tin chuyển tiếp đi, ${number(node.incoming)} tin nhận"><title>${esc(node.label)}</title><circle cx="${node.x}" cy="${node.y}" r="${node.radius}"/><text x="${node.x}" y="${node.y + node.radius + 13}" text-anchor="middle" data-label-width="${node.labelWidth}">${esc(node.shortLabel)}</text></g>`;
   }).join('');
   return `<svg class="spread-graph" width="${layout.width}" height="${layout.height}" viewBox="0 0 ${layout.width} ${layout.height}" role="group" aria-labelledby="spread-graph-title"><title id="spread-graph-title">Chuyển tiếp từ nguồn gốc đến nguồn đăng lại; mũi tên chỉ hướng. Chọn một nguồn để lọc bảng.</title><defs><marker id="spread-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" markerUnits="userSpaceOnUse" orient="auto"><path d="M 0 0 L 10 5 L 0 10 z"/></marker></defs><g class="spread-edges">${lines}</g><g class="spread-nodes">${circles}</g></svg>`;
 }
@@ -243,7 +255,7 @@ export async function spreadAction(action, target) {
     }
   } else if (['spread-node', 'spread-clear-filter'].includes(action) && current.view === 'graph') {
     const selected = action === 'spread-node' ? target.dataset.node : null;
-    if (selected !== null && !spreadGraphLayout(current.data).nodes.some(node => node.id === selected)) return true;
+    if (selected !== null && !spreadGraphShownEdges(current.data).some(edge => String(edge.origin) === selected || String(edge.target) === selected)) return true;
     const previous = current.selectedNode;
     current.selectedNode = selected;
     const table = $('#spread-table-results');

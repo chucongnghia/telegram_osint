@@ -2666,11 +2666,87 @@ assert.equal(JSON.stringify(layoutFixture), layoutBefore, 'layout does not mutat
 assert.equal(JSON.stringify(layered), JSON.stringify(client.spreadGraphLayout(layoutFixture, 390, 330)), 'layout is deterministic');
 assert.equal(JSON.stringify(layered.layers), JSON.stringify([['root'], ['a', 'z'], ['n', 'm'], ['end']]), 'longest paths determine layers and predecessor barycentres reduce crossings');
 for (const node of layered.nodes) {
-  assert(node.radius >= 6 && node.radius <= 16 && node.x - node.radius >= 0 && node.x + node.radius <= 390 && node.y - node.radius >= 0 && node.y + node.radius <= 330, 'nodes fit the actual graph box');
-  assert(Array.from(node.shortLabel).length <= 14 && node.shortLabel.endsWith('…'), 'narrow labels have at most 14 characters and an ellipsis');
+  assert(node.radius >= 6 && node.radius <= 16 && node.x - node.radius >= 0 && node.x + node.radius <= layered.width && node.y - node.radius >= 0 && node.y + node.radius <= layered.height, 'nodes fit the scrollable graph box');
+  assert(Array.from(node.shortLabel).length === Math.floor(node.labelWidth / 6.6) && node.shortLabel.endsWith('…'), 'long labels truncate to their column width, including the ellipsis');
 }
 assert.equal(client.spreadGraphLayout(layoutFixture, 800, 50).height, 320, 'height has a 320px minimum');
 assert.equal(client.spreadGraphLayout(layoutFixture, 800, 900).height, 420, 'height has a 420px maximum');
+
+// FX5: real-size columns, labels underneath, and crowded layers split without losing ranks.
+const starTargets = Array.from({ length: 30 }, (_, i) => `target-${String(i).padStart(2, '0')}`);
+const starData = {
+  nodes: ['root', ...starTargets].map(id => ({ id, label: id + ' long source name '.repeat(8) })),
+  edges: starTargets.map(target => ({ origin: 'root', target, count: 1 })),
+};
+const chainData = {
+  nodes: Array.from({ length: 8 }, (_, i) => ({ id: String(i), label: 'Long chain label '.repeat(8) })),
+  edges: Array.from({ length: 7 }, (_, i) => ({ origin: String(i), target: String(i + 1), count: 1 })),
+};
+const loopData = {
+  nodes: starData.nodes,
+  edges: starData.nodes.map(node => ({ origin: node.id, target: node.id, count: 1 })),
+};
+for (const data of [layoutFixture, starData, chainData, loopData]) {
+  for (const width of [390, 800, 1600]) {
+    for (const height of [320, 360, 420]) {
+      const layout = client.spreadGraphLayout(data, width, height);
+      const columnXs = [...new Set(layout.nodes.map(node => node.x))].sort((a, b) => a - b);
+      const gap = columnXs.length > 1 ? columnXs[1] - columnXs[0] : 232;
+      const svg = client.spreadGraphSvg(layout);
+      assert(gap >= 120, 'columns keep at least 120px between centres');
+      assert.equal(layout.width, Math.max(width, (columnXs.length - 1) * 120 + 140), 'layout grows with the physical column count');
+      assert.equal(JSON.stringify(layout), JSON.stringify(client.spreadGraphLayout(data, width, height)), 'split-column layouts stay deterministic');
+      for (const [i, node] of layout.nodes.entries()) {
+        assert(node.labelWidth <= gap - 12 + 1e-9 && node.labelWidth <= 220, 'label width reserves the gap between adjacent columns');
+        assert(Math.abs(node.labelWidth - Math.min(220, gap - 12)) < 1e-9, 'labels use the full permitted column width');
+        assert(node.x - node.labelWidth / 2 >= 6 - 1e-9 && node.x + node.labelWidth / 2 <= layout.width - 6 + 1e-9, 'centred labels in the outer columns stay inside the SVG');
+        assert(node.y - node.radius >= 0 && node.y + node.radius + 13 <= height, 'nodes and label baselines stay inside the SVG');
+        assert(svg.includes(`<text x="${node.x}" y="${node.y + node.radius + 13}" text-anchor="middle" data-label-width="${node.labelWidth}">`), 'labels sit centred below their nodes');
+        for (const other of layout.nodes.slice(i + 1)) assert(Math.hypot(node.x - other.x, node.y - other.y) >= 2 * 16 + 4, 'node centres have at least 36px clearance');
+        const column = layout.nodes.filter(item => item.x === node.x).sort((a, b) => a.y - b.y);
+        const row = column.indexOf(node);
+        assert.equal(node.y, 24 + (row + .5) * (height - 58) / column.length, 'rows are centred between the top and bottom label padding');
+      }
+      if (data === starData) {
+        const targets = layout.nodes.filter(node => node.layer === 1);
+        const targetXs = [...new Set(targets.map(node => node.x))];
+        const perColumn = Math.max(1, Math.floor((height - 58) / 46));
+        assert(targetXs.length >= 2, 'a 30-target star has multiple target sub-columns');
+        assert.equal(targetXs.length, Math.ceil(30 / perColumn), 'crowded layers split into the required number of sub-columns');
+        assert.equal(JSON.stringify(targets.map(node => node.x)), JSON.stringify(targets.map((_, i) => targetXs[Math.floor(i / perColumn)])), 'sorted layer order maps consecutively into sub-columns');
+      }
+      if (data === loopData) {
+        for (const path of svg.matchAll(/d="M (-?[\d.]+) (-?[\d.]+) C (-?[\d.]+) (-?[\d.]+) (-?[\d.]+) (-?[\d.]+) (-?[\d.]+) (-?[\d.]+)"/g)) {
+          const points = path.slice(1).map(Number);
+          assert(points.every((value, i) => value >= 0 && value <= (i % 2 ? height : layout.width)), 'self-loop endpoints and controls stay inside the SVG');
+        }
+        assert.equal((svg.match(/ C /g) || []).length, loopData.edges.length, 'each self-loop keeps its arc above the node');
+      }
+    }
+  }
+}
+const chainLayout = client.spreadGraphLayout(chainData, 390);
+assert(chainLayout.width >= 7 * 120 + 140, 'an eight-layer phone graph scrolls across at least 980px');
+assert(client.spreadGraphSvg(chainLayout).includes(`width="${chainLayout.width}"`), 'SVG markup retains the scrollable layout width');
+assert(client.graphMarkup(chainData).includes('id="spread-network" class="spread-network"'), 'markup wraps the graph in its own scroll container');
+const networkRule = styles.match(/^\.spread-network \{([^}]+)\}/m)?.[1] || '';
+assert(networkRule.includes('overflow-x: auto') && networkRule.includes('overflow-y: hidden') && networkRule.includes('max-width: 100%') && networkRule.includes('min-width: 0'), 'horizontal overflow stays within the graph container');
+const graphRule = styles.match(/^\.spread-graph \{([^}]+)\}/m)?.[1] || '';
+assert(graphRule.includes('max-width: none') && !graphRule.includes('width: 100%'), 'CSS preserves SVG pixel width instead of shrinking columns');
+assert(networkRule.includes('clamp(320px, 42vw, 420px)'), 'visible graph height remains bounded');
+assert(/\.spread-network-edge \{[^}]*opacity: \.8;/.test(styles) && styles.includes('.spread-network-edge.is-hot { opacity: 1; }'), 'edges have the required baseline and highlighted opacity');
+assert(styles.includes('.spread-network.is-dimmed :is(.spread-network-edge, .spread-network-node):not(.is-hot) { opacity: .15; }'), 'highlighting retains the existing dimming rule');
+const rankedStar = client.spreadGraphLayout({
+  nodes: [...starData.nodes, { id: 'a-child', label: 'A' }, { id: 'z-child', label: 'Z' }],
+  edges: [...starData.edges, { origin: 'target-05', target: 'z-child', count: 1 }, { origin: 'target-06', target: 'a-child', count: 1 }],
+});
+assert.equal(JSON.stringify(rankedStar.layers[2]), JSON.stringify(['z-child', 'a-child']), 'next-layer barycentres use whole-layer ranks across a sub-column boundary');
+const singleColumn = client.spreadGraphLayout({ nodes: [{ id: 'solo', label: 'Wide label '.repeat(30) }], edges: [{ origin: 'solo', target: 'solo', count: 1 }] });
+assert.equal(singleColumn.nodes[0].labelWidth, 220, 'single-column labels use a 220px maximum');
+assert.equal(Array.from(singleColumn.nodes[0].shortLabel).length, Math.floor(220 / 6.6), 'single-column truncation uses the same character estimate');
+const pairLayout = client.spreadGraphLayout({ nodes: ['a', 'b'].map(id => ({ id, label: 'Kênh có tên rất dài '.repeat(6) })), edges: [{ origin: 'a', target: 'b', count: 3 }] }, 1064, 420);
+assert.equal(JSON.stringify([...new Set(pairLayout.nodes.map(node => node.x))].sort((a, b) => a - b)), JSON.stringify([116, 948]), 'a wide two-column graph keeps half a 220px label inside each edge');
+console.log('PASS FX5 column spacing, centred labels, star sub-columns, bounded loops and horizontal scrolling');
 const cycleData = { nodes: ['a', 'b', 'c', 'd'].map(id => ({ id, label: id })), edges: [
   { origin: 'a', target: 'b', count: 1 }, { origin: 'b', target: 'c', count: 1 }, { origin: 'c', target: 'a', count: 1 }, { origin: 'd', target: 'd', count: 1 },
 ] };
@@ -2689,6 +2765,8 @@ assert.equal(cappedLayout.nodes.find(node => node.id === '0').outgoing, 1485, 'a
 const unsafeGraph = { nodes: [{ id: hostile, label: hostile }, { id: 'safe', label: 'Safe' }], edges: [{ origin: hostile, target: 'safe', count: 2, flagged_share: .5, first_at: hostile, last_at: hostile }] };
 const safeSvg = client.spreadGraphSvg(client.spreadGraphLayout(unsafeGraph));
 assert(!safeSvg.includes(hostile) && safeSvg.includes('&lt;script') && safeSvg.includes('tabindex="0"') && safeSvg.includes('2 tin chuyển tiếp đi, 0 tin nhận'), 'SVG labels, ids, dates and accessible names are escaped');
+const escapedHostileGraphName = '&quot;&gt;&lt;script id=pwn&gt;alert(1)&lt;/script&gt;&lt;img src=x onerror=alert(1)&gt;';
+assert(safeSvg.includes(`<title>${escapedHostileGraphName}</title>`) && safeSvg.includes(`aria-label="${escapedHostileGraphName}:`), 'full hostile names remain escaped in titles and accessible labels after truncation');
 assert(safeSvg.includes('đầu tiên:') && safeSvg.includes('cuối cùng:') && safeSvg.includes('--spread-flagged:50%'), 'edge titles contain dates and warning share controls colour');
 const filterFixture = { nodes: [{ id: 'a', label: hostile }, { id: 'b', label: 'B' }, { id: 'c', label: 'C' }], edges: [
   { origin: 'a', target: 'b', count: 2 }, { origin: 'b', target: 'a', count: 7 }, { origin: 'b', target: 'c', count: 20 },
@@ -2712,6 +2790,11 @@ assert(filteredTable.includes('aria-sort="ascending"') && filteredTable.indexOf(
 assert.equal(graphWrites, 1, 'sorting and node filtering never redraw the graph');
 await client.spreadAction('spread-node', { dataset: { node: 'unknown' } });
 assert.equal(client.state.spread.selectedNode, 'a', 'unknown nodes cannot change the filter');
+const savedGraphFilterData = client.state.spread.data;
+client.state.spread.data = { edges: cappedData.edges, get nodes() { throw new Error('Node validation must not rebuild the layout'); } };
+await client.spreadAction('spread-node', { dataset: { node: '1' } });
+assert.equal(client.state.spread.selectedNode, 'a', 'nodes outside the top-40 edges cannot change the filter');
+client.state.spread.data = savedGraphFilterData;
 await client.spreadAction('spread-clear-filter', { dataset: {} });
 assert(nodes.get('#spread-table-results').innerHTML.includes('<td>20</td>') && !nodes.get('#spread-table-results').innerHTML.includes('Bỏ lọc'), 'clear restores the complete sorted table');
 client.stopSpreadGraph();
@@ -2761,6 +2844,13 @@ client.state.params.set('view', 'graph');
   const graphEdges = [['a', 'b'], ['b', 'c'], ['c', 'd']].map(([origin, target]) => {
     const edge = graphClasses(element()); edge.dataset = { origin, target }; return edge;
   });
+  const measuredGraphLabels = [180, 80].map(measuredWidth => {
+    const label = element();
+    label.dataset.labelWidth = '108';
+    label.getComputedTextLength = () => measuredWidth;
+    return label;
+  });
+  graphNodes.slice(0, 2).forEach((node, i) => { node.querySelector = () => measuredGraphLabels[i]; });
   interactiveHost.querySelectorAll = selector => selector === '.spread-network-node' ? graphNodes : selector === '.spread-network-edge' ? graphEdges : [];
   const interactiveRoot = { querySelector() { return interactiveHost; } };
   const calls = [];
@@ -2771,6 +2861,9 @@ client.state.params.set('view', 'graph');
   };
   document.documentElement.setAttribute('data-fx', 'full');
   client.mountSpreadGraph(interactiveRoot);
+  assert.equal(measuredGraphLabels[0].getAttribute('textLength'), '108', 'wide glyphs are constrained to the column label width');
+  assert.equal(measuredGraphLabels[0].getAttribute('lengthAdjust'), 'spacingAndGlyphs', 'measured overflow uses the SVG text safety net');
+  assert.equal(measuredGraphLabels[1].getAttribute('textLength'), undefined, 'labels that fit keep their natural width');
   assert.equal(calls.length, 7, 'full motion pops nodes and fades edges');
   assert.equal(calls[1].options.delay - calls[0].options.delay, 60, 'nodes enter with a 60ms layer stagger');
   assert.equal(calls[0].frames[0].transform, 'scale(0)');

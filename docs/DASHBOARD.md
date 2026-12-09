@@ -179,7 +179,7 @@ Cách khác: bật `networkingMode=mirrored` trong `%UserProfile%\.wslconfig` r�
 | Phân tích ảnh | Ba tab: **Thư viện ảnh**, **Phân tích ảnh**, **Kết quả đã lưu**. Ảnh gốc nằm trên hai phần mở/thu gọn: **Văn bản OCR** và **Mô tả thị giác**. Không hiện JSON dài hay tọa độ từ; lỗi, phần chưa chạy và kết quả rỗng vẫn được phân biệt. Ảnh không có lời nói nên không tạo bản chép giả. Cấu hình gửi thành công được lưu làm mặc định; thao tác Jev giữ nguyên. |
 | Tra cứu hồ sơ | Xem hồ sơ đã lưu, lookup hoặc tìm username bằng các CLI hiện có. |
 | Nhật ký tác vụ | Trạng thái thật, log có giới hạn, xem lỗi và dừng tác vụ. Một worker chạy tuần tự. |
-| Cài đặt | api_id/api_hash cho phiên Telegram, key Jev/thị giác lưu file cục bộ 0600 và sao lưu SQLite. |
+| Cài đặt | **Hiệu ứng** (Đầy đủ / Tối giản / Tắt, lưu trên trình duyệt này), api_id/api_hash cho phiên Telegram, key Jev/thị giác lưu file cục bộ 0600 và sao lưu SQLite. |
 
 DB picker liệt kê DB ứng dụng trong `data/`, bỏ qua bản backup và file không đúng định dạng. DB truyền bằng `--db` được cho phép riêng. Mở/chuyển trang chỉ đọc DB, không tự thu thập hay phân loại. Muốn xem ví dụ Jev văn bản, chọn `jev-demo.sqlite3` rồi mở **Tin nhắn**; bảng heuristic `analyses` không chứa nhãn Jev.
 
@@ -261,6 +261,9 @@ phí mỗi ngày trước khi gửi. Backend cũng yêu cầu `public_consent: t
 lúc kiểm tra trước lần tìm; `public_quota_exhausted` bỏ qua SearchPosts, không trả phí.
 Phiên chưa đăng nhập, lỗi Telegram và FloodWait có thông báo riêng; tác vụ tự cập nhật
 kết quả khi kết thúc. Có thể tự chọn từ khoá và giới hạn 1–200 tin thô/phạm vi.
+Trong lúc tìm, khung **Các lượt tìm gần đây** hiện radar và pha đang làm (chỉ để nhìn,
+không phải tiến độ thật). Cột **Mức khớp** có thanh phần trăm: trùng khớp là 100%, gần
+giống và một phần là tỉ lệ nội dung tin gốc có trong bản tìm thấy.
 
 Tìm đã tham gia chỉ thấy nhóm/kênh tài khoản đọc được. Tìm công khai chỉ thấy bài đăng
 **kênh**, không mở rộng sang nhóm chưa tham gia hay nhóm kín. Telegram tìm theo từ,
@@ -283,6 +286,42 @@ quản trị viên chạy lượt tìm đầu tiên; tác vụ đó tự nâng c
 `db stats` hoặc `db init` để nâng cấp. Xóa tin gốc/purge xóa các lượt tìm; xóa nguồn
 hoặc bản sao đã liên kết cũng dọn query/snippet liên quan.
 
+## Hiệu ứng, thông báo và bảng lệnh
+
+**Cài đặt → Hiệu ứng** chọn mức chuyển động cho trình duyệt đang dùng (mọi vai trò đều đổi
+được; lựa chọn lưu cục bộ ở trình duyệt, không gửi lên server). Bật "giảm chuyển động"
+trong hệ điều hành luôn tắt hiệu ứng.
+
+| Mức | Gồm |
+|---|---|
+| Đầy đủ | Mọi hiệu ứng của Tối giản, cộng: gợn sóng tại điểm bấm; khung chờ lấp lánh có hình theo trang; nội dung, dòng bảng, thẻ hiện lần lượt; số liệu Tổng quan đếm lên; cột mọc từ đáy, biểu đồ tròn phóng từ tâm; huy hiệu **Duyệt** và bộ đếm tác vụ nảy khi tăng; thẻ duyệt trượt ra; dải sọc trên tác vụ đang chạy, vòng sáng và dấu tích khi xong; radar khi tìm nơi khác có tin này; nét chạy trên đồ thị chuyển tiếp. |
+| Tối giản | Chỉ chuyển cảnh ngắn: ngăn chi tiết trượt vào/ra, thanh chọn và gạch chân tab trượt, thông báo trượt, nội dung mờ dần khi chuyển trang. Không có vòng lặp. |
+| Tắt | Giao diện tĩnh như trước khi có hiệu ứng. |
+
+Hiệu ứng không đổi dữ liệu hay luồng thao tác: số cuối luôn có trong trang cho trình đọc
+màn hình (bản đếm chạy chỉ để nhìn), làm mới ngầm khi poll không tạo chuyển động.
+
+**Thông báo** xếp chồng tối đa 3 ở góc dưới; thanh mảnh đếm ngược thời gian còn lại, rê
+chuột hoặc focus để giữ lại. Một số thông báo có nút:
+
+- **Xem tác vụ** — sau khi tạo tác vụ.
+- **Sửa lại** — sau khi lưu lượt duyệt: mở lại form duyệt của tin đó. Lượt duyệt không bị
+  xóa; lần lưu mới được ghi thêm vào lịch sử duyệt.
+- **Xem kết quả** — khi một lượt "Tìm nơi khác có tin này" xong lúc bạn đang ở trang khác.
+
+Khi ngăn chi tiết đang mở, thông báo hiện bên trong ngăn để vẫn bấm được và trình đọc màn
+hình vẫn đọc.
+
+**Bảng lệnh:** nhấn Ctrl + K (⌘ + K trên macOS) ở bất kỳ đâu, hoặc nút **Tìm nhanh** dưới
+logo. Gõ để lọc (không cần dấu: "duyet" khớp "Duyệt"); ↑ ↓ chọn, Enter chạy, Esc đóng.
+
+- **Đi tới …** mọi trang trên thanh bên mà vai trò của bạn được xem.
+- `#123` hoặc `123` — **Mở tin #123**.
+- Chữ bất kỳ — **Tìm tin có "…"** (mở Tin nhắn với ô tìm đã điền), xếp sau các lệnh khớp.
+- Lối tắt: **Mở hàng chờ duyệt**, **Xem tác vụ đang chạy**, và **Thu thập dữ liệu** (admin).
+
+Ctrl + K không kích hoạt phím tắt của trang Duyệt.
+
 ## Lan truyền giữa kênh/nhóm
 
 Mở **Lan truyền** ở thanh bên (viewer trở lên). Chỉ tổng hợp theo nguồn kênh/nhóm,
@@ -296,11 +335,15 @@ thúc bao gồm hết ngày. Mặc định cụm lấy 30 ngày gần nhất.
   Reviewer/admin có **Thêm cả cụm vào hồ sơ**, dùng picker hồ sơ hiện có hoặc tạo
   hồ sơ mới. Toàn bộ tin được thêm trong một giao dịch qua API add-item hiện có;
   thử lại bỏ qua tin đã có, lỗi ID làm rollback cả lượt thêm.
-- **Chuyển tiếp:** mũi tên đi từ nguồn gốc đến nguồn đăng lại; cạnh dày hơn khi có
-  nhiều lượt hơn. Tooltip ghi số tin và tỷ lệ cần duyệt. Sơ đồ SVG chạy cục bộ,
-  không cần thư viện ngoài, giữ CSP `script-src 'self'`. Khi quá 50 nguồn, chỉ vẽ
-  50 nguồn có tổng lượt chuyển tiếp lớn nhất và hiện thông báo; bảng đầy đủ bên
-  dưới vẫn chứa mọi cạnh. Dùng tiêu đề cột để sắp xếp hoặc đọc bảng thay cho SVG.
+- **Chuyển tiếp:** đồ thị mạng phân tầng trái→phải theo hướng chuyển tiếp: nguồn gốc
+  (chỉ chuyển đi) tô đặc ở bên trái, nguồn đăng lại ở các tầng sau. Nút to theo số tin,
+  cạnh dày theo số lượt và ngả màu cảnh báo khi tỷ lệ cần duyệt cao; tooltip của cạnh ghi
+  số tin, tỷ lệ cần duyệt, ngày đầu/cuối. Chỉ vẽ **40 cạnh nặng nhất** (có dòng báo khi
+  bị cắt); bảng bên dưới luôn chứa mọi cạnh. Rê chuột hoặc Tab tới một nút để làm nổi các
+  cạnh và nguồn liên quan (Esc bỏ); bấm/Enter để lọc bảng theo nguồn đó, **Bỏ lọc** để
+  xem lại tất cả. Sắp xếp bảng không vẽ lại đồ thị. Màn hình hẹp cuộn ngang trong khung đồ
+  thị. Ở mức hiệu ứng **Đầy đủ**, nét đứt chạy dọc cạnh theo hướng chuyển tiếp. SVG chạy
+  cục bộ, không cần thư viện ngoài, giữ CSP `script-src 'self'`.
 
 Các endpoint chỉ đọc: `GET /api/spread/graph` (`since`, `until`, `min_count`) và
 `GET /api/spread/clusters` (`since`, `until`, `min_sources`, `max_hamming`, `limit`),
