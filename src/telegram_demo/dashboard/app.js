@@ -2,7 +2,7 @@ import { installPalette } from './js/palette.js';
 import { fxCharts, fxCounts, fxTabs, fxAnimate, fxDone, fxEase, fxEnter, fxInstall, fxNavPill, fxSetLevel, fxSkeleton, fxTime } from './js/fx.js';
 import { contentSearchAction, mountContentSearchEffects, stopContentSearchEffects } from './js/content_search.js';
 import { mountSpreadGraph, renderSpread, spreadAction, stopSpreadGraph } from './js/spread.js';
-import { healthAction, renderHealth } from './js/health.js';
+import { healthAction } from './js/health.js';
 import { caseAction, renderCases } from './js/cases.js';
 import { accountAction, renderIdentity } from './js/accounts.js';
 import { actionAllowed, applyPermissions } from './js/common.js';
@@ -114,7 +114,7 @@ export async function loadView({ quiet = false } = {}) {
   }
   try {
     if (!state.bootstrap) await bootstrap();
-    const renderers = { health: renderHealth, overview: renderOverview, spread: renderSpread, cases: renderCases, reviews: renderReviews, messages: renderMessages, sources: renderSources, collection: renderCollection, profiles: renderProfiles, video: renderVideo, image: renderImage, jobs: renderJobs, settings: renderSettings };
+    const renderers = { overview: renderOverview, spread: renderSpread, cases: renderCases, reviews: renderReviews, messages: renderMessages, sources: renderSources, collection: renderCollection, profiles: renderProfiles, video: renderVideo, image: renderImage, jobs: renderJobs, settings: renderSettings };
     const html = await renderers[state.view](signal);
     if (state.view !== 'reviews') await refreshReviewBadge(signal);
     if (revision !== state.revision) return;

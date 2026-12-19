@@ -540,6 +540,7 @@ h3 { font-size: 14px; line-height: 20px; letter-spacing: 0; font-weight: 500; }
 
 /* Tab công cụ thu thập, ảnh và video: chữ ngang, gạch chân xanh, cuộn riêng trên màn hình hẹp. */
 .collection-workspace { min-width: 0; max-width: 100%; }
+.settings-workspace { min-width: 0; max-width: 100%; }
 .collection-tabs {
   position: relative;
   display: flex;
@@ -1077,7 +1078,7 @@ html[data-fx=full] .spread-network-edge { stroke-dasharray: 8 6; animation: spre
 .health-check details { color: var(--md-muted); font-size: 13px; }
 .health-check summary { cursor: pointer; min-height: 32px; display: list-item; padding-block: 8px; }
 .health-detail { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 340px; overflow: auto; }
-.health-page code { overflow-wrap: anywhere; }
+#settings-panel-system code { overflow-wrap: anywhere; }
 .content-search-table caption { text-align: left; padding: 16px 0; color: var(--md-ink); }
 /* Content-search hits become labeled records on a narrow screen, not cropped columns. */
 @media(max-width:767px) {

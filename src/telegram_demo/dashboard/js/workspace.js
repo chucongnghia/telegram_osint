@@ -1,19 +1,19 @@
 import { fxTabs } from './fx.js';
-import { $, $$, VIEWS, WORKSPACE_TABS, esc, state } from './common.js';
+import { $, $$, VIEWS, WORKSPACE_TABS, canAdmin, esc, state } from './common.js';
 import { scheduleWatchPoll } from './watches.js';
 
 export function workspaceTab(view, params = state.params) {
-  const tabs = WORKSPACE_TABS[view] || [];
+  const tabs = (WORKSPACE_TABS[view] || []).filter(([, , options]) => !options?.admin || canAdmin());
   const tab = params.get('tab');
   if (tabs.some(([id]) => id === tab)) return tab;
-  return view !== 'collection' && params.has('analysis') && !params.has('tab') ? 'results' : tabs[0]?.[0];
+  return ['image', 'video'].includes(view) && params.has('analysis') && !params.has('tab') ? 'results' : tabs[0]?.[0];
 }
 export function workspaceTabs(view) {
   const active = workspaceTab(view);
-  return `<div class="collection-tabs" role="tablist" aria-label="${esc(VIEWS[view][0])}">${WORKSPACE_TABS[view].map(([id, label]) => `<button type="button" class="collection-tab" id="${view}-tab-${id}" role="tab" aria-controls="${view}-panel-${id}" aria-selected="${active === id}" tabindex="${active === id ? 0 : -1}" data-action="${view === 'collection' ? 'collection-tab' : 'workspace-tab'}" data-workspace="${view}" data-tab="${id}">${esc(label)}</button>`).join('')}</div>`;
+  return `<div class="collection-tabs" role="tablist" aria-label="${esc(VIEWS[view][0])}">${WORKSPACE_TABS[view].map(([id, label, options]) => `<button type="button" class="collection-tab" id="${view}-tab-${id}" role="tab" aria-controls="${view}-panel-${id}" aria-selected="${active === id}" tabindex="${active === id ? 0 : -1}" data-action="${view === 'collection' ? 'collection-tab' : 'workspace-tab'}" data-workspace="${view}" data-tab="${id}"${options?.admin === true ? ' data-admin-only' : ''}>${esc(label)}</button>`).join('')}</div>`;
 }
-export function workspaceTabPanel(view, id, content) {
-  return `<div class="collection-tab-panel" id="${view}-panel-${id}" role="tabpanel" aria-labelledby="${view}-tab-${id}" tabindex="0"${workspaceTab(view) === id ? '' : ' hidden'}><div class="section-stack">${content}</div></div>`;
+export function workspaceTabPanel(view, id, content, { admin = false } = {}) {
+  return `<div class="collection-tab-panel" id="${view}-panel-${id}" role="tabpanel" aria-labelledby="${view}-tab-${id}" tabindex="0"${admin ? ' data-admin-only' : ''}${workspaceTab(view) === id ? '' : ' hidden'}><div class="section-stack">${content}</div></div>`;
 }
 export function collectionTab() { return workspaceTab('collection'); }
 export function collectionTabs() { return workspaceTabs('collection'); }
@@ -21,7 +21,9 @@ export function collectionTabPanel(id, content) { return workspaceTabPanel('coll
 export function activateWorkspaceTab(view, value, { focus = false, updateUrl = true, instant = false } = {}) {
   const tabs = WORKSPACE_TABS[view];
   if (!tabs) return;
-  const tab = tabs.some(([id]) => id === value) ? value : tabs[0][0];
+  const available = tabs.filter(([, , options]) => !options?.admin || canAdmin());
+  const tab = available.some(([id]) => id === value) ? value : available[0]?.[0];
+  if (!tab) return;
   state.params.set('tab', tab);
   if (updateUrl) {
     const hash = `#${view}?${state.params.toString()}`;
@@ -53,8 +55,11 @@ export function handleWorkspaceTabKeydown(event) {
   const control = event.target.closest('[role="tab"][data-workspace]');
   if (!control || !['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
   const view = control.dataset.workspace || 'collection';
-  const tabs = WORKSPACE_TABS[view];
-  if (!tabs) return;
+  const tabs = WORKSPACE_TABS[view]?.filter(([id]) => {
+    const control = $(`#${view}-tab-${id}`);
+    return control && !control.hidden;
+  });
+  if (!tabs?.length) return;
   const index = tabs.findIndex(([id]) => id === control.dataset.tab);
   const next = event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1
     : (index + (event.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length;

@@ -45,8 +45,7 @@ export const VIEWS = Object.freeze({
   video: ['Phân tích video', 'Đối chiếu lời nói, khung hình và các khoảng trống bằng chứng.'],
   profiles: ['Hồ sơ công khai', 'Tra cứu hồ sơ đã lưu hoặc gửi một lần tra cứu mới.'],
   jobs: ['Tác vụ', 'Trạng thái thực thi và nhật ký từ tiến trình cục bộ.'],
-  settings: ['Cài đặt', 'Kết nối mô hình và quản lý dữ liệu cục bộ.'],
-  health: ['Tình trạng hệ thống', 'Kiểm tra vận hành, sao lưu và bảo trì định kỳ.'],
+  settings: ['Cài đặt', 'Mô hình, dữ liệu cục bộ và tình trạng hệ thống.'],
 });
 export const JOB_NAMES = { image_reanalyze: 'Phân tích lại ảnh', image_reanalyze_failed: 'Phân tích lại các ảnh lỗi',
   collect: 'Thu thập tin nhắn', watch: 'Theo dõi nguồn', classify: 'Phân loại tin nhắn',
@@ -81,10 +80,18 @@ const COLLECTION_TABS = Object.freeze([
   ['selected', 'Nguồn đã chọn'],
   ['watch', 'Thu thập và theo dõi dài hạn'],
 ]);
+const SETTINGS_TABS = Object.freeze([
+  ['general', 'Chung'],
+  ['models', 'Mô hình & khóa'],
+  ['telegram', 'Telegram & Cảnh báo'],
+  ['accounts', 'Tài khoản', { admin: true }],
+  ['system', 'Tình trạng hệ thống', { admin: true }],
+]);
 export const WORKSPACE_TABS = Object.freeze({
   collection: COLLECTION_TABS,
   image: [['library', 'Thư viện ảnh'], ['analyze', 'Phân tích ảnh'], ['results', 'Kết quả đã lưu']],
   video: [['library', 'Thư viện và tải video'], ['analyze', 'Phân tích video'], ['results', 'Kết quả đã lưu']],
+  settings: SETTINGS_TABS,
 });
 export const SOURCE_KINDS = Object.freeze({ user: 'Người dùng', chat: 'Nhóm', channel: 'Kênh', unknown: 'Không rõ' });
 export const DEFAULT_COLLECT_LIMIT = 20;
@@ -150,7 +157,11 @@ export function formAllowed(kind) {
   return ['trends-filter', 'spread-filter', 'cases-filter', 'reviews-filter', 'messages-filter', 'profiles-filter', 'audit-filter'].includes(kind) || canAdmin();
 }
 export function applyPermissions(root = document) {
-  root.querySelectorAll('[data-admin-only]').forEach(node => { node.hidden = !canAdmin(); });
+  root.querySelectorAll('[data-admin-only]').forEach(node => {
+    // Tab activation owns panel visibility, including during permission reapplication.
+    if (canAdmin() && node.getAttribute?.('role') === 'tabpanel') return;
+    node.hidden = !canAdmin();
+  });
   root.querySelectorAll('[data-action]').forEach(node => { if (!actionAllowed(node.dataset.action)) { node.hidden = true; node.disabled = true; } });
   root.querySelectorAll('form[data-form]').forEach(form => {
     if (!formAllowed(form.dataset.form)) form.querySelectorAll('input, select, textarea, button').forEach(node => { node.disabled = true; });

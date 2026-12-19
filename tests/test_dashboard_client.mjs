@@ -93,6 +93,8 @@ const message = {
   classification_model: hostile, score: 29, level: 'High-risk', url: 'javascript:alert(1)',
 };
 const fixtures = {
+  health: { checks: [] },
+  maintenance: { policy: {}, log: [] },
   trends: { since: '2026-11-01', until: '2026-12-01', buckets: [], rising_sources: [], rising_terms: [], min_support: 3 },
   reviews: { items: [], total: 0, all_total: 3, offset: 0, review_stats: { pending: 0 }, reviews_supported: true },
   bootstrap: {
@@ -200,7 +202,7 @@ vm.runInContext(source.replace(/^export (?=(?:async )?function|const|let|class)/
     contentSearchFinishedToast, paletteCommands, paletteNormalize, paletteSelection, contentSearchReveal, contentSearchPhases, contentSearchBusy, mountContentSearchEffects, stopContentSearchEffects,
     fxCountMarkup, fxCounts, fxCharts, fxBadge, fxTabInk, fxTabs, fxJobTransitions, fxJobEffects, updateJobs, fxReviewPositions, fxReviewFlip,
     fxLevel, fxSetLevel, fxOn, fxAnimate, fxDone, fxRipple, fxFlip, fxEnter, fxNavPill, fxOpenDialog, fxCloseDialog, fxInstall, fxSkeleton, toast,
-    renderHealth, maintenanceForm, healthAction,
+    maintenanceForm, healthAction,
     pollJobs, openMessage, contentSearchForm, contentSearchHits, contentSearchError, contentSearchQuota, renderContentSearch, submitContentSearch, contentSearchAction,
     renderSpread, spreadFilters, clusterMarkup, spreadTimeline, graphMarkup, spreadAction, spreadForm, spreadGraphLayout, spreadGraphSvg, spreadGraphRows, spreadTableMarkup, mountSpreadGraph, stopSpreadGraph, spreadGraphHighlight,
     renderCases, caseItemMarkup, caseAction, caseForm,
@@ -666,7 +668,7 @@ console.log('PASS obsolete watch form rejection, historic watch rendering, and c
 const visionSettings = rendered.Settings;
 assert(visionSettings.includes('<form data-form="vision">'), 'settings renders a vision form');
 assert(visionSettings.indexOf('Xóa khóa phiên') < visionSettings.indexOf('data-form="vision"'), 'vision panel sits below the Jev key panel');
-assert(visionSettings.indexOf('data-form="vision"') < visionSettings.indexOf('Dữ liệu và sao lưu'), 'vision panel sits above backups');
+assert(visionSettings.indexOf('Dữ liệu và sao lưu') < visionSettings.indexOf('data-form="vision"'), 'general backups precede the models tab');
 assert(control(rendered.Image, 'image-vision').includes('disabled'), 'unconfigured vision checkbox is disabled');
 const visionProviderSelect = visionSettings.match(/<select id="vision-provider"[^>]*>([\s\S]*?)<\/select>/);
 assert(visionProviderSelect, 'vision provider select exists');
@@ -880,7 +882,7 @@ const telegramSettings = await client.renderSettings();
 assert(telegramSettings.includes('<form data-form="telegram-api"'), 'settings renders the Telegram API form');
 assert(telegramSettings.includes('Cấu hình phiên Telegram'));
 assert(telegramSettings.indexOf('data-form="vision"') < telegramSettings.indexOf('data-form="telegram-api"'), 'telegram panel follows the vision panel');
-assert(telegramSettings.indexOf('data-form="telegram-api"') < telegramSettings.indexOf('Dữ liệu và sao lưu'), 'telegram panel sits above backups');
+assert(telegramSettings.indexOf('Dữ liệu và sao lưu') < telegramSettings.indexOf('data-form="telegram-api"'), 'general backups precede the Telegram tab');
 const apiIdTag = control(telegramSettings, 'telegram-api-id');
 assert(apiIdTag.includes('name="api_id"') && apiIdTag.includes('type="number"'));
 assert(apiIdTag.includes('min="1"') && apiIdTag.includes('max="2147483647"') && apiIdTag.includes('step="1"'));
@@ -3158,12 +3160,13 @@ console.log('PASS source propagation clusters/graph, escaped text, timeline link
 }
 console.log('PASS trends SVG, zero states, accessible tables, escaping, search chips and viewer window/bucket submission');
 
-// Health is admin-only, escapes operational data, and posts policy through the shared form path.
+// Settings reuse workspace tabs; system data and maintenance remain admin-only.
 {
-  const saved = { fetch: context.fetch, me: client.state.me, view: client.state.view, bootstrap: client.state.bootstrap, hash: location.hash };
+  const saved = { fetch: context.fetch, me: client.state.me, view: client.state.view, params: client.state.params, bootstrap: client.state.bootstrap, hash: location.hash };
   client.state.bootstrap = { ...client.state.bootstrap, accounts_enabled: true };
   client.state.me = { role: 'admin', username: 'admin' };
-  client.state.view = 'health'; location.hash = '#health';
+  client.state.view = 'settings'; location.hash = '#settings?tab=system';
+  client.state.params = new URLSearchParams({ tab: 'system' });
   const health = { at: '2026-12-08T12:00:00Z', status: 'warn', checks: [
     { name: 'disk', status: 'warn', message: hostile, detail: { free_bytes: 100 } },
     { name: 'watches', status: 'error', message: 'Lượt theo dõi có lỗi', detail: { error_code: hostile } },
@@ -3173,19 +3176,76 @@ console.log('PASS trends SVG, zero states, accessible tables, escaping, search c
   const healthRequests = [];
   context.fetch = async (url, options = {}) => {
     const path = new URL(url).pathname;
+    if (!path.startsWith('/api/maintenance') && path !== '/api/health') return saved.fetch(url, options);
     healthRequests.push({ url: new URL(url), options });
     const payload = path === '/api/health' ? health : path === '/api/maintenance' ? maintenance
       : path === '/api/maintenance/run' ? { locked: false, actions: [] } : {};
     return { ok: true, status: 200, json: async () => payload };
   };
-  let html = await client.renderHealth();
-  assert(shell.includes('data-view="health" data-admin-only hidden'), 'health nav starts hidden until role is known');
+  const signal = new AbortController().signal;
+  let html = await client.renderSettings(signal);
+  assert(!shell.includes('data-view="health"') && shell.includes('data-view="settings"'), 'settings replaces the standalone health navigation');
+  for (const id of ['accounts', 'system']) {
+    assert(html.match(new RegExp(`<button[^>]*id="settings-tab-${id}"[^>]*data-admin-only`)), `${id} tab is admin-only`);
+    assert(html.match(new RegExp(`<div[^>]*id="settings-panel-${id}"[^>]*data-admin-only`)), `${id} panel is admin-only`);
+  }
+  const settingsTabs = ['general', 'models', 'telegram', 'accounts', 'system'];
+  assert.deepEqual([...html.matchAll(/<button[^>]*id="settings-tab-([^"]+)"/g)].map(match => match[1]), settingsTabs);
+  for (const label of ['Chung', 'Mô hình &amp; khóa', 'Telegram &amp; Cảnh báo', 'Tài khoản', 'Tình trạng hệ thống']) assert(html.includes(`>${label}</button>`));
+  for (const [id, content] of [
+    ['general', ['Hiệu ứng', 'Dữ liệu và sao lưu', 'Đăng nhập Telegram bằng CLI']],
+    ['models', ['Kết nối mô hình', 'class="split-grid"', 'Đặt khóa Jev cho phiên này', 'data-form="vision"', 'Ngân sách Jev cho theo dõi dài hạn']],
+    ['telegram', ['data-form="telegram-api"', 'data-form="alerts"']],
+    ['accounts', ['Quản trị tài khoản', 'Nhật ký kiểm toán']],
+    ['system', ['Tình trạng hệ thống', 'Bảo trì định kỳ', 'Nhật ký bảo trì']],
+  ]) {
+    const pane = mediaPane(html, 'settings', id);
+    for (const text of content) assert(pane.includes(text), `${text} belongs to ${id}`);
+    const header = pane.slice(0, pane.indexOf('>') + 1);
+    assert.equal(/\shidden(?:\s|>)/.test(header), id !== 'system');
+    assert.equal(header.includes('data-admin-only'), ['accounts', 'system'].includes(id));
+  }
+  assert(!mediaPane(html, 'settings', 'general').includes('data-form="vision"'));
+  assert(!mediaPane(html, 'settings', 'models').includes('data-form="telegram-api"'));
+  assert.equal((mediaPane(html, 'settings', 'system').match(/<section class="panel">/g) || []).length, 3);
+  assert(healthRequests.filter(req => ['/api/health', '/api/maintenance'].includes(req.url.pathname)).every(req => req.options.signal === signal), 'settings forwards cancellation to both system requests');
+
+  // Real DOM hidden flags, rather than layout geometry, determine keyboard targets.
+  for (const id of settingsTabs) {
+    document.querySelector(`#settings-panel-${id}`).setAttribute('role', 'tabpanel');
+    document.querySelector(`#settings-tab-${id}`).hidden = false;
+  }
+  const adminNodes = ['accounts', 'system'].flatMap(id => [document.querySelector(`#settings-tab-${id}`), document.querySelector(`#settings-panel-${id}`)]);
+  const permissionRoot = { querySelectorAll: selector => selector === '[data-admin-only]' ? adminNodes : [] };
+  function settingsKey(tab, key, expected) {
+    let prevented = false;
+    const target = { dataset: { workspace: 'settings', tab }, closest() { return this; } };
+    client.handleWorkspaceTabKeydown({ target, key, preventDefault() { prevented = true; } });
+    assert(prevented);
+    assert.equal(client.workspaceTab('settings'), expected);
+    assert.equal(document.activeElement, document.querySelector(`#settings-tab-${expected}`));
+  }
+  const beforeTabs = healthRequests.length;
+  const beforeTabRevision = client.state.revision;
+  client.activateWorkspaceTab('settings', 'general');
+  client.applyPermissions(permissionRoot);
+  assert(adminNodes.filter(node => node.getAttribute('role') === 'tabpanel').every(node => node.hidden), 'reapplying admin permissions keeps inactive panels hidden');
+  settingsKey('general', 'ArrowLeft', 'system');
+  client.applyPermissions(permissionRoot);
+  assert.equal(document.querySelector('#settings-panel-system').hidden, false);
+  assert.equal(document.querySelector('#settings-panel-accounts').hidden, true);
+  settingsKey('system', 'Home', 'general');
+  settingsKey('general', 'End', 'system');
+  assert.equal(healthRequests.length, beforeTabs, 'settings tabs never fetch data or run maintenance');
+  assert.equal(client.state.revision, beforeTabRevision, 'settings tabs preserve the current render');
   assert(html.includes('Tình trạng hệ thống') && html.includes('Bảo trì định kỳ') && html.includes('Nhật ký bảo trì'));
   assert(!html.includes(hostile) && html.includes('&lt;script'), 'health messages, codes and logs escape hostile text');
   assert(html.includes('name="backup_enabled" checked'), 'backup checkbox retains its configured state');
   assert(html.includes('name="prune_messages_days" value="30"') && html.includes('min="7"'));
   assert(html.includes('backup_no_passphrase') && html.includes('Mất mật khẩu'));
-  assert(!/on(?:click|submit)=|<script|class="hint"/.test(html), 'essential instructions remain visible and CSP-safe');
+  const systemPanel = mediaPane(html, 'settings', 'system');
+  assert(!/on(?:click|submit)=|<script/.test(html), 'settings and health remain CSP-safe');
+  assert(!systemPanel.includes('class="hint"'), 'essential maintenance instructions remain visible');
   assert(healthRequests.every(req => !req.url.searchParams.has('db')), 'health/policy do not accept a browser-selected DB path');
   const policyForm = form('maintenance-policy', [
     ['prune_job_files_days', ''], ['prune_messages_days', '30'], ['backup_interval_hours', '48'],
@@ -3201,15 +3261,36 @@ console.log('PASS trends SVG, zero states, accessible tables, escaping, search c
   confirmed = previousConfirmed;
   assert(healthRequests.some(req => req.url.pathname === '/api/maintenance/run' && req.options.body === '{}'));
   assert.equal(runButton.disabled, false);
+  const beforeRefresh = healthRequests.filter(req => req.url.pathname === '/api/health').length;
+  await client.healthAction('health-refresh', element());
+  assert.equal(healthRequests.filter(req => req.url.pathname === '/api/health').length, beforeRefresh + 1);
+  assert.equal(client.state.view, 'settings');
+  assert.equal(client.workspaceTab('settings'), 'system', 'maintenance actions and refresh preserve the system tab');
+  assert(healthRequests.every(req => !req.url.searchParams.has('db')), 'health, policy and maintenance actions never send a browser-selected DB');
   client.state.me = { role: 'viewer', username: 'reader' };
   const before = healthRequests.length;
-  html = await client.renderHealth();
+  html = await client.renderSettings();
   assert(html.includes('không đủ quyền') && healthRequests.length === before, 'viewer never requests private health data');
+  assert(!html.includes('data-form="alerts"') && !html.includes('data-form="maintenance-policy"'));
+  assert.equal(client.workspaceTab('settings', new URLSearchParams({ tab: 'system' })), 'general', 'viewer system deep links fall back to a public tab');
+  assert.equal(client.workspaceTab('settings', new URLSearchParams({ analysis: '1' })), 'general', 'settings ignores legacy media analysis parameters');
+  client.applyPermissions(permissionRoot);
+  assert(adminNodes.every(node => node.hidden), 'viewer hides both admin controls and panels');
+  client.activateWorkspaceTab('settings', 'system');
+  assert.equal(client.workspaceTab('settings'), 'general');
+  settingsKey('general', 'ArrowLeft', 'telegram');
+  settingsKey('telegram', 'ArrowRight', 'general');
+  settingsKey('general', 'End', 'telegram');
+  settingsKey('telegram', 'Home', 'general');
+  for (const id of settingsTabs) removedControls.add(`#settings-tab-${id}`);
+  client.handleWorkspaceTabKeydown({ target: { dataset: { workspace: 'settings', tab: 'general' }, closest() { return this; } }, key: 'End', preventDefault() { assert.fail('missing tab controls leave keyboard handling unchanged'); } });
+  for (const id of settingsTabs) removedControls.delete(`#settings-tab-${id}`);
+  assert.equal(healthRequests.length, before, 'viewer tab navigation never requests private data');
   assert(!client.actionAllowed('health') && !client.actionAllowed('maintenance-run') && !client.formAllowed('maintenance-policy'));
-  context.fetch = saved.fetch; client.state.me = saved.me; client.state.view = saved.view;
+  context.fetch = saved.fetch; client.state.me = saved.me; client.state.view = saved.view; client.state.params = saved.params;
   client.state.bootstrap = saved.bootstrap; location.hash = saved.hash;
 }
-console.log('PASS admin health checks, escaped logs, visible policy instructions, typed shared forms, CSRF and maintenance actions');
+console.log('PASS settings tabs, admin visibility, keyboard, health checks, escaped logs, typed shared forms, CSRF and maintenance actions');
 
 
 // Content discovery uses explicit public-quota consent, typed jobs and escaped source leads.
