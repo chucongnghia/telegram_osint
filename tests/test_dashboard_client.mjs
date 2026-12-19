@@ -2718,9 +2718,10 @@ console.log('PASS Telegram edit/delete badges, escaped versions, stale reviews a
   assert.equal(caseRequests.at(-1).url.searchParams.get('status'), 'in_progress');
   client.state.params = new URLSearchParams('id=1');
   const casesDetail = await client.renderCases();
-  assert(casesDetail.includes('Lịch sử hồ sơ') && casesDetail.includes('Xuất gói bằng chứng'));
+  assert(casesDetail.includes('Xuất gói bằng chứng') && !casesDetail.includes('Lịch sử hồ sơ'));
+  assert(casesDetail.includes('id="cases-tab-info"') && casesDetail.includes('id="cases-tab-items"') && casesDetail.includes('id="cases-tab-notes"'));
   assert(casesDetail.includes('Đã chỉnh sửa') && casesDetail.includes('Đã bị xóa trên Telegram'));
-  assert(casesDetail.includes('Dữ liệu gốc đã xóa') && casesDetail.includes('Dữ liệu gốc đã bị xóa'));
+  assert(casesDetail.includes('Dữ liệu gốc đã xóa'));
   assert(!casesDetail.includes(hostile));
   client.state.me = { username: 'viewer', role: 'viewer' };
   const viewerDetail = await client.renderCases();

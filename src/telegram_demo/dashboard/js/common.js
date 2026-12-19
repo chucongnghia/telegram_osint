@@ -92,6 +92,7 @@ export const WORKSPACE_TABS = Object.freeze({
   image: [['library', 'Thư viện ảnh'], ['analyze', 'Phân tích ảnh'], ['results', 'Kết quả đã lưu']],
   video: [['library', 'Thư viện và tải video'], ['analyze', 'Phân tích video'], ['results', 'Kết quả đã lưu']],
   settings: SETTINGS_TABS,
+  cases: [['info', 'Thông tin'], ['items', 'Các mục'], ['notes', 'Ghi chú']],
 });
 export const SOURCE_KINDS = Object.freeze({ user: 'Người dùng', chat: 'Nhóm', channel: 'Kênh', unknown: 'Không rõ' });
 export const DEFAULT_COLLECT_LIMIT = 20;

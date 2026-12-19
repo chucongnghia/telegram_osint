@@ -137,7 +137,7 @@ export async function loadView({ quiet = false } = {}) {
       }
     }
     if (['image', 'video'].includes(state.view)) restoreMediaDrafts();
-    if (WORKSPACE_TABS[state.view]) activateWorkspaceTab(state.view, workspaceTab(state.view), { updateUrl: false, instant: true });
+    if (WORKSPACE_TABS[state.view] && $('.collection-tabs', root)) activateWorkspaceTab(state.view, workspaceTab(state.view), { updateUrl: false, instant: true });
     // Message parts show saved extraction only; opening this list never downloads media.
     if (state.highlightIds?.size) root.querySelector('.row-highlight, .card-highlight')?.scrollIntoView({ block: 'center', behavior: 'smooth' });
     fxTabs(root, quiet || !fxSameView);
