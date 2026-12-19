@@ -109,6 +109,10 @@ class VideoStore:
                 (now(), PIPELINE_VERSION, message_row_id, extraction['media']['path'],
                  extraction['media']['sha256'], status, extraction['artifact_dir'], dumps(options),
                  dumps(extraction), dumps(transcript), dumps(vision), dumps(evidence), error_code))
+            if message_row_id is not None:
+                from . import search_index
+
+                search_index.reindex_message(self.db.conn, message_row_id)
             return cur.lastrowid
 
     def analysis(self, analysis_id):

@@ -38,7 +38,7 @@ class StorageConfig:
     jev: CollectionJev | None
 
 
-SCHEMA_VERSION = 12
+SCHEMA_VERSION = 13
 APPLICATION_ID = 0x54475343  # TGSC; never mistake a Telethon session for app data
 DEFAULT_DB = DATA_DIR / "telegram.sqlite3"
 _config: StorageConfig | None = None
@@ -117,7 +117,8 @@ CREATE TABLE IF NOT EXISTS messages (
     id INTEGER PRIMARY KEY,
     entity_id INTEGER NOT NULL REFERENCES entities(id) ON DELETE CASCADE,
     message_id TEXT NOT NULL, text TEXT NOT NULL DEFAULT '',
-    search_text TEXT NOT NULL DEFAULT '', posted_at TEXT, url TEXT,
+    search_text TEXT NOT NULL DEFAULT '', media_search_text TEXT NOT NULL DEFAULT '',
+    posted_at TEXT, url TEXT,
     collected_at TEXT, record_json TEXT NOT NULL,
     deleted_at TEXT, edited_at TEXT,
     UNIQUE(entity_id, message_id)
@@ -297,7 +298,7 @@ class Database(CasesMixin):
             try:
                 version = self.conn.execute("PRAGMA user_version").fetchone()[0]
                 app_id = self.conn.execute("PRAGMA application_id").fetchone()[0]
-                if version not in (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, SCHEMA_VERSION):
+                if version not in (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, SCHEMA_VERSION):
                     raise ValueError(f"Schema version {version} chưa được hỗ trợ (cần {SCHEMA_VERSION})")
                 if version != 0 and app_id != APPLICATION_ID:
                     raise ValueError("Database không thuộc ứng dụng Telegram scanner")
@@ -337,6 +338,14 @@ class Database(CasesMixin):
             if 0 < version < 11:
                 propagation.backfill(self.conn)
             if version < SCHEMA_VERSION:
+                from . import search_index
+
+                if not self.conn.in_transaction:
+                    self.conn.execute("BEGIN IMMEDIATE")
+                columns = {r[1] for r in self.conn.execute("PRAGMA table_info(messages)")}
+                if "media_search_text" not in columns:
+                    self.conn.execute("ALTER TABLE messages ADD COLUMN media_search_text TEXT NOT NULL DEFAULT ''")
+                search_index.backfill(self.conn)
                 self.conn.execute("CREATE INDEX IF NOT EXISTS idx_messages_deleted ON messages(deleted_at) WHERE deleted_at IS NOT NULL")
                 self._create_message_indexes()
                 self.conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")

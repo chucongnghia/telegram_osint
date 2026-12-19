@@ -94,6 +94,10 @@ class QueriesMixin:
         return {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
 
     @staticmethod
+    def _messages_has_media_search(conn):
+        return any(r[1] == "media_search_text" for r in conn.execute("PRAGMA table_info(messages)"))
+
+    @staticmethod
     def _messages_fts_available(conn):
         from .. import dashboard_service as ds
 
@@ -153,19 +157,26 @@ class QueriesMixin:
         base = base or self._message_select(conn)
         folded = search_text(query)
         where, args = [], []
+        media_search = bool(folded) and self._messages_has_media_search(conn)
         # NUL terminates FTS5's query parser even inside a quoted phrase. Keep
         # controls on the literal substring path, preserving legacy semantics.
         if (len(folded) >= 3 and not any(unicodedata.category(c) == "Cc" for c in folded)
                 and self._messages_fts_available(conn)):
-            where.append("""m.id IN (SELECT rowid FROM messages_fts WHERE messages_fts MATCH ?
-                UNION SELECT id FROM messages WHERE instr(search_text,char(0))>0)""")
+            caption_match = """(m.id IN (SELECT rowid FROM messages_fts WHERE messages_fts MATCH ?
+                UNION SELECT id FROM messages WHERE instr(search_text,char(0))>0)
+                AND instr(m.search_text,?)>0)"""
             # FTS folds some Unicode characters beyond Python's lower() (e.g.
             # final sigma). Check only the indexed candidates for exact parity.
-            where.append("instr(m.search_text,?)>0")
+            where.append(f"({caption_match} OR instr(m.media_search_text,?)>0)" if media_search else caption_match)
             args.extend(['"' + folded.replace('"', '""') + '"', folded])
+            if media_search:
+                args.append(folded)
         elif folded:
-            where.append("instr(m.search_text,?)>0")
+            where.append("(instr(m.search_text,?)>0 OR instr(m.media_search_text,?)>0)"
+                         if media_search else "instr(m.search_text,?)>0")
             args.append(folded)
+            if media_search:
+                args.append(folded)
         username = _text(username, "nguồn", 256).lstrip("@")
         if username:
             where.append("(e.username=? COLLATE NOCASE OR e.title=? COLLATE NOCASE)")

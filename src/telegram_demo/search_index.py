@@ -1,0 +1,43 @@
+"""Dashboard-only media search index, derived from the displayed message parts."""
+from __future__ import annotations
+
+from .message_parts import attach_message_parts
+
+
+def media_text_for(conn, message_row_id, caption="") -> str:
+    # Keep storage's migration hook free of circular imports.
+    from .storage import search_text
+
+    row = {"id": message_row_id, "text": caption}
+    attach_message_parts(conn, [row])
+    chunks = []
+    for part in row.get("parts", []):
+        if part.get("kind") in ("image", "video"):
+            content = part.get("content") or ""
+            if content.strip():
+                chunks.append(search_text(content))
+    return " ".join(chunks).strip()
+
+
+def reindex_message(conn, message_row_id):
+    caption = conn.execute("SELECT text FROM messages WHERE id=?", (message_row_id,)).fetchone()
+    if caption is None:
+        return
+    value = media_text_for(conn, message_row_id, caption[0] or "")
+    conn.execute("UPDATE messages SET media_search_text=? WHERE id=?", (value, message_row_id))
+
+
+def reindex_messages(conn, ids):
+    for mid in ids:
+        reindex_message(conn, mid)
+
+
+def backfill(conn):
+    """Index linked analyses without touching caption search or historical evidence."""
+    tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    ids = set()
+    for table in ("image_analyses", "video_analyses"):
+        if table in tables:
+            ids.update(r[0] for r in conn.execute(
+                f"SELECT DISTINCT message_row_id FROM {table} WHERE message_row_id IS NOT NULL"))
+    reindex_messages(conn, sorted(ids))
