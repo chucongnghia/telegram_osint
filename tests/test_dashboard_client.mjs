@@ -204,6 +204,7 @@ vm.runInContext(source.replace(/^export (?=(?:async )?function|const|let|class)/
     fxLevel, fxSetLevel, fxOn, fxAnimate, fxDone, fxRipple, fxFlip, fxEnter, fxNavPill, fxOpenDialog, fxCloseDialog, fxInstall, fxSkeleton, toast,
     maintenanceForm, healthAction,
     pollJobs, openMessage, contentSearchForm, contentSearchHits, contentSearchError, contentSearchQuota, renderContentSearch, submitContentSearch, contentSearchAction,
+    spreadTelegramLink, spreadOriginMarkup, spreadEdgeActions, spreadOriginsBusy, spreadOriginsNotice,
     renderSpread, spreadFilters, clusterMarkup, spreadTimeline, graphMarkup, spreadAction, spreadForm, spreadGraphLayout, spreadGraphSvg, spreadGraphRows, spreadTableMarkup, mountSpreadGraph, stopSpreadGraph, spreadGraphHighlight,
     renderCases, caseItemMarkup, caseAction, caseForm,
     renderReviews, reviewCards, reviewForm, openReview, saveReview, handleReviewKeydown, rememberReviewer, reviewerName,
@@ -3796,3 +3797,165 @@ console.log('PASS toast stack follows the open modal drawer and returns before i
   if (oldHtml) document.documentElement = oldHtml; else delete document.documentElement;
 }
 console.log('PASS FX3 palette commands/roles/keyboard, radar scopes/levels/cleanup, reveal bookkeeping and spring dialog');
+
+// Forward origins: metadata is read-only until an admin explicitly submits a job.
+{
+  const saved = { view: client.state.view, params: client.state.params, db: client.state.db,
+    spread: client.state.spread, jobs: client.state.jobs, me: client.state.me,
+    accounts: client.state.bootstrap.accounts_enabled, hash: location.hash,
+    jobsFixture: fixtures.jobs, spreadFixture: fixtures.spread, fetch: context.fetch };
+  client.state.bootstrap.accounts_enabled = true;
+  client.state.me = { role: 'admin' };
+  client.state.jobs = [];
+  const publicOrigin = { id: 'public', entity_id: null, label: hostile, username: 'new_origin',
+    collected: false, needs_lookup: false, visibility: 'public', subscribers: 3137, url: 'https://t.me/new_origin' };
+  const unknownOrigin = { id: 'unknown', label: 'Chưa rõ', collected: false, needs_lookup: true, visibility: 'unknown' };
+  const privateOrigin = { id: 'private', label: 'Riêng tư', collected: false, visibility: 'private', subscribers: 0 };
+  const collectedOrigin = { ...publicOrigin, id: 'collected', label: 'Đã lưu', collected: true };
+  const target = { id: 'target', label: 'Nơi đăng lại', collected: true };
+  const graph = { supported: true, nodes: [publicOrigin, unknownOrigin, privateOrigin, collectedOrigin, target],
+    edges: [publicOrigin, unknownOrigin, privateOrigin, collectedOrigin].map((node, i) => ({
+      origin: node.id, target: target.id, count: 4 - i, flagged_share: 0, sample_message_id: i === 0 ? 71 : null,
+      origin_post_url: i === 0 ? 'https://t.me/new_origin/9' : null,
+    })) };
+  const edge = graph.edges[0];
+  const originHtml = client.spreadOriginMarkup(publicOrigin, edge);
+  assert(!originHtml.includes(hostile) && originHtml.includes('&lt;script'));
+  assert(originHtml.includes('href="https://t.me/new_origin" target="_blank" rel="noopener noreferrer">@new_origin</a>'));
+  assert(originHtml.includes('3.137 người theo dõi') && originHtml.includes('Chưa thu thập'));
+  const actionsHtml = client.spreadEdgeActions(publicOrigin, edge);
+  assert(actionsHtml.includes('data-handle="@new_origin"') && actionsHtml.includes('data-label="&quot;&gt;&lt;script'));
+  assert(originHtml.includes('>Bài gốc</a>') && actionsHtml.includes('Thu thập nguồn gốc'));
+  for (const node of [privateOrigin, unknownOrigin, collectedOrigin]) assert.equal(client.spreadEdgeActions(node, {}), '<span class="muted">—</span>');
+  for (const url of ['javascript:alert(1)', 'http://t.me/new_origin', 'https://t.me.evil/new_origin', '//t.me/new_origin', 'https://t.me@evil/new_origin']) {
+    assert.equal(client.spreadTelegramLink(url, hostile), '', `reject ${url}`);
+    const unsafe = client.spreadOriginMarkup({ ...publicOrigin, url }, { ...edge, origin_post_url: url });
+    assert(!unsafe.includes('<a '), 'unsafe source and post URLs never become links');
+  }
+  const escapedLink = client.spreadTelegramLink('https://t.me/new_origin/9?x="<evil>', hostile);
+  assert(!escapedLink.includes('<evil>') && !escapedLink.includes(hostile) && escapedLink.includes('&quot;'));
+  const privateHtml = client.spreadOriginMarkup(privateOrigin, {});
+  assert(privateHtml.includes('Không có username công khai') && privateHtml.includes('0 người theo dõi'));
+  assert(!privateHtml.includes('source-collect') && !privateHtml.includes('<a '));
+  const unknownHtml = client.spreadOriginMarkup(unknownOrigin, {});
+  assert(unknownHtml.includes('Chưa thu thập') && !unknownHtml.includes('Không có username công khai') && !unknownHtml.includes('source-collect'));
+  const collectedHtml = client.spreadOriginMarkup(collectedOrigin, {});
+  assert(collectedHtml.includes('@new_origin') && !collectedHtml.includes('Chưa thu thập') && !collectedHtml.includes('source-collect'));
+  assert.equal(client.spreadOriginMarkup({ label: 'Cũ', username: 'legacy' }, {}), 'Cũ', 'legacy nodes retain their label-only cell');
+  assert.equal(client.spreadOriginsNotice({ nodes: [{ id: 'old', label: 'Cũ' }], edges: [{ origin: 'old', target: 'old' }] }), '');
+  const table = client.spreadTableMarkup(graph);
+  assert(table.includes('<th scope="col">Thao tác</th>') && !table.includes('data-key="actions"'));
+  assert(table.includes('data-action="content-search-open" data-id="71"') && table.includes('Tìm nơi khác có tin này'));
+  assert(table.includes('<td><span class="muted">—</span></td>'));
+  const svg = client.spreadGraphSvg(client.spreadGraphLayout(graph, 390));
+  assert.equal((svg.match(/spread-network-uncollected/g) || []).length, 3);
+  assert(svg.includes('chưa thu thập</title>') && /aria-label="[^"]*chưa thu thập/.test(svg));
+  assert(styles.includes('.spread-network-uncollected circle { stroke-dasharray: 4 3; fill: var(--md-surface); }'));
+  const notice = client.spreadOriginsNotice(graph);
+  assert(notice.includes('1 nguồn gốc chưa thu thập, chưa rõ có công khai hay không.'));
+  assert(notice.includes('Tìm thông tin nguồn gốc') && notice.includes('Chỉ đọc thông tin, không tham gia kênh nào.'));
+  for (const role of ['viewer', 'reviewer']) {
+    client.state.me = { role };
+    assert(!client.actionAllowed('spread-resolve-origins'));
+    const html = client.graphMarkup(graph);
+    for (const action of ['spread-resolve-origins', 'source-collect', 'content-search-open']) assert(!html.includes(`data-action="${action}"`));
+    assert(html.includes('Chưa thu thập') && html.includes('1 nguồn gốc'));
+  }
+  client.state.me = { role: 'admin' };
+  for (const status of ['queued', 'running', 'cancelling']) {
+    client.state.jobs = [{ id: 'busy', kind: 'forward_origins', status, params: { db: client.state.db } }];
+    assert(client.spreadOriginsBusy());
+    assert(client.spreadOriginsNotice(graph).includes('Đang tìm thông tin nguồn gốc…'));
+    assert(!client.spreadOriginsNotice(graph).includes('data-action="spread-resolve-origins"'));
+  }
+  for (const job of [{ kind: 'forward_origins', status: 'succeeded', params: { db: client.state.db } },
+    { kind: 'forward_origins', status: 'running', params: { db: 'another.db' } },
+    { kind: 'content_search', status: 'running', params: { db: client.state.db } }]) {
+    client.state.jobs = [job];
+    assert(!client.spreadOriginsBusy());
+  }
+  client.state.view = 'spread'; client.state.params = new URLSearchParams('view=graph&min_count=2');
+  fixtures.spread = graph;
+  await client.renderSpread();
+  client.state.jobs = [];
+  context.fetch = async (url, options = {}) => {
+    const response = await saved.fetch(url, options);
+    if (options.method === 'POST' && JSON.parse(options.body).kind === 'forward_origins') {
+      return { ...response, json: async () => ({ job: { id: 'origins-job', kind: 'forward_origins', status: 'queued', params: { db: client.state.db } } }) };
+    }
+    return response;
+  };
+  const start = requests.length;
+  await client.spreadAction('spread-resolve-origins', { dataset: {} });
+  const post = requests.slice(start).find(request => request.options.method === 'POST');
+  assert.deepEqual(JSON.parse(post.options.body), { kind: 'forward_origins', db: client.state.db, params: {} });
+  assert(nodes.get('#spread-origins-notice').innerHTML.includes('Đang tìm thông tin nguồn gốc…'));
+  const busyStart = requests.length;
+  await client.spreadAction('spread-resolve-origins', { dataset: {} });
+  assert.equal(requests.length, busyStart, 'busy origin lookup cannot submit again');
+  client.state.jobs = []; client.state.me = { role: 'viewer' };
+  await client.spreadAction('spread-resolve-origins', { dataset: {} });
+  assert.equal(requests.length, busyStart, 'non-admin cannot post lookup programmatically');
+  client.state.me = { role: 'admin' };
+  context.fetch = saved.fetch;
+
+  // Exercise the actual existing source dialog and submit flow with no entity ID.
+  const collect = { dataset: { action: 'source-collect', handle: '@new_origin', label: publicOrigin.label }, tagName: 'BUTTON' };
+  collect.closest = selector => selector === '[data-action]' ? collect : null;
+  await client.handleAction({ target: collect });
+  const collectStart = requests.length;
+  await submit(form('collect-source', [['limit', '20']]));
+  const collectPost = requests.slice(collectStart).find(request => request.options.method === 'POST');
+  assert.equal(JSON.parse(collectPost.options.body).params.channels, '@new_origin', 'uncollected source handle reaches collection without an entity lookup');
+  assert.equal(JSON.parse(collectPost.options.body).kind, 'collect');
+
+  client.state.expandedJobs.clear();
+  for (const [view, params, db, status, expected] of [
+    ['spread', 'view=graph&min_count=2', saved.db, 'succeeded', 1],
+    ['spread', 'view=graph&min_count=2', saved.db, 'failed', 1],
+    ['spread', 'view=search', saved.db, 'succeeded', 0],
+    ['spread', 'view=clusters', saved.db, 'succeeded', 0],
+    ['messages', '', saved.db, 'succeeded', 0],
+    ['spread', 'view=graph', 'another.db', 'succeeded', 0],
+  ]) {
+    client.state.db = db; client.state.view = view; client.state.params = new URLSearchParams(params);
+    location.hash = `#${view}?${params}`;
+    if (view === 'spread' && params.includes('graph')) {
+      await client.renderSpread();
+      client.state.spread.sort = 'origin'; client.state.spread.descending = false; client.state.spread.selectedNode = 'public';
+    }
+    const job = { id: 'completion', kind: 'forward_origins', status: 'running', params: { db: saved.db } };
+    client.state.jobs = [job]; fixtures.jobs = { items: [{ ...job, status }] };
+    const before = requests.length;
+    const revision = client.state.revision;
+    await client.pollJobs();
+    const reads = requests.slice(before).filter(request => request.url.pathname === '/api/spread/graph');
+    assert.equal(reads.length, expected, `completion refresh for ${view}/${params}/${db}/${status}`);
+    assert.equal(client.state.revision, revision + expected, 'lookup completion never renders another view');
+    if (expected) {
+      assert.equal(reads[0].url.searchParams.get('min_count'), '2');
+      assert.equal(client.state.spread.sort, 'origin');
+      assert.equal(client.state.spread.descending, false);
+      assert.equal(client.state.spread.selectedNode, 'public');
+      const toast = nodes.get('#toast').children.at(-1);
+      assert(toast.children.some(child => child.textContent.includes('Tìm thông tin nguồn gốc chuyển tiếp')));
+    }
+    const after = requests.length;
+    await client.pollJobs();
+    assert.equal(requests.slice(after).filter(request => request.url.pathname === '/api/spread/graph').length, 0, 'completion refresh happens once');
+  }
+  client.state.db = saved.db; client.state.view = 'spread'; client.state.params = new URLSearchParams('view=graph&min_count=2');
+  await client.renderSpread();
+  client.state.spread.selectedNode = 'telegram:channel:1';
+  assert(!(await client.renderSpread()).includes('Đang lọc:'), 'a filter on a node id that no longer exists is dropped');
+  assert.equal(client.state.spread.selectedNode, null);
+  assert.deepEqual(JSON.parse(JSON.stringify(client.jobResultTarget({ kind: 'forward_origins' }))), {
+    view: 'spread', params: { view: 'graph' }, label: 'Xem đồ thị chuyển tiếp',
+  });
+  client.stopPoll();
+  Object.assign(client.state, { view: saved.view, params: saved.params, db: saved.db, spread: saved.spread, jobs: saved.jobs, me: saved.me });
+  client.state.bootstrap.accounts_enabled = saved.accounts;
+  location.hash = saved.hash;
+  fixtures.jobs = saved.jobsFixture; fixtures.spread = saved.spreadFixture;
+}
+console.log('PASS forward origins metadata, safe links, roles, collection, job posting/busy and graph-only completion refresh');

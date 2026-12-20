@@ -25,6 +25,8 @@ export function jobResultTarget(job) {
       if (params.query) filters.query = params.query;
       return { view: 'messages', params: filters, label: 'Xem kết quả phân loại' };
     }
+    case 'forward_origins':
+      return { view: 'spread', params: { view: 'graph' }, label: 'Xem đồ thị chuyển tiếp' };
     case 'content_search':
       return { view: 'spread', params: { view: 'search', message: params.message_id }, label: 'Xem nơi có cùng tin' };
     case 'author_messages':
@@ -225,7 +227,11 @@ export async function pollJobs() {
   try {
     const data = await api('jobs', { db: false });
     const previousSearchJobs = new Set(state.jobs.filter(job => job.kind === 'content_search' && activeJob(job)).map(job => String(job.id)));
+    const previousActive = new Set(state.jobs.filter(activeJob).map(job => String(job.id)));
     const finished = updateJobs(list(data.items));
+    // Origin metadata only affects the graph in its own database. The usual
+    // refresh below handles completion once without navigating or clearing filters.
+    const finishedJobs = state.jobs.filter(job => previousActive.has(String(job.id)) && !activeJob(job));
     for (const job of state.jobs.filter(job => previousSearchJobs.has(String(job.id)) && !activeJob(job))) await contentSearchFinishedToast(job);
     if (state.contentSearchJob) {
       const context = state.contentSearchJob;
@@ -287,7 +293,8 @@ export async function pollJobs() {
       $('#view-root').innerHTML = jobsMarkup();
       fxJobEffects($('#view-root'));
       if (focusAction) $$('[data-action]', $('#view-root')).find((node) => node.dataset.action === focusAction && node.dataset.id === focusId)?.focus({ preventScroll: true });
-    } else if (finished && revision === state.revision && ['overview', 'messages', 'sources', 'video', 'image', 'profiles', 'spread'].includes(state.view)) {
+    } else if (revision === state.revision && finishedJobs.some(job => job.kind !== 'forward_origins'
+      || (job.params?.db === state.db && state.view === 'spread' && state.params.get('view') === 'graph')) && ['overview', 'messages', 'sources', 'video', 'image', 'profiles', 'spread'].includes(state.view)) {
       await loadView({ quiet: true });
     }
   } catch (error) { toast(`Không cập nhật được tác vụ: ${error.message}`, true); }

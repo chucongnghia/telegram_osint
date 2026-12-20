@@ -1050,6 +1050,7 @@ body { letter-spacing: 0; }
 .spread-network-node { cursor: pointer; transform-box: fill-box; transform-origin: center; outline: none; }
 .spread-network-node circle { fill: #fff; stroke: var(--md-primary); stroke-width: 2; }
 .spread-network-origin circle { fill: var(--md-primary); }
+.spread-network-uncollected circle { stroke-dasharray: 4 3; fill: var(--md-surface); }
 .spread-network-node text { fill: var(--md-ink); font-size: 12px; paint-order: stroke; stroke: var(--md-surface); stroke-width: 4px; stroke-linejoin: round; }
 .spread-network-node:focus-visible circle, .spread-network-node[aria-pressed=true] circle { stroke-width: 4; stroke: var(--md-warning); }
 .spread-network-node.is-hot circle { stroke-width: 3; }
@@ -1061,6 +1062,12 @@ html[data-fx=full] .spread-network-edge { stroke-dasharray: 8 6; animation: spre
 .spread-network-filter { margin-top: 16px; }
 .spread-edge-table caption { text-align: left; padding: 16px 0; color: var(--md-ink); }
 .spread-edge-table td { overflow-wrap: anywhere; }
+.spread-edge-table tbody td { padding: 12px 8px; border-top: 1px solid var(--line); }
+.spread-edge-table td:first-child { min-width: 200px; }
+.spread-origin-details { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin-top: 6px; }
+.spread-edge-actions { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; }
+.spread-edge-actions .btn { padding-inline: 12px; white-space: nowrap; }
+#spread-origins-notice > * { margin: 0 0 8px; }
 /* Trends reuse the Material palette and the overview's dependency-free SVG. */
 .trends-chart { width: 100%; min-width: 560px; max-height: 360px; font: 12px system-ui, sans-serif; color: var(--md-ink); }
 .trends-chart text { fill: currentColor; }

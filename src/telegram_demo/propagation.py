@@ -26,6 +26,33 @@ CREATE INDEX IF NOT EXISTS idx_fingerprints_exact ON message_fingerprints(exact_
 """
 MASK = (1 << 64) - 1
 SOURCE_SQL = "e.peer_type IN ('channel','chat') AND lower(COALESCE(e.kind,'')) NOT IN ('user','bot')"
+CHAT_TYPES = ('Channel', 'ChannelForbidden', 'Chat', 'ChatForbidden')
+PUBLIC_USERNAME = re.compile(r'^[A-Za-z][A-Za-z0-9_]{3,31}$')
+
+
+def public_username(chat):
+    if type(chat).__name__ not in CHAT_TYPES:
+        return ''
+    username = getattr(chat, 'username', None)
+    if not username:
+        username = next((getattr(item, 'username', None) for item in
+                         (getattr(chat, 'usernames', None) or [])
+                         if getattr(item, 'active', False) and getattr(item, 'username', None)), '')
+    return str(username or '').lstrip('@')
+
+
+def entity_metadata_sql():
+    """Shared lookup eligibility, collection and latest discovery metadata."""
+    from .storage import COLLECTED_SOURCE_SQL
+    return f'''latest_search AS (
+        SELECT entity_id,MAX(run_id) AS run_id FROM search_results GROUP BY entity_id
+    ), entity_metadata AS (
+        SELECT e.*, {COLLECTED_SOURCE_SQL} AS collected,
+            (NULLIF(trim(e.username),'') IS NULL AND NOT {COLLECTED_SOURCE_SQL}
+             AND s.entity_id IS NULL) AS needs_lookup, s.result_json AS latest_result
+        FROM entities e LEFT JOIN latest_search l ON l.entity_id=e.id
+        LEFT JOIN search_results s ON s.entity_id=l.entity_id AND s.run_id=l.run_id
+    )'''
 
 
 def forward_fields(message):
@@ -50,6 +77,9 @@ def forward_fields(message):
         tid = getattr(chat, 'id', None)
     if kind and type(tid) is int:
         result['forwarded_from_peer'] = {'peer_type': kind, 'telegram_id': tid}
+        username = public_username(chat)
+        if username and getattr(chat, 'id', None) == tid:
+            result['forwarded_from_username'] = username
     post = getattr(header, 'channel_post', None)
     if post is None:
         post = getattr(forward, 'channel_post', None)
@@ -177,33 +207,81 @@ def forward_graph(conn, since=None, until=None, min_count=1):
     if not result['supported']:
         return result
     select, args = _select(conn)
-    rows = conn.execute(select.replace(' FROM messages m', ''',f.origin_peer_type,f.origin_telegram_id,
-        f.origin_message_id,o.id AS origin_id,o.username AS origin_username,o.title AS origin_title
-        FROM messages m''', 1) + ''' JOIN message_forwards f ON f.message_row_id=m.id
-        LEFT JOIN entities o ON o.namespace=e.namespace AND o.peer_type=f.origin_peer_type
+    rows = [dict(row) for row in conn.execute('WITH ' + entity_metadata_sql() + ' ' +
+        select.replace(' FROM messages m', """,f.origin_peer_type,f.origin_telegram_id,
+        f.origin_message_id,o.id AS origin_id,o.username AS origin_username,o.title AS origin_title,
+        o.collected AS origin_collected,o.needs_lookup AS origin_needs_lookup,
+        o.latest_result AS origin_result,t.latest_result AS target_result,
+        CASE WHEN NULLIF(o.title,'') IS NULL AND NULLIF(o.username,'') IS NULL
+             THEN m.record_json END AS origin_record
+        FROM messages m""", 1) + """ JOIN message_forwards f ON f.message_row_id=m.id
+        LEFT JOIN entity_metadata o ON o.namespace=e.namespace AND o.peer_type=f.origin_peer_type
         AND o.telegram_id=CAST(f.origin_telegram_id AS TEXT)
         AND lower(COALESCE(o.kind,'')) NOT IN ('user','bot')
-        WHERE ''' + SOURCE_SQL + window + ' ORDER BY julianday(m.posted_at),m.id', [*args, *dates])
-    nodes, edges = {}, {}
-    for raw in rows:
-        row = dict(raw)
-        origin = (f"source:{row['origin_id']}" if row['origin_id'] else
-                  f"{row['namespace']}:{row['origin_peer_type']}:{row['origin_telegram_id']}")
-        target = f"source:{row['entity_id']}"
-        nodes[origin] = {'id': origin, 'entity_id': row['origin_id'], 'peer_type': row['origin_peer_type'],
-                         'telegram_id': row['origin_telegram_id'], 'username': row['origin_username'],
-                         'label': row['origin_title'] or row['origin_username'] or
-                         f"{row['origin_peer_type']}:{row['origin_telegram_id']}"}
-        nodes[target] = {'id': target, 'entity_id': row['entity_id'], 'peer_type': row['peer_type'],
-                         'telegram_id': row['telegram_id'], 'username': row['username'], 'label': _source(row)['label']}
+        JOIN entity_metadata t ON t.id=e.id
+        WHERE """ + SOURCE_SQL + window + ' ORDER BY julianday(m.posted_at),m.id', [*args, *dates])]
+    nodes, edges, fallbacks = {}, {}, {}
+    def origin_key(row):
+        return (f"source:{row['origin_id']}" if row['origin_id'] else
+                f"{row['namespace']}:{row['origin_peer_type']}:{row['origin_telegram_id']}")
+    # Only unresolved origins need record parsing. Newest nonempty values win.
+    for row in reversed(rows):
+        if row['origin_record'] is None:
+            continue
+        fallback = fallbacks.setdefault(origin_key(row), {})
+        if fallback.get('label') and fallback.get('username'):
+            continue
+        try:
+            record = json.loads(row['origin_record'])
+        except (ValueError, TypeError):
+            continue
+        if not isinstance(record, dict):
+            continue
+        label, username = record.get('forwarded_from'), record.get('forwarded_from_username')
+        if isinstance(label, str) and label.strip() and label.strip() != 'nguồn ẩn':
+            fallback.setdefault('label', label.strip())
+        if isinstance(username, str) and PUBLIC_USERNAME.fullmatch(username):
+            fallback.setdefault('username', username)
+    def metadata(node, encoded, collected, needs_lookup):
+        try:
+            latest = json.loads(encoded)
+        except (ValueError, TypeError):
+            latest = {}
+        latest = latest if isinstance(latest, dict) else {}
+        username = node['username'] or ''
+        node.update(collected=bool(collected), needs_lookup=bool(needs_lookup),
+                    visibility='public' if username else 'private' if latest.get('public') is False else 'unknown',
+                    subscribers=latest.get('subscribers'),
+                    url='https://t.me/' + username if PUBLIC_USERNAME.fullmatch(username) else '')
+        return node
+    for row in rows:
+        origin, target = origin_key(row), f"source:{row['entity_id']}"
+        if origin not in nodes:
+            fallback = fallbacks.get(origin, {})
+            username = row['origin_username'] or fallback.get('username')
+            nodes[origin] = metadata({'id': origin, 'entity_id': row['origin_id'],
+                'peer_type': row['origin_peer_type'], 'telegram_id': row['origin_telegram_id'],
+                'username': username, 'label': row['origin_title'] or fallback.get('label') or username or
+                f"{row['origin_peer_type']}:{row['origin_telegram_id']}"}, row['origin_result'],
+                row['origin_collected'], row['origin_id'] is None or row['origin_needs_lookup'])
+        if target not in nodes:
+            nodes[target] = metadata({'id': target, 'entity_id': row['entity_id'], 'peer_type': row['peer_type'],
+                'telegram_id': row['telegram_id'], 'username': row['username'], 'label': _source(row)['label']},
+                row['target_result'], True, False)
+        nodes[target].update(collected=True, needs_lookup=False)
         edge = edges.setdefault((origin, target), {'origin': origin, 'target': target, 'count': 0,
-            'flagged_count': 0, 'first_at': row['posted_at'], 'last_at': row['posted_at']})
+            'flagged_count': 0, 'first_at': row['posted_at'], 'last_at': row['posted_at'],
+            'origin_post_url': '', 'sample_message_id': None})
         edge['count'] += 1
         edge['flagged_count'] += int(row['flagged'])
         if edge['first_at'] is None:
             edge['first_at'] = row['posted_at']
         if row['posted_at'] is not None:
             edge['last_at'] = row['posted_at']
+        if row['origin_message_id'] and nodes[origin]['url']:
+            edge['origin_post_url'] = f"{nodes[origin]['url']}/{row['origin_message_id']}"
+        if (row['text'] or '').strip():
+            edge['sample_message_id'] = row['id']
     result['edges'] = sorted((dict(edge, flagged_share=edge['flagged_count']/edge['count'])
                               for edge in edges.values() if edge['count'] >= min_count),
                              key=lambda edge: (-edge['count'], edge['origin'], edge['target']))

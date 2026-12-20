@@ -1,7 +1,8 @@
 import { fxAnimate, fxDone, fxEase, fxOn, fxOpenDialog } from './fx.js';
 import { renderContentSearch } from './content_search.js';
-import { $, badge, button, canReview, check, date, empty, esc, field, list, number, panel, selectOptions, state, textInput } from './common.js';
+import { $, badge, button, canAdmin, canReview, check, date, empty, esc, field, list, number, panel, selectOptions, state, textInput, toast } from './common.js';
 import { api } from './api.js';
+import { postJob, schedulePoll } from './jobs.js';
 import { navigate } from '../app.js';
 
 // 295.4 → "4 giờ 55 phút"; dưới 1 phút → "dưới 1 phút".
@@ -60,8 +61,8 @@ export function spreadGraphLayout(data, width = 800, height = 360) {
   const allEdges = list(data.edges);
   const edges = spreadGraphShownEdges(data);
   const shownIds = new Set(edges.flatMap(edge => [String(edge.origin), String(edge.target)]));
-  const labels = new Map(list(data.nodes).map(node => [String(node.id), node.label]));
-  const nodes = [...shownIds].sort(compare).map(id => ({ id, label: String(labels.get(id) ?? id), incoming: 0, outgoing: 0, layer: 0 }));
+  const metadata = new Map(list(data.nodes).map(node => [String(node.id), node]));
+  const nodes = [...shownIds].sort(compare).map(id => ({ id, collected: metadata.get(id)?.collected, label: String(metadata.get(id)?.label ?? id), incoming: 0, outgoing: 0, layer: 0 }));
   const byId = new Map(nodes.map(node => [node.id, node]));
   allEdges.forEach(edge => {
     const count = Math.max(0, Number(edge.count) || 0);
@@ -153,14 +154,55 @@ export function spreadGraphSvg(layout) {
     return `<path class="spread-network-edge" data-origin="${esc(a.id)}" data-target="${esc(b.id)}" d="${path}" stroke-width="${1 + 4 * Math.sqrt(Math.max(0, Number(edge.count) || 0) / maxCount)}" style="--spread-flagged:${share * 100}%" marker-end="url(#spread-arrow)"><title>${esc(a.label)} → ${esc(b.label)}: ${number(edge.count)} tin; ${number(share * 100)}% cần duyệt; đầu tiên: ${esc(date(edge.first_at))}; cuối cùng: ${esc(date(edge.last_at))}</title></path>`;
   }).join('');
   const circles = layout.nodes.map(node => {
-    return `<g class="spread-network-node${node.origin ? ' spread-network-origin' : ''}" data-action="spread-node" data-node="${esc(node.id)}" data-layer="${node.layer}" tabindex="0" role="button" aria-pressed="false" aria-label="${esc(node.label)}: ${number(node.outgoing)} tin chuyển tiếp đi, ${number(node.incoming)} tin nhận"><title>${esc(node.label)}</title><circle cx="${node.x}" cy="${node.y}" r="${node.radius}"/><text x="${node.x}" y="${node.y + node.radius + 13}" text-anchor="middle" data-label-width="${node.labelWidth}">${esc(node.shortLabel)}</text></g>`;
+    const uncollected = node.collected === false;
+    const label = node.label + (uncollected ? ' · chưa thu thập' : '');
+    return `<g class="spread-network-node${node.origin ? ' spread-network-origin' : ''}${uncollected ? ' spread-network-uncollected' : ''}" data-action="spread-node" data-node="${esc(node.id)}" data-layer="${node.layer}" tabindex="0" role="button" aria-pressed="false" aria-label="${esc(label)}: ${number(node.outgoing)} tin chuyển tiếp đi, ${number(node.incoming)} tin nhận"><title>${esc(label)}</title><circle cx="${node.x}" cy="${node.y}" r="${node.radius}"/><text x="${node.x}" y="${node.y + node.radius + 13}" text-anchor="middle" data-label-width="${node.labelWidth}">${esc(node.shortLabel)}</text></g>`;
   }).join('');
   return `<svg class="spread-graph" width="${layout.width}" height="${layout.height}" viewBox="0 0 ${layout.width} ${layout.height}" role="group" aria-labelledby="spread-graph-title"><title id="spread-graph-title">Chuyển tiếp từ nguồn gốc đến nguồn đăng lại; mũi tên chỉ hướng. Chọn một nguồn để lọc bảng.</title><defs><marker id="spread-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" markerUnits="userSpaceOnUse" orient="auto"><path d="M 0 0 L 10 5 L 0 10 z"/></marker></defs><g class="spread-edges">${lines}</g><g class="spread-nodes">${circles}</g></svg>`;
 }
 export function spreadGraphRows(data, selectedNode = null) {
   return list(data.edges).filter(edge => selectedNode === null || String(edge.origin) === selectedNode || String(edge.target) === selectedNode);
 }
+// Only Telegram HTTPS links from graph metadata may become external links.
+export function spreadTelegramLink(url, label) {
+  return typeof url === 'string' && /^https:\/\/t\.me\/[^\s]*$/u.test(url)
+    ? `<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(label)}</a>` : '';
+}
+export function spreadOriginMarkup(node, edge) {
+  if (!node) return esc(node?.label);
+  const details = [];
+  const username = String(node.username || '').replace(/^@/, '');
+  if (node.visibility === 'public' && username) {
+    details.push(spreadTelegramLink(node.url, `@${username}`) || esc(`@${username}`));
+  }
+  if (node.subscribers !== undefined && node.subscribers !== null) details.push(`${number(node.subscribers)} người theo dõi`);
+  if (node.collected === false) details.push(badge('Chưa thu thập'));
+  if (node.visibility === 'private') details.push('<span class="muted">Không có username công khai</span>');
+  const post = spreadTelegramLink(edge.origin_post_url, 'Bài gốc');
+  if (post) details.push(post);
+  return esc(node.label) + (details.length ? `<div class="spread-origin-details">${details.join('')}</div>` : '');
+}
+export function spreadEdgeActions(node, edge) {
+  const username = String(node?.username || '').replace(/^@/, '');
+  const actions = [
+    node?.collected === false && node.visibility === 'public' && username
+      ? button('Thu thập nguồn gốc', 'source-collect', `data-handle="${esc('@' + username)}" data-label="${esc(node.label)}"`) : '',
+    edge.sample_message_id != null ? button('Tìm nơi khác có tin này', 'content-search-open', `data-id="${esc(edge.sample_message_id)}"`) : '',
+  ].join('');
+  return actions ? `<div class="spread-edge-actions">${actions}</div>` : '<span class="muted">—</span>';
+}
+export function spreadOriginsBusy() {
+  return state.jobs.find(job => job.kind === 'forward_origins' && job.params?.db === state.db && ['queued', 'running', 'cancelling'].includes(job.status));
+}
+export function spreadOriginsNotice(data) {
+  const origins = new Set(spreadGraphShownEdges(data).map(edge => String(edge.origin)));
+  const count = list(data.nodes).filter(node => origins.has(String(node.id)) && node.needs_lookup).length;
+  if (!count) return '';
+  const action = spreadOriginsBusy() ? '<p class="muted" role="status">Đang tìm thông tin nguồn gốc…</p>' : button('Tìm thông tin nguồn gốc', 'spread-resolve-origins');
+  return `<p>${number(count)} nguồn gốc chưa thu thập, chưa rõ có công khai hay không.</p>${action}<p class="muted">Chỉ đọc thông tin, không tham gia kênh nào.</p>`;
+}
 export function spreadTableMarkup(data, sort = 'count', descending = true, selectedNode = null) {
+  const nodes = new Map(list(data.nodes).map(node => [node.id, node]));
   const labels = new Map(list(data.nodes).map(node => [node.id, node.label]));
   const key = ['origin', 'target', 'count', 'flagged_share', 'first_at', 'last_at'].includes(sort) ? sort : 'count';
   const ordered = spreadGraphRows(data, selectedNode).sort((a, b) => {
@@ -170,11 +212,11 @@ export function spreadTableMarkup(data, sort = 'count', descending = true, selec
   });
   const headers = [['origin', 'Nguồn gốc'], ['target', 'Nguồn chuyển tiếp'], ['count', 'Số tin'], ['flagged_share', 'Tỷ lệ cần duyệt'], ['first_at', 'Đầu tiên'], ['last_at', 'Cuối cùng']].map(([name, label]) => `<th scope="col"${name === key ? ` aria-sort="${descending ? 'descending' : 'ascending'}"` : ''}>${button(label, 'spread-sort', `data-key="${name}"`)}</th>`).join('');
   const filter = selectedNode === null ? '' : `<div class="quick-actions spread-network-filter"><span role="status">Đang lọc: ${esc(list(data.nodes).find(node => String(node.id) === selectedNode)?.label ?? selectedNode)}</span>${button('Bỏ lọc', 'spread-clear-filter')}</div>`;
-  return `${filter}<div class="table-scroll"><table class="spread-edge-table"><caption>Chuyển tiếp giữa nguồn — dùng tiêu đề cột để sắp xếp</caption><thead><tr>${headers}</tr></thead><tbody>${ordered.map(edge => `<tr><td>${esc(labels.get(edge.origin))}</td><td>${esc(labels.get(edge.target))}</td><td>${number(edge.count)}</td><td>${number(edge.flagged_share*100)}%</td><td>${esc(date(edge.first_at))}</td><td>${esc(date(edge.last_at))}</td></tr>`).join('')}</tbody></table></div>`;
+  return `${filter}<div class="table-scroll"><table class="spread-edge-table"><caption>Chuyển tiếp giữa nguồn — dùng tiêu đề cột để sắp xếp</caption><thead><tr>${headers}<th scope="col">Thao tác</th></tr></thead><tbody>${ordered.map(edge => `<tr><td>${spreadOriginMarkup(nodes.get(edge.origin), edge)}</td><td>${esc(labels.get(edge.target))}</td><td>${number(edge.count)}</td><td>${number(edge.flagged_share*100)}%</td><td>${esc(date(edge.first_at))}</td><td>${esc(date(edge.last_at))}</td><td>${spreadEdgeActions(nodes.get(edge.origin), edge)}</td></tr>`).join('')}</tbody></table></div>`;
 }
-export function graphMarkup(data, sort = 'count', descending = true) {
+export function graphMarkup(data, sort = 'count', descending = true, selectedNode = null) {
   const layout = spreadGraphLayout(data);
-  return `${layout.note ? `<p class="muted">${esc(layout.note)}</p>` : ''}<div id="spread-network" class="spread-network">${spreadGraphSvg(layout)}</div><div id="spread-table-results">${spreadTableMarkup(data, sort, descending)}</div>`;
+  return `<div id="spread-origins-notice">${spreadOriginsNotice(data)}</div>${layout.note ? `<p class="muted">${esc(layout.note)}</p>` : ''}<div id="spread-network" class="spread-network">${spreadGraphSvg(layout)}</div><div id="spread-table-results">${spreadTableMarkup(data, sort, descending, selectedNode)}</div>`;
 }
 
 let spreadGraphMount = null;
@@ -261,15 +303,29 @@ export async function renderSpread(signal) {
   const keys = view === 'operators' ? ['since', 'until', 'min_sources', 'include_posts', 'limit'] : view === 'graph' ? ['since', 'until', 'min_count'] : ['since', 'until', 'min_sources', 'max_hamming', 'limit'];
   for (const key of keys) if (state.params.get(key)) params.set(key, state.params.get(key));
   const data = await api(`spread/${view}?${params}`, { signal });
-  if (!signal?.aborted && db === state.db) state.spread = { db, view, data, sort: 'count', descending: true, selectedNode: null };
-  const content = !data.supported ? '<p class="muted">Database chưa hỗ trợ lan truyền. Nâng cấp bằng CLI thu thập hoặc db stats trước khi xem.</p>' : view === 'operators' ? operatorsMarkup(data) : view === 'clusters' ? list(data.clusters).map(clusterMarkup).join('') || empty('Chưa có cụm', 'Cần ít nhất hai nguồn trong khoảng thời gian đã chọn.') : list(data.edges).length ? graphMarkup(data) : empty('Chưa có chuyển tiếp', 'Chỉ thống kê nguồn gốc là kênh/nhóm đã ghi nhận.');
+  const previous = state.spread;
+  const kept = previous?.db === db && previous.view === view && previous.filters === String(params) ? previous : {};
+  // A resolved origin gets a new node id; a filter on the old id would show an empty table.
+  const selectedNode = kept.selectedNode != null && spreadGraphRows(data, kept.selectedNode).length ? kept.selectedNode : null;
+  const current = { db, view, data, filters: String(params), sort: kept.sort ?? 'count', descending: kept.descending ?? true, selectedNode };
+  if (!signal?.aborted && db === state.db) state.spread = current;
+  const content = !data.supported ? '<p class="muted">Database chưa hỗ trợ lan truyền. Nâng cấp bằng CLI thu thập hoặc db stats trước khi xem.</p>' : view === 'operators' ? operatorsMarkup(data) : view === 'clusters' ? list(data.clusters).map(clusterMarkup).join('') || empty('Chưa có cụm', 'Cần ít nhất hai nguồn trong khoảng thời gian đã chọn.') : list(data.edges).length ? graphMarkup(data, current.sort, current.descending, current.selectedNode) : empty('Chưa có chuyển tiếp', 'Chỉ thống kê nguồn gốc là kênh/nhóm đã ghi nhận.');
   return `<div class="section-stack">${panel('Phạm vi lan truyền', 'Chỉ phân tích nguồn kênh/nhóm; không tổng hợp theo tác giả.', spreadFilters(view))}${panel(view === 'operators' ? 'Chung người vận hành' : view === 'graph' ? 'Đồ thị chuyển tiếp' : 'Cụm nội dung tương tự', '', `<div id="spread-results">${content}</div>`)}</div>`;
 }
 export async function spreadAction(action, target) {
   if (!action.startsWith('spread-')) return false;
   const current = state.spread;
   if (!current || current.db !== state.db || state.view !== 'spread') return true;
-  if (action === 'spread-sort' && current.view === 'graph') {
+  if (action === 'spread-resolve-origins' && current.view === 'graph' && state.params.get('view') === 'graph') {
+    if (!canAdmin() || spreadOriginsBusy()) return true;
+    await postJob('forward_origins', {});
+    toast('Đã tiếp nhận tác vụ tìm thông tin nguồn gốc.');
+    schedulePoll();
+    if (state.spread === current && state.db === current.db && state.view === 'spread' && state.params.get('view') === 'graph') {
+      const notice = $('#spread-origins-notice');
+      if (notice) notice.innerHTML = spreadOriginsNotice(current.data);
+    }
+  } else if (action === 'spread-sort' && current.view === 'graph') {
     current.descending = current.sort === target.dataset.key ? !current.descending : false;
     current.sort = target.dataset.key;
     const table = $('#spread-table-results');

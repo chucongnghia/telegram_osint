@@ -455,12 +455,16 @@ class QueriesMixin:
             return {"items": [], "total": 0, "run_id": None}
         query = ("SELECT s.run_id, e.username, e.title, e.peer_type, e.telegram_id, s.keywords_json, s.result_json "
                  "FROM search_results s JOIN entities e ON e.id = s.entity_id WHERE s.run_id = ?")
+        public_filter = (" AND CASE WHEN json_valid(s.result_json) THEN "
+                         "COALESCE(json_type(s.result_json,'$.public'),'')!='false' ELSE 1 END")
+        query += public_filter
         if exclude_collected:
             query += f" AND NOT {_COLLECTED_SOURCE_SQL}"
         query += " ORDER BY e.username LIMIT ?"
         rows = conn.execute(query, (run_id, limit)).fetchall()
         count_query = ("SELECT COUNT(*) FROM search_results s JOIN entities e ON e.id = s.entity_id "
                        "WHERE s.run_id = ?")
+        count_query += public_filter
         if exclude_collected:
             count_query += f" AND NOT {_COLLECTED_SOURCE_SQL}"
         total = conn.execute(count_query, (run_id,)).fetchone()[0]

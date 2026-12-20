@@ -206,6 +206,8 @@ class JobsMixin:
                 keys = set()
                 if item.get('kind') == 'content_search':
                     keys.add(('content_search', p.get('message_id')))
+                if item.get('kind') == 'forward_origins':
+                    keys.add(('forward_origins',))
                 if item.get('kind') == 'message_extract':
                     keys.add(('part', p.get('message_id'), p.get('part_type')))
                 if item.get('kind') in ('image_reanalyze', 'image_reanalyze_failed'):
@@ -219,6 +221,7 @@ class JobsMixin:
                    and current.get('params', {}).get('db') == job['params'].get('db')
                    and guard_keys(current) & keys for current in self._jobs.values()):
                 message = ("Tin này đang có tác vụ tìm kiếm; hãy chờ kết quả." if kind == 'content_search'
+                           else "Đang có tác vụ tra nguồn gốc chuyển tiếp; hãy chờ kết quả." if kind == 'forward_origins'
                            else "Phần này đang có tác vụ trích xuất; hãy chờ kết quả.")
                 raise DashboardError(message, "job_active", 409)
             if len(self._jobs) >= 40:

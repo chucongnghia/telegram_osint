@@ -59,6 +59,7 @@ class JobBuilderMixin:
             "image_classify": {"image_id", "allow_partial", "recheck"},
             "video_classify": {"analysis_id", "allow_partial", "recheck"},
             "content_search": {"message_id", "scopes", "limit", "save", "query", "session", "public_consent"},
+            "forward_origins": {"session", "limit"},
             "db_backup": set(),
         }
         if kind not in supported:
@@ -137,6 +138,14 @@ class JobBuilderMixin:
                 argv = ["search", *dbflag, "--api", "--keyword", keyword, "--limit", str(p["limit"]), "--api-search-limit", str(p["limit"]), "--out", output]
             if backend == "api" and not demo:
                 argv += ["--session", p["session"]]
+        elif kind == "forward_origins":
+            p["limit"] = _integer(p.get("limit", 50), "limit", 1, 200)
+            p["session"] = self._session(p.get("session", ""))
+            candidate = ds.PROJECT_ROOT / ".venv-api" / "bin" / "python"
+            if not candidate.is_file():
+                raise DashboardError("Thiếu Python .venv-api; cấu hình môi trường bằng CLI trước.", "dependency", 409)
+            interpreter = str(candidate)
+            argv = ["spread", *dbflag, "origins", "--session", p["session"], "--limit", str(p["limit"])]
         elif kind == "content_search":
             from .. import content_search
             p["message_id"] = _integer(p.get("message_id"), "message_id", 1, 2**62)

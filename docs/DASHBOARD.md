@@ -562,3 +562,16 @@ kiểm tra lại điều kiện tại lúc chạy và không mở rộng sang �
 sinh trong khi chờ. Mọi lần gửi đều đi qua audit `job_submit` hiện có. Viewer
 và reviewer chỉ đọc kết quả. Video có retry tự động nhưng chưa có nút phân
 tích lại từ bản lưu vì chưa giữ bản sao video gốc bất biến.
+
+Tại **Lan truyền → Chuyển tiếp**, nguồn gốc chưa thu thập có vòng tròn nét đứt và
+nhãn “Chưa thu thập”. Bấm **Tìm thông tin nguồn gốc** để tra tên, @username, số
+người theo dõi; nguồn công khai có link, link **Bài gốc** và nút **Thu thập nguồn gốc**.
+
+Backend `/api/jobs` hỗ trợ `forward_origins` (admin + CSRF), chỉ nhận
+`{session, limit}` với `limit` từ 1 đến 200, mặc định 50. Job đọc lại tin chuyển
+tiếp đã lưu để tìm tên, username và số người theo dõi của nguồn gốc mà không
+tham gia nhóm/kênh; dùng chung hàng đợi, nhật ký tiến trình và audit `job_submit`.
+Nguồn xác nhận không có username công khai không xuất hiện trong danh sách
+nguồn mới có thể thu thập; nguồn không đọc được vẫn có thể tra lại. Telegram
+không cho tài khoản không phải quản trị viên liệt kê ai đã chuyển tiếp một bài
+(`CHAT_ADMIN_REQUIRED`); theo hướng đó, dùng **Tìm nơi khác có tin này**.

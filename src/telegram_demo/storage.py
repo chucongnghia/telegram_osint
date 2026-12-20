@@ -772,7 +772,12 @@ class Database(CasesMixin):
                                   (rid, eid, group.get("group_score"), group.get("group_level"), dumps(group)))
             for row in payload.get("usernames", []):
                 row = {"username": row} if isinstance(row, str) else row
-                eid = self._entity(namespace, row.get("username"), kind=row.get("kind", "unknown"), title=row.get("name") or row.get("title"), run_id=rid)
+                identity = {}
+                if (type(row.get("telegram_id")) is int and row["telegram_id"] > 0
+                        and row.get("peer_type") in ("channel", "chat")):
+                    identity = {"telegram_id": row["telegram_id"], "peer_type": row["peer_type"]}
+                eid = self._entity(namespace, row.get("username"), **identity,
+                                   kind=row.get("kind", "unknown"), title=row.get("name") or row.get("title"), run_id=rid)
                 self.conn.execute("INSERT OR REPLACE INTO search_results VALUES(?,?,?,?)",
                                   (rid, eid, dumps(row.get("keywords", payload.get("keywords", []))), dumps(row)))
             for invite in payload.get("found", []) + payload.get("invite_links", []):

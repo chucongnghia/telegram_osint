@@ -1586,3 +1586,11 @@ Video hiện giữ khung hình/âm thanh trích xuất, **chưa giữ bản sao 
 biến có kiểm tra hash** như ảnh. Vì vậy chưa có `video reanalyze`; chạy lại
 `video analyze PATH` khi còn video nguồn. Retry và timeout riêng vẫn áp dụng
 cho từng khung hình video.
+
+`python main.py spread origins --db data/collection.sqlite3 --session TEN_PHIEN --limit 50`
+tra nguồn gốc chuyển tiếp bằng cách đọc lại tối đa ba tin đã lưu cho mỗi nguồn,
+không tham gia nhóm/kênh; lưu tên, username công khai và số người theo dõi nếu
+Telegram cung cấp. Nguồn không đọc được được đếm riêng, không coi là riêng tư.
+Có thể thêm `--json`; giới hạn từ 1 đến 200. Telegram không cho tài khoản không
+phải quản trị viên liệt kê ai đã chuyển tiếp một bài (`CHAT_ADMIN_REQUIRED`);
+để tìm theo hướng đó, dùng **Tìm nơi khác có tin này** (`spread search`).

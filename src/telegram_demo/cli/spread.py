@@ -8,7 +8,7 @@ from pathlib import Path
 import sqlite3
 import sys
 
-from .. import propagation, content_search
+from .. import propagation, content_search, forward_origins
 from ..storage import APPLICATION_ID, DEFAULT_DB, Database
 
 
@@ -40,7 +40,18 @@ def main(argv=None):
     sub = commands.add_parser('quota', help='Xem lượt tìm kênh công khai miễn phí')
     sub.add_argument('--session', default='')
     sub.add_argument('--json', action='store_true')
+    sub = commands.add_parser('origins', help='Tra nguồn gốc chuyển tiếp mà không tham gia nhóm/kênh')
+    sub.add_argument('--db', default=argparse.SUPPRESS)
+    sub.add_argument('--session', default='')
+    sub.add_argument('--limit', type=int, default=50)
+    sub.add_argument('--json', action='store_true')
     args = parser.parse_args(argv)
+    if args.view == 'origins':
+        try:
+            return _origins_command(args)
+        except (ValueError, OSError, sqlite3.Error) as exc:
+            print(str(exc), file=sys.stderr)
+            return 1
     if args.view in ('search', 'quota'):
         try:
             return asyncio.run(_telegram_command(args))
@@ -86,6 +97,62 @@ ERRORS = {
     'flood_wait': 'Telegram yêu cầu chờ (flood_wait).',
     'telegram_error': 'Không hoàn tất yêu cầu Telegram (telegram_error).',
 }
+
+
+def _origins_command(args):
+    # Read and validate before creating an event loop or connecting to Telegram.
+    propagation._int(args.limit, 'limit', 1, 200)
+    with closing(sqlite3.connect(Path(args.db).expanduser().resolve().as_uri() + '?mode=ro', uri=True)) as conn:
+        conn.row_factory = sqlite3.Row
+        conn.execute('PRAGMA query_only=ON')
+        if conn.execute('PRAGMA application_id').fetchone()[0] != APPLICATION_ID:
+            raise ValueError('Database không thuộc ứng dụng')
+        origins = forward_origins.pending(conn, args.limit)
+    result = (asyncio.run(_resolve_origins(args.session, origins)) if origins else
+              {'rows': [], 'checked': 0, 'unavailable': 0, 'remaining': 0, 'error': None})
+    if result['rows']:
+        with Database(args.db) as db:
+            db.save_payload({'usernames': result['rows'], 'source': 'forward-origins',
+                             'backend': 'telethon-forward-origins'},
+                            tool='forward_origins', source='forward-origins')
+    result['public'] = sum(row['public'] for row in result['rows'])
+    result['no_public_username'] = len(result['rows']) - result['public']
+    if args.json:
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+    else:
+        if not origins:
+            print('Không có nguồn gốc chuyển tiếp cần tra cứu.')
+        for row in result['rows']:
+            name = ' '.join(row['name'].split())
+            username = '@' + row['username'] if row['username'] else 'không có username công khai'
+            subscribers = row['subscribers'] if row['subscribers'] is not None else '—'
+            print(f'{name}\t{username}\t{subscribers} người theo dõi')
+        print(f"Đã kiểm tra {result['checked']}; công khai: {result['public']}; "
+              f"không có username công khai: {result['no_public_username']}; "
+              f"không đọc được: {result['unavailable']}; còn lại: {result['remaining']}.")
+    if result['error']:
+        error = result['error']
+        print(ERRORS.get(error['code'], error['code']) +
+              (f" {error['seconds']} giây" if 'seconds' in error else '') +
+              (f" [{error['rpc']}]" if error.get('rpc') else ''), file=sys.stderr)
+    return 1 if result['error'] else 0
+
+
+async def _resolve_origins(session, origins):
+    client = None
+    result = {'rows': [], 'checked': 0, 'unavailable': 0, 'remaining': len(origins), 'error': None}
+    try:
+        client = await content_search.connect(session)
+        result = await forward_origins.resolve(client, origins, pause=0.3)
+    except Exception as exc:
+        result['error'] = content_search._error(exc)
+    finally:
+        if client:
+            try:
+                await content_search.disconnect(client)
+            except Exception as exc:
+                result['error'] = result['error'] or content_search._error(exc)
+    return result
 
 
 async def _telegram_command(args):
