@@ -64,11 +64,13 @@ export async function submitForm(event) {
   if (kind === 'author-messages') {
     const author_user = String(params.author_user || '').trim().replace(/^@/, '');
     const author_limit = Number(params.author_limit);
+    const author_sources = String(params.author_sources || '').trim();
     if (!author_user) { formError(form, 'Nhập username hoặc ID người cần tra.'); return; }
     if (!Number.isInteger(author_limit) || author_limit < 1 || author_limit > 500) { formError(form, 'Số tin mỗi nhóm cần từ 1 đến 500.'); return; }
+    if (author_sources.length > 2000) { formError(form, 'Nguồn bổ sung tối đa 2000 ký tự.'); return; }
     form.dataset.busy = 'true';
     try {
-      await postJob('author_messages', { author_user, author_limit });
+      await postJob('author_messages', { author_user, author_limit, ...(author_sources ? { author_sources } : {}) });
       schedulePoll();
       await navigate('jobs');
     } catch (error) { formError(form, error.message); }

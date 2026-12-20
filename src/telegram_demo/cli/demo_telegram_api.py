@@ -435,7 +435,7 @@ async def fetch_history(client, target: str | int, limit: int, progress=print,
 
 
 async def collect_author_messages(client, args) -> list[dict]:
-    """Tìm tin của một người trong các nhóm đã thu thập vào DB."""
+    """Tìm tin của một người trong nhóm đã thu thập và nguồn công khai bổ sung."""
     author = str(getattr(args, "author_user", "") or "").strip().lstrip("@")
     if not author:
         raise ValueError("Cần --author-user để nhập username hoặc ID người cần tra.")
@@ -444,22 +444,44 @@ async def collect_author_messages(client, args) -> list[dict]:
         groups = db.conn.execute("""SELECT username,telegram_id,peer_type FROM entities e
             WHERE kind='group' AND namespace='telegram'
             AND EXISTS(SELECT 1 FROM messages m WHERE m.entity_id=e.id) ORDER BY e.id""").fetchall()
+    groups = [dict(group) for group in groups]
+    raw_sources = getattr(args, "author_source", None) or []
+    if isinstance(raw_sources, str):
+        raw_sources = [raw_sources]
+    sources = list(dict.fromkeys(source.strip().lstrip("@") for raw in raw_sources
+        for source in re.split(r"[,\n]", raw) if source.strip().lstrip("@")))
+    if len(sources) > 20:
+        raise ValueError("Nguồn bổ sung: nhập tối đa 20 username hoặc ID số.")
     args.author_username = author
-    args.author_group_count = len(groups)
-    if not groups:
+    args.author_group_count = 0
+    if not groups and not sources:
         print("[i] Chưa có nhóm nào đã thu thập. Bạn thu thập nhóm trước rồi thử lại.")
         return []
     person = await client.get_entity(int(author) if re.fullmatch(r"-?\d{1,19}", author) else author)
     if not isinstance(person, User):
         raise ValueError("Username/ID này là kênh hoặc nhóm. Với kênh, bạn dùng thu thập bình thường.")
     args.author_username = getattr(person, "username", None) or str(person.id)
+    seen = {(group["peer_type"], str(group["telegram_id"])) for group in groups}
+    for source in sources:
+        try:
+            entity = await client.get_entity(int(source) if re.fullmatch(r"-?\d{1,19}", source) else source)
+        except Exception as exc:
+            print(f"[!] không truy cập được nguồn @{source} ({type(exc).__name__}: {exc})")
+            continue
+        key = (_peer_type(entity), str(entity.id))
+        if key in seen:
+            continue
+        seen.add(key)
+        groups.append({"username": getattr(entity, "username", None), "telegram_id": entity.id,
+                       "peer_type": key[0], "entity": entity})
+    args.author_group_count = len(groups)
     records = []
     for index, group in enumerate(groups, 1):
         label = f"@{group['username']}" if group["username"] else str(group["telegram_id"])
         try:
             target = group["username"] or (PeerChat(int(group["telegram_id"]))
                 if group["peer_type"] == "chat" else PeerChannel(int(group["telegram_id"])))
-            entity = await client.get_entity(target)
+            entity = group.get("entity") or await client.get_entity(target)
             try:
                 found = await fetch_history(client, entity, limit, from_user=person.id)
             except Exception:
@@ -1483,6 +1505,9 @@ def _main() -> int:
     p.add_argument("--author-user", help="username hoặc ID số của người cần tra tin")
     p.add_argument("--author-limit", type=int, default=100,
                    help="số tin mỗi nhóm khi tìm theo người gửi (1..500, mặc định 100)")
+    p.add_argument("--author-source", action="append", metavar="SOURCE",
+                   help="username hoặc ID nguồn công khai cần quét thêm, không cần tham gia "
+                        "(lặp lại hoặc phân cách dấu phẩy, tối đa 20 nguồn)")
     p.add_argument("--user", action="append", metavar="USERNAME",
                    help="tra cứu thông tin một tài khoản/kênh/nhóm theo username hoặc ID "
                         "(lặp lại được); kênh/nhóm còn được lấy luôn tin gần đây")

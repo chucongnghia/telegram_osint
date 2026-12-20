@@ -339,6 +339,71 @@ class AuthorMessagesTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(client.iter_messages.kwargs, {"limit": 8})
         self.assertEqual([record["message_id"] for record in records], [2, 3])
 
+    async def test_extra_sources_scan_channels_and_groups_once_and_skip_resolve_errors(self):
+        with Database(self.dbpath) as db:
+            db.save_payload({"backend": "telethon", "posts": [{"channel": "saved", "chat_id": 77,
+                "peer_type": "channel", "entity_kind": "group", "message_id": 1, "text": "saved"}]})
+        channel, group, saved = make_channel("broadcast", 66), make_group("extra", 88), make_group("saved", 77)
+        self.args.author_source = [" @broadcast, @extra\nmissing ", "@alias, @saved_alias, @extra, -1000000000066"]
+
+        async def resolve(target):
+            if target == "missing":
+                raise ValueError("unavailable")
+            return {"alice": self.person, "group": make_group(), "saved": saved, "broadcast": channel,
+                    "extra": group, "alias": group, "saved_alias": saved, -1000000000066: channel}[target]
+
+        client = SimpleNamespace(get_entity=AsyncMock(side_effect=resolve))
+        async def history(client, entity, limit, **kwargs):
+            return [] if entity.broadcast else [{"message_id": entity.id}]
+
+        with patch.object(api, "fetch_history", AsyncMock(side_effect=history)) as fetch, \
+                redirect_stdout(io.StringIO()) as output:
+            records = await api.collect_author_messages(client, self.args)
+        self.assertEqual([call.args[1].id for call in fetch.await_args_list], [55, 77, 66, 88])
+        self.assertTrue(all(call.kwargs == {"from_user": 42} for call in fetch.await_args_list))
+        self.assertEqual(len(records), 3)
+        self.assertEqual(self.args.author_group_count, 4)
+        self.assertIn("[!] không truy cập được nguồn @missing (ValueError: unavailable)", output.getvalue())
+        self.assertEqual(sum(call.args == ("extra",) for call in client.get_entity.await_args_list), 1)
+
+    async def test_extra_sources_work_without_collected_groups(self):
+        with Database(self.dbpath) as db:
+            db.conn.execute("DELETE FROM messages")
+            db.conn.commit()
+        self.args.author_source = " @public, @public "
+        group = make_group("public", 88)
+        client = SimpleNamespace(get_entity=AsyncMock(side_effect=[self.person, group]))
+        with patch.object(api, "fetch_history", AsyncMock(return_value=[{"message_id": 1}])) as fetch:
+            records = await api.collect_author_messages(client, self.args)
+        self.assertEqual(len(records), 1)
+        self.assertEqual(self.args.author_group_count, 1)
+        fetch.assert_awaited_once_with(client, group, 2, from_user=42)
+
+    async def test_extra_sources_require_valid_author_and_limit_twenty_sources(self):
+        self.args.author_source = ["public"]
+        client = SimpleNamespace(get_entity=AsyncMock(return_value=make_channel()))
+        with self.assertRaises(ValueError):
+            await api.collect_author_messages(client, self.args)
+        client.get_entity.assert_awaited_once_with("alice")
+        client.get_entity.reset_mock()
+        self.args.author_user = ""
+        with self.assertRaises(ValueError):
+            await api.collect_author_messages(client, self.args)
+        client.get_entity.assert_not_awaited()
+        self.args.author_user = "alice"
+        self.args.author_source = [",".join(f"source{i}" for i in range(21))]
+        with self.assertRaisesRegex(ValueError, "tối đa 20"):
+            await api.collect_author_messages(client, self.args)
+        client.get_entity.assert_not_awaited()
+
+    def test_cli_accepts_repeated_author_sources(self):
+        run = AsyncMock(return_value=0)
+        with patch.object(sys, "argv", ["api", "--author-messages-only", "--author-user", "alice",
+                "--author-source", "@a, b", "--author-source", "c"]), \
+                patch.object(api, "configure_storage"), patch.object(api, "run_async", run):
+            self.assertEqual(api._main(), 0)
+        self.assertEqual(run.await_args.args[0].author_source, ["@a, b", "c"])
+
     async def test_group_failure_does_not_abort_later_groups(self):
         with Database(self.dbpath) as db:
             db.save_payload({"backend": "telethon", "posts": [{"channel": "later", "chat_id": 77,

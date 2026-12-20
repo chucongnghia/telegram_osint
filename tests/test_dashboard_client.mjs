@@ -255,11 +255,19 @@ assert(rendered.Messages.includes('class="data-table message-table"'), 'message 
 assert(rendered.Profiles.includes('Tin nhắn công khai của người này'));
 assert(rendered.Profiles.includes('data-form="author-messages"'));
 assert(rendered.Profiles.includes('id="author-user"') && rendered.Profiles.includes('id="author-limit"'));
+assert(rendered.Profiles.includes('id="author-sources" name="author_sources" maxlength="2000"'));
+assert(rendered.Profiles.includes('Nguồn bổ sung (tuỳ chọn)'));
+assert(rendered.Profiles.includes('placeholder="@kenh, @nhom — nguồn công khai, không cần tham gia"'));
 assert(rendered.Messages.includes('Người gửi') && rendered.Messages.includes('name="author"'));
 {
   await client.submitForm({ target: form('author-messages', [['author_user', '@alice'], ['author_limit', '100']]), preventDefault() {} });
   const sent = JSON.parse(requests.findLast(r => r.options?.method === 'POST' && r.options.body.includes('"kind":"author_messages"')).options.body);
   assert.deepEqual(sent.params, { author_user: 'alice', author_limit: 100 });
+  for (const [sources, expected] of [[' @a, b\n@c ', '@a, b\n@c'], [' \n ', '']]) {
+    await client.submitForm({ target: form('author-messages', [['author_user', '@alice'], ['author_limit', '100'], ['author_sources', sources]]), preventDefault() {} });
+    const job = JSON.parse(requests.findLast(r => r.options?.method === 'POST' && r.options.body.includes('"kind":"author_messages"')).options.body);
+    assert.deepEqual(job.params, { author_user: 'alice', author_limit: 100, ...(expected ? { author_sources: expected } : {}) });
+  }
   assert.equal(location.hash, '#jobs');
   assert.deepEqual(JSON.parse(JSON.stringify(client.jobResultTarget({ kind: 'author_messages', params: sent.params }))),
     { view: 'messages', params: { author: 'alice' }, label: 'Xem tin đã tìm' });

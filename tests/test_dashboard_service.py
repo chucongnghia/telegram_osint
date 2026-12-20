@@ -2881,9 +2881,28 @@ class DashboardTest(unittest.TestCase):
                     "--author-limit", "100", "--session", "tg_session_test"])
                 self.assertEqual(params["author_user"], name.lstrip("@"))
                 self.assertEqual(params["author_limit"], 100)
+                self.assertNotIn("--author-source", argv)
         argv, _, _ = self.app.build_job("author_messages", None,
             {"author_user": "alice", "author_limit": 500, "session": "tg_session_test"}, "id")
         self.assertEqual(argv[argv.index("--author-limit") + 1], "500")
+
+    def test_author_messages_job_accepts_optional_sources(self):
+        self.telegram_session("tg_session_test")
+        for text, expected in (("@a, b", ["a", "b"]), ("@a\nb, @a, -100123", ["a", "b", "-100123"]),
+                               ("", []), (" \n ", [])):
+            with self.subTest(text=text):
+                argv, _, _ = self.app.build_job("author_messages", None,
+                    {"author_user": "alice", "author_sources": text, "session": "tg_session_test"}, "id")
+                self.assertEqual([argv[i + 1] for i, value in enumerate(argv) if value == "--author-source"],
+                                 expected)
+
+    def test_author_messages_job_rejects_invalid_sources(self):
+        self.telegram_session("tg_session_test")
+        for sources in (",".join(f"source{i}" for i in range(21)), "bad name", "a;whoami", "https://t.me/a",
+                        "a" * 2001, ["a"], None):
+            with self.subTest(sources=sources), self.assertRaises(ds.DashboardError):
+                self.app.build_job("author_messages", None,
+                    {"author_user": "alice", "author_sources": sources, "session": "tg_session_test"}, "id")
 
     def test_author_messages_job_rejects_missing_user_and_invalid_limits(self):
         for params in ({}, {"author_user": ""}, {"author_user": "alice,bob"},
