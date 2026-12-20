@@ -27,6 +27,8 @@ export function jobResultTarget(job) {
     }
     case 'content_search':
       return { view: 'spread', params: { view: 'search', message: params.message_id }, label: 'Xem nơi có cùng tin' };
+    case 'author_messages':
+      return { view: 'messages', params: { author: params.author_user }, label: 'Xem tin đã tìm' };
     case 'linked_groups':
     case 'similar_channels':
       return { view: 'collection', params: {}, label: 'Xem nguồn tìm được' };
@@ -103,6 +105,7 @@ export function jobPhase(job) {
 }
 function jobSubject(job) {
   const params = job.params && typeof job.params === 'object' ? job.params : {};
+  if (job.kind === 'author_messages') return String(params.author_user || '').trim();
   const channel = firstChannel(params.channels) || String(params.username || '').trim().replace(/^@/, '');
   if (channel) return `@${channel}`;
   if (typeof params.keyword === 'string' && params.keyword.trim()) return `“${params.keyword.trim().slice(0, 40)}”`;

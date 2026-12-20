@@ -55,7 +55,7 @@ from ..analyzer import (NOUN_API, NOUN_WEB, RE_HASHTAG, USERNAME_RE, analysis_ca
                       username_payload, write_json)
 from ..analyzer import demo_posts as demo_posts_shared
 from ..private_io import write_private_json
-from ..storage import add_storage_arguments, configure_storage, persist_payload
+from ..storage import Database, add_storage_arguments, configure_storage, persist_payload
 from ..time_range import as_utc, in_range, older_than, parse_range, trim_range
 
 # ---------------------------------------------------------------------------
@@ -65,7 +65,7 @@ from ..time_range import as_utc, in_range, older_than, parse_range, trim_range
 try:
     from telethon import TelegramClient, events, functions, utils as tl_utils
     from telethon.tl.types import (MessageMediaPhoto, MessageMediaDocument, Channel, User,
-                                   PeerChannel)
+                                   PeerChannel, PeerChat)
 except ImportError:                                        # pragma: no cover
     TelegramClient = None
 
@@ -389,7 +389,7 @@ def to_record(msg, entity) -> dict:
 # ---------------------------------------------------------------------------
 
 async def fetch_history(client, target: str | int, limit: int, progress=print,
-                        prefer_username: str = "", since=None, until=None) -> list[dict]:
+                        prefer_username: str = "", since=None, until=None, from_user=None) -> list[dict]:
     """Lấy `limit` bài mới nhất của một kênh/nhóm (kể cả group kín nếu đã tham gia).
 
     Có `until` thì bắt đầu từ mốc đó (loại trừ) thay vì tin mới nhất; có `since`
@@ -410,6 +410,8 @@ async def fetch_history(client, target: str | int, limit: int, progress=print,
           f"loại={type(entity).__name__})")
     records = []
     kwargs = {"limit": limit}
+    if from_user is not None:
+        kwargs["from_user"] = from_user
     if until is not None:
         kwargs["offset_date"] = until
     async for msg in client.iter_messages(entity, **kwargs):
@@ -429,6 +431,56 @@ async def fetch_history(client, target: str | int, limit: int, progress=print,
             rec["channel"] = prefer_username
             rec["url"] = f"https://t.me/{prefer_username}/{rec['message_id']}"
     print(f"    lấy được {len(records)} tin nhắn")
+    return records
+
+
+async def collect_author_messages(client, args) -> list[dict]:
+    """Tìm tin của một người trong các nhóm đã thu thập vào DB."""
+    author = str(getattr(args, "author_user", "") or "").strip().lstrip("@")
+    if not author:
+        raise ValueError("Cần --author-user để nhập username hoặc ID người cần tra.")
+    limit = max(1, min(500, getattr(args, "author_limit", 100)))
+    with Database(args.db) as db:
+        groups = db.conn.execute("""SELECT username,telegram_id,peer_type FROM entities e
+            WHERE kind='group' AND namespace='telegram'
+            AND EXISTS(SELECT 1 FROM messages m WHERE m.entity_id=e.id) ORDER BY e.id""").fetchall()
+    args.author_username = author
+    args.author_group_count = len(groups)
+    if not groups:
+        print("[i] Chưa có nhóm nào đã thu thập. Bạn thu thập nhóm trước rồi thử lại.")
+        return []
+    person = await client.get_entity(int(author) if re.fullmatch(r"-?\d{1,19}", author) else author)
+    if not isinstance(person, User):
+        raise ValueError("Username/ID này là kênh hoặc nhóm. Với kênh, bạn dùng thu thập bình thường.")
+    args.author_username = getattr(person, "username", None) or str(person.id)
+    records = []
+    for index, group in enumerate(groups, 1):
+        label = f"@{group['username']}" if group["username"] else str(group["telegram_id"])
+        try:
+            target = group["username"] or (PeerChat(int(group["telegram_id"]))
+                if group["peer_type"] == "chat" else PeerChannel(int(group["telegram_id"])))
+            entity = await client.get_entity(target)
+            try:
+                found = await fetch_history(client, entity, limit, from_user=person.id)
+            except Exception:
+                # Nhóm chat thường có thể không hỗ trợ tìm theo người gửi.
+                if group["peer_type"] != "chat":
+                    raise
+                found = []
+                async for msg in client.iter_messages(entity, limit=limit * 4):
+                    if msg and not msg.action and msg.sender_id == person.id:
+                        found.append(to_record(msg, entity))
+                        if len(found) >= limit:
+                            break
+            for record in found:
+                # Giữ tên hiển thị và cả username/ID để mở lại đúng bộ lọc từ job.
+                name = record.get("author") or " ".join(filter(None, (
+                    getattr(person, "first_name", None), getattr(person, "last_name", None))))
+                record["author"] = f"{name} (@{args.author_username}, ID {person.id})".strip()
+            records.extend(found)
+            print(f"[i] ({index}/{len(groups)}) quét nhóm {label}: thấy {len(found)} tin")
+        except Exception as exc:
+            print(f"[!] ({index}/{len(groups)}) quét nhóm {label}: bỏ qua ({type(exc).__name__}: {exc})")
     return records
 
 
@@ -1255,12 +1307,28 @@ async def run_async(args) -> int:
         print(f"[i] Telegram gợi ý {len(rows)} kênh tương tự từ {len(args.channel or [])} kênh.")
         return 0
 
-    me = await client.get_me()
-    kind = "BOT" if is_bot else "TÀI KHOẢN NGƯỜI DÙNG"
-    print(f"[i] Đăng nhập: {getattr(me, 'first_name', '') or 'bot'} "
-          f"(@{getattr(me, 'username', '') or getattr(me, 'id', '')})  — loại phiên: {kind}")
+    records: list[dict] = []
+    profiles: list[dict] = []
+    sources: list[str] = []
+    author_mode = getattr(args, "author_messages_only", False)
+    author_extra = {}
+    if author_mode:
+        try:
+            records = await collect_author_messages(client, args)
+        except Exception as exc:
+            print(f"[!] {exc}", file=sys.stderr)
+            await client.disconnect()
+            return 2
+        sources.append(f"tin của @{args.author_username} trong {args.author_group_count} nhóm")
+        author_extra = {"source": "author-messages", "author": f"@{args.author_username}"}
 
-    if args.login or args.login_bot:
+    me = await client.get_me() if not author_mode else None
+    kind = "BOT" if is_bot else "TÀI KHOẢN NGƯỜI DÙNG"
+    if not author_mode:
+        print(f"[i] Đăng nhập: {getattr(me, 'first_name', '') or 'bot'} "
+              f"(@{getattr(me, 'username', '') or getattr(me, 'id', '')})  — loại phiên: {kind}")
+
+    if not author_mode and (args.login or args.login_bot):
         path = session_path(args.session, bot=is_bot)
         print(f"[i] Phiên đã sẵn sàng: {path}.session (loại: {session_kind(path)})")
         if is_bot:
@@ -1270,14 +1338,11 @@ async def run_async(args) -> int:
         await client.disconnect()
         return 0
 
-    records: list[dict] = []
-    profiles: list[dict] = []
-    sources: list[str] = []
     since, until = getattr(args, "since_dt", None), getattr(args, "until_dt", None)
     if args.media_dir:
         os.makedirs(args.media_dir, exist_ok=True)
 
-    for target in args.user or []:
+    for target in (args.user or []) if not author_mode else []:
         try:
             profile, found = await lookup_entity(
                 client, target, args.limit,
@@ -1291,7 +1356,7 @@ async def run_async(args) -> int:
         sources.append(f"tra cứu @{profile['username']}")
         records += found
 
-    for target in args.channel or []:
+    for target in (args.channel or []) if not author_mode else []:
         sources.append(f"kênh/nhóm {target}")
         try:
             records += await fetch_history(client, target, args.limit, since=since, until=until)
@@ -1313,7 +1378,7 @@ async def run_async(args) -> int:
     if is_bot and args.search:
         print("    ! Bot không dùng được tìm kiếm toàn cục (--search) — bỏ qua.")
     else:
-        for kw in args.search or []:
+        for kw in (args.search or []) if not author_mode else []:
             sources.append(f"tìm kiếm '{kw}'")
             try:
                 records += await search_global(client, kw, args.limit)
@@ -1321,7 +1386,7 @@ async def run_async(args) -> int:
                 print(f"    ! {exc}")
 
     extra_usernames: list[dict] = []
-    for kw in args.keyword or []:
+    for kw in (args.keyword or []) if not author_mode else []:
         sources.append(f"từ khoá '{kw}'")
         if is_bot:
             print("    ! Bot không dùng được tìm chat theo từ khoá — chỉ xét các bài đã lấy.")
@@ -1353,10 +1418,10 @@ async def run_async(args) -> int:
 
     kw_payload = (username_payload(records, args.keyword, extra_usernames=extra_usernames)
                   if args.keyword else None)
-    extra = {**({"profiles": profiles} if profiles else {}), **(kw_payload or {})}
+    extra = {**({"profiles": profiles} if profiles else {}), **(kw_payload or {}), **author_extra}
 
     if not records:
-        if profiles or extra_usernames:
+        if profiles or extra_usernames or author_mode:
             if kw_payload:
                 print_username_payload(kw_payload, noun=NOUN_API)
             write_json(args.out, [], "telethon-bot" if is_bot else "telethon",
@@ -1413,6 +1478,11 @@ def _main() -> int:
     discovery.add_argument("--similar-channels-only", action="store_true",
                    help="Chỉ lấy danh sách kênh tương tự do Telegram gợi ý cho các --channel "
                         "(không thu tin, không tham gia)")
+    discovery.add_argument("--author-messages-only", action="store_true",
+                   help="tìm tin của một người trong các nhóm đã thu thập vào DB")
+    p.add_argument("--author-user", help="username hoặc ID số của người cần tra tin")
+    p.add_argument("--author-limit", type=int, default=100,
+                   help="số tin mỗi nhóm khi tìm theo người gửi (1..500, mặc định 100)")
     p.add_argument("--user", action="append", metavar="USERNAME",
                    help="tra cứu thông tin một tài khoản/kênh/nhóm theo username hoặc ID "
                         "(lặp lại được); kênh/nhóm còn được lấy luôn tin gần đây")
@@ -1514,7 +1584,7 @@ def _main() -> int:
         return asyncio.run(run_bot_mode(args))
 
     if not any([args.demo, args.channel, args.search, args.login, args.watch, args.user,
-                args.keyword]):
+                args.keyword, args.author_messages_only]):
         args.demo = True      # không chọn nguồn nào -> chạy dữ liệu mẫu offline
 
     if args.demo:

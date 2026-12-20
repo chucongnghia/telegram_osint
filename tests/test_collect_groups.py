@@ -4,7 +4,9 @@ from __future__ import annotations
 import importlib.util
 from contextlib import redirect_stderr, redirect_stdout
 import io
+import json
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -16,9 +18,10 @@ sys.path.insert(0, str(ROOT / "src"))
 HAS_TELETHON = importlib.util.find_spec("telethon") is not None
 
 from telegram_demo.cli import demo_telegram_api as api
+from telegram_demo.storage import Database, reset_storage
 
 if HAS_TELETHON:
-    from telethon.tl.types import Channel, PeerChannel
+    from telethon.tl.types import Channel, PeerChannel, PeerChat, User
 
 
 def make_channel(username="chan", channel_id=100):
@@ -285,6 +288,126 @@ class SimilarChannelTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("--similar-channels-only", output.getvalue())
         self.assertIn("--linked-groups-only", output.getvalue())
         storage.assert_not_called()
+
+
+@unittest.skipUnless(HAS_TELETHON, "cần telethon")
+class AuthorMessagesTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.addCleanup(reset_storage)
+        self.dbpath = Path(temp.name) / "author.sqlite3"
+        self.out = Path(temp.name) / "author.json"
+        self.person = User(id=42, first_name="An", last_name="Nguyễn", username="alice")
+        self.args = SimpleNamespace(db=str(self.dbpath), author_user="@alice", author_limit=2)
+        with Database(self.dbpath) as db:
+            db.save_payload({"backend": "telethon", "posts": [
+                {"channel": "group", "chat_id": 55, "peer_type": "chat", "entity_kind": "group",
+                 "message_id": 99, "text": "đã thu thập"},
+                {"channel": "channel", "chat_id": 66, "peer_type": "channel", "entity_kind": "channel",
+                 "message_id": 99, "text": "kênh không quét"},
+            ]})
+
+    async def test_fetch_history_passes_author_to_telegram(self):
+        client = SimpleNamespace(get_entity=AsyncMock(return_value=make_group()), iter_messages=MockMessages())
+        await api.fetch_history(client, "group", 2, from_user=42)
+        self.assertEqual(client.iter_messages.kwargs, {"limit": 2, "from_user": 42})
+
+    async def test_collect_uses_collected_groups_and_clamps_limit(self):
+        self.args.author_user, self.args.author_limit = "42", 1000
+        with Database(self.dbpath) as db:
+            db.conn.execute("UPDATE entities SET username=NULL WHERE kind='group'")
+            db.conn.commit()
+        client = SimpleNamespace(get_entity=AsyncMock(side_effect=[self.person, make_group()]))
+        with patch.object(api, "fetch_history", AsyncMock(return_value=[{"author": "An Nguyễn"}])) as fetch:
+            records = await api.collect_author_messages(client, self.args)
+        self.assertEqual(client.get_entity.await_args_list[0].args, (42,))
+        self.assertIsInstance(client.get_entity.await_args_list[1].args[0], PeerChat)
+        self.assertEqual(fetch.await_args.args[2], 500)
+        self.assertEqual(fetch.await_args.kwargs, {"from_user": 42})
+        self.assertEqual(self.args.author_group_count, 1)
+        self.assertIn("An Nguyễn", records[0]["author"])
+        self.assertIn("@alice", records[0]["author"])
+        self.assertIn("42", records[0]["author"])
+
+    async def test_basic_chat_fallback_filters_sender_and_caps_results(self):
+        client = SimpleNamespace(get_entity=AsyncMock(side_effect=[self.person, make_group()]),
+                                 iter_messages=MockMessages(7, 42, 42, 42))
+        with patch.object(api, "fetch_history", AsyncMock(side_effect=ValueError("SEARCH_FORBIDDEN"))), \
+                patch.object(api, "to_record", side_effect=lambda msg, entity: {"message_id": msg.id}):
+            records = await api.collect_author_messages(client, self.args)
+        self.assertEqual(client.iter_messages.kwargs, {"limit": 8})
+        self.assertEqual([record["message_id"] for record in records], [2, 3])
+
+    async def test_group_failure_does_not_abort_later_groups(self):
+        with Database(self.dbpath) as db:
+            db.save_payload({"backend": "telethon", "posts": [{"channel": "later", "chat_id": 77,
+                "peer_type": "channel", "entity_kind": "group", "message_id": 1, "text": "saved"}]})
+        client = SimpleNamespace(get_entity=AsyncMock(side_effect=[self.person, ValueError("unavailable"), make_group()]))
+        with patch.object(api, "fetch_history", AsyncMock(return_value=[{"message_id": 2}])), \
+                redirect_stdout(io.StringIO()) as output:
+            records = await api.collect_author_messages(client, self.args)
+        self.assertEqual(len(records), 1)
+        self.assertIn("bỏ qua", output.getvalue())
+        self.assertIn("(2/2)", output.getvalue())
+
+    def test_cli_saves_scored_records_and_empty_results_via_shared_tail(self):
+        for empty in (False, True):
+            with self.subTest(empty=empty):
+                if empty:
+                    with Database(self.dbpath) as db:
+                        db.conn.execute("DELETE FROM messages")
+                        db.conn.commit()
+                client = SimpleNamespace(get_entity=AsyncMock(side_effect=[self.person, make_group()]),
+                                         get_me=AsyncMock(), disconnect=AsyncMock())
+                record = {"channel": "group", "chat_id": 55, "peer_type": "chat", "entity_kind": "group",
+                          "message_id": "1", "text": "Tin công khai", "posted_at": "2026-01-01"}
+                with patch.object(sys, "argv", ["api", "--author-messages-only", "--author-user", "alice",
+                        "--db", str(self.dbpath), "--out", str(self.out), "--no-photo", "--no-report"]), \
+                        patch.object(api, "load_credentials", return_value=(123, "hash")), \
+                        patch.object(api, "bot_mode", return_value=False), \
+                        patch.object(api, "open_client", AsyncMock(return_value=(client, None))), \
+                        patch.object(api, "fetch_history", AsyncMock(return_value=[record, dict(record)])), \
+                        redirect_stdout(io.StringIO()):
+                    self.assertEqual(api._main(), 0)
+                payload = json.loads(self.out.read_text())
+                self.assertEqual(payload["source"], "author-messages")
+                self.assertEqual(payload["author"], "@alice")
+                self.assertEqual(len(payload["posts"]), 0 if empty else 1)
+                if not empty:
+                    with Database(self.dbpath) as db:
+                        self.assertEqual(db.conn.execute("SELECT COUNT(*) FROM analyses").fetchone()[0], 1)
+                        saved = json.loads(db.conn.execute("SELECT record_json FROM messages WHERE message_id='1'").fetchone()[0])
+                    self.assertIn("analysis", saved)
+                client.get_me.assert_not_awaited()
+                client.disconnect.assert_awaited_once()
+
+    def test_missing_author_or_channel_returns_2_and_disconnects(self):
+        for author in ("", "channel"):
+            client = SimpleNamespace(get_entity=AsyncMock(return_value=make_channel()), disconnect=AsyncMock())
+            with patch.object(sys, "argv", ["api", "--author-messages-only", "--author-user", author,
+                    "--db", str(self.dbpath)]), patch.object(api, "configure_storage"), \
+                    patch.object(api, "load_credentials", return_value=(123, "hash")), \
+                    patch.object(api, "bot_mode", return_value=False), \
+                    patch.object(api, "open_client", AsyncMock(return_value=(client, None))), \
+                    patch.object(api, "write_json") as write, redirect_stderr(io.StringIO()) as output:
+                self.assertEqual(api._main(), 2)
+            self.assertIn("--author-user" if not author else "thu thập bình thường", output.getvalue())
+            write.assert_not_called()
+            client.disconnect.assert_awaited_once()
+
+
+class MockMessages:
+    def __init__(self, *senders):
+        self.senders = senders
+
+    def __call__(self, entity, **kwargs):
+        self.kwargs = kwargs
+
+        async def messages():
+            for index, sender in enumerate(self.senders, 1):
+                yield SimpleNamespace(id=index, sender_id=sender, action=None)
+        return messages()
 
 
 class SourceProfileTests(unittest.IsolatedAsyncioTestCase):

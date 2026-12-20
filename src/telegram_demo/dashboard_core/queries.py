@@ -149,7 +149,7 @@ class QueriesMixin:
         return """SELECT m.id FROM messages m JOIN entities e ON e.id=m.entity_id
             LEFT JOIN analyses a ON a.message_id=m.id AND a.run_id=(SELECT MAX(a2.run_id) FROM analyses a2 WHERE a2.message_id=m.id)""" + join
 
-    def _message_filters(self, conn, query="", label="", level="", username="", ids="", source="", base=None, kind="", telegram_status=""):
+    def _message_filters(self, conn, query="", label="", level="", username="", ids="", source="", base=None, kind="", telegram_status="", author=""):
         """Build the shared WHERE clause so page rows and selection ids never drift."""
         query = _text(query, "từ khoá", 256)
         label = _text(label, "nhãn", 80)
@@ -177,6 +177,10 @@ class QueriesMixin:
             args.append(folded)
             if media_search:
                 args.append(folded)
+        author = _text(author, "người gửi", 256)
+        if author:
+            where.append("INSTR(LOWER(json_extract(m.record_json,'$.author')), LOWER(?)) > 0")
+            args.append(author)
         username = _text(username, "nguồn", 256).lstrip("@")
         if username:
             where.append("(e.username=? COLLATE NOCASE OR e.title=? COLLATE NOCASE)")
@@ -236,10 +240,10 @@ class QueriesMixin:
             args.extend(wanted)
         return base + (" WHERE " + " AND ".join(where) if where else ""), args
 
-    def messages(self, conn, query="", label="", level="", limit=20, offset=0, username="", ids="", source="", kind="", telegram_status=""):
+    def messages(self, conn, query="", label="", level="", limit=20, offset=0, username="", ids="", source="", kind="", telegram_status="", author=""):
         _integer(limit, "limit", 1, 100)
         _integer(offset, "offset", 0, 10000000)
-        sql, args = self._message_filters(conn, query, label, level, username, ids, source, kind=kind, telegram_status=telegram_status)
+        sql, args = self._message_filters(conn, query, label, level, username, ids, source, kind=kind, telegram_status=telegram_status, author=author)
         total = conn.execute("SELECT COUNT(*) FROM (" + sql + ")", args).fetchone()[0]
         rows = [dict(r) for r in conn.execute(sql + " ORDER BY m.posted_at DESC,m.id DESC LIMIT ? OFFSET ?", [*args, limit, offset])]
         self._prepare_message_rows(conn, rows)
@@ -286,9 +290,9 @@ class QueriesMixin:
                 'review_stats': reviews.stats(conn), 'reviews_supported': reviews.supported(conn),
                 'all_total': conn.execute('SELECT COUNT(*) FROM messages').fetchone()[0]}
 
-    def message_ids(self, conn, query="", label="", level="", username="", ids="", source="", limit=5000, kind="", telegram_status=""):
+    def message_ids(self, conn, query="", label="", level="", username="", ids="", source="", limit=5000, kind="", telegram_status="", author=""):
         """Select every message matching the filters, capped so one click stays bounded."""
-        sql, args = self._message_filters(conn, query, label, level, username, ids, source, self._message_id_select(conn), kind, telegram_status)
+        sql, args = self._message_filters(conn, query, label, level, username, ids, source, self._message_id_select(conn), kind, telegram_status, author)
         total = conn.execute("SELECT COUNT(*) FROM (" + sql + ")", args).fetchone()[0]
         rows = conn.execute(sql + " ORDER BY m.posted_at DESC,m.id DESC LIMIT ?", [*args, limit + 1]).fetchall()
         wanted = [int(row[0]) for row in rows[:limit]]

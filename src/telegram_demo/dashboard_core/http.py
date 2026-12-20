@@ -296,13 +296,13 @@ class HttpMixin:
                             app._audit(self, "message_view", q['id'])
                         elif route == "/api/messages":
                             if q.pop("ids_only", "") == "1":
-                                result = app.message_ids(conn, q.get("query", ""), q.get("label", ""), q.get("level", ""), q.get("username", ""), q.get("ids", ""), q.get("source", ""), kind=q.get("kind", ""), telegram_status=q.get("telegram_status", ""))
+                                result = app.message_ids(conn, q.get("query", ""), q.get("label", ""), q.get("level", ""), q.get("username", ""), q.get("ids", ""), q.get("source", ""), kind=q.get("kind", ""), telegram_status=q.get("telegram_status", ""), author=q.get("author", ""))
                             else:
                                 try:
                                     limit, offset = int(q.get("limit", "20")), int(q.get("offset", "0"))
                                 except ValueError:
                                     raise DashboardError("limit/offset phải là số nguyên.") from None
-                                result = app.messages(conn, q.get("query", ""), q.get("label", ""), q.get("level", ""), limit, offset, q.get("username", ""), q.get("ids", ""), q.get("source", ""), q.get("kind", ""), q.get("telegram_status", ""))
+                                result = app.messages(conn, q.get("query", ""), q.get("label", ""), q.get("level", ""), limit, offset, q.get("username", ""), q.get("ids", ""), q.get("source", ""), q.get("kind", ""), q.get("telegram_status", ""), author=q.get("author", ""))
                         elif re.fullmatch(r"/api/messages/[1-9][0-9]{0,12}", route):
                             result = app.message_detail(conn, int(route.rsplit("/", 1)[1]))
                             app._audit(self, "message_view", route.rsplit("/", 1)[1])

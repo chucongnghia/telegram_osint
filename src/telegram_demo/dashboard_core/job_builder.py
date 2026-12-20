@@ -40,6 +40,7 @@ class JobBuilderMixin:
                         "linked_groups", "since", "until"},
             "linked_groups": {"channels", "session", "backend"},
             "similar_channels": {"channels", "session", "backend"},
+            "author_messages": {"author_user", "author_limit", "session"},
             "classify": {"limit", "query", "username", "include_demo", "recheck", "message_ids"},
             "lookup": {"username", "limit", "backend", "session"},
             "search": {"keyword", "limit", "backend", "session"},
@@ -168,6 +169,20 @@ class JobBuilderMixin:
                 argv += ["--scope", scope]
             if p.get("query"):
                 argv += ["--query", p["query"]]
+        elif kind == "author_messages":
+            names = self._names(p.get("author_user", ""), "author_user")
+            if len(names) != 1:
+                raise DashboardError("author_user: nhập một username hoặc ID số.")
+            p["author_user"] = names[0]
+            p["author_limit"] = _integer(p.get("author_limit", 100), "author_limit", 1, 500)
+            p["session"] = self._session(p.get("session", ""))
+            candidate = ds.PROJECT_ROOT / ".venv-api" / "bin" / "python"
+            if not candidate.is_file():
+                raise DashboardError("Thiếu Python .venv-api; cấu hình môi trường bằng CLI trước.", "dependency", 409)
+            interpreter = str(candidate)
+            argv = ["api", *dbflag, "--out", output, "--no-photo", "--no-report",
+                    "--author-messages-only", "--author-user", p["author_user"],
+                    "--author-limit", str(p["author_limit"]), "--session", p["session"]]
         elif kind in ("linked_groups", "similar_channels"):
             p["channels"] = _text(p.get("channels", ""), "channels", 2000, True)
             names = self._names(p["channels"])

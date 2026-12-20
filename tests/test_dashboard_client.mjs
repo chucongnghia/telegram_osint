@@ -251,6 +251,24 @@ for (const name of ['Overview', 'Messages', 'Sources', 'Collection', 'Profiles',
   console.log(`PASS render ${name}`);
 }
 assert(rendered.Messages.includes('class="data-table message-table"'), 'message table exposes mobile-specific class');
+assert(rendered.Profiles.includes('Tin nhắn công khai của người này'));
+assert(rendered.Profiles.includes('data-form="author-messages"'));
+assert(rendered.Profiles.includes('id="author-user"') && rendered.Profiles.includes('id="author-limit"'));
+assert(rendered.Messages.includes('Người gửi') && rendered.Messages.includes('name="author"'));
+{
+  await client.submitForm({ target: form('author-messages', [['author_user', '@alice'], ['author_limit', '100']]), preventDefault() {} });
+  const sent = JSON.parse(requests.findLast(r => r.options?.method === 'POST' && r.options.body.includes('"kind":"author_messages"')).options.body);
+  assert.deepEqual(sent.params, { author_user: 'alice', author_limit: 100 });
+  assert.equal(location.hash, '#jobs');
+  assert.deepEqual(JSON.parse(JSON.stringify(client.jobResultTarget({ kind: 'author_messages', params: sent.params }))),
+    { view: 'messages', params: { author: 'alice' }, label: 'Xem tin đã tìm' });
+  const previousParams = client.state.params;
+  client.state.params = new URLSearchParams('author=alice');
+  const html = await client.renderMessages();
+  assert(html.includes('name="author" value="alice"'));
+  assert.equal(requests.findLast(r => r.url.pathname === '/api/messages').url.searchParams.get('author'), 'alice');
+  client.state.params = previousParams;
+}
 {
   const html = rendered.Sources;
   assert(html.startsWith('<div class="section-stack">') && html.endsWith('</section></div>'), 'sources and reach panels share the section stack');
@@ -332,10 +350,10 @@ assert(/<option value="1" selected/.test(client.messageSourceSelect(fixtures.mes
 client.state.params = new URLSearchParams();
 assert.equal((client.messageSourceSelect({ sources: [] }).match(/<option/g) || []).length, 1,
   'without stored sources only the all-sources choice remains');
-const filterForm = form('messages-filter', [['query', 'canh bao'], ['source', '7'], ['label', '']]);
+const filterForm = form('messages-filter', [['query', 'canh bao'], ['source', '7'], ['author', 'an nguy'], ['label', '']]);
 location.hash = '#overview';
 await client.submitForm({ target: filterForm, preventDefault() {} });
-assert.equal(location.hash, '#messages?query=canh+bao&source=7', 'the filter sends the chosen source id and drops empty fields');
+assert.equal(location.hash, '#messages?query=canh+bao&source=7&author=an+nguy', 'the filter sends source and author and drops empty fields');
 const kindSelectHtml = rendered.Messages.match(/<select id="messages-kind"[\s\S]*?<\/select>/)?.[0] || '';
 assert(kindSelectHtml, 'messages offer a native type list');
 for (const value of ['Mọi loại', 'value="text"', 'value="image"', 'value="video"']) {

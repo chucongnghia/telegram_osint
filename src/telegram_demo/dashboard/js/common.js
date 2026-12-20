@@ -52,6 +52,7 @@ export const JOB_NAMES = { image_reanalyze: 'Phân tích lại ảnh', image_rea
   collect_analyze: 'Thu thập & phân tích',
   lookup: 'Tra cứu hồ sơ', search: 'Tìm hồ sơ', download: 'Tải video',
   similar_channels: 'Tìm kênh tương tự',
+  author_messages: 'Tin của',
   content_search: 'Tìm nơi khác có cùng tin',
   message_extract: 'Trích xuất phần ảnh / video',
   image_analyze: 'Đọc ảnh và OCR', image_classify: 'Phân loại ảnh',

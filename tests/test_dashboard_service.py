@@ -2868,6 +2868,76 @@ class DashboardTest(unittest.TestCase):
         for flag in ("--limit", "--jev", "--linked-groups-only"):
             self.assertNotIn(flag, argv)
 
+    def test_author_messages_job_builds_api_argv(self):
+        self.telegram_session("tg_session_test")
+        for name in ("@alice", "123456789"):
+            with self.subTest(name=name):
+                argv, params, db = self.app.build_job("author_messages", None,
+                    {"author_user": name, "session": "tg_session_test"}, "id")
+                self.assertEqual(argv, [str(self.root / ".venv-api" / "bin" / "python"),
+                    str(self.root / "main.py"), "api", "--db", str(db), "--out",
+                    str(self.root / "json_folder" / "dashboard_id.json"), "--no-photo", "--no-report",
+                    "--author-messages-only", "--author-user", name.lstrip("@"),
+                    "--author-limit", "100", "--session", "tg_session_test"])
+                self.assertEqual(params["author_user"], name.lstrip("@"))
+                self.assertEqual(params["author_limit"], 100)
+        argv, _, _ = self.app.build_job("author_messages", None,
+            {"author_user": "alice", "author_limit": 500, "session": "tg_session_test"}, "id")
+        self.assertEqual(argv[argv.index("--author-limit") + 1], "500")
+
+    def test_author_messages_job_rejects_missing_user_and_invalid_limits(self):
+        for params in ({}, {"author_user": ""}, {"author_user": "alice,bob"},
+                       {"author_user": "bad name"}, {"author_user": "alice", "unexpected": True},
+                       *({"author_user": "alice", "author_limit": limit}
+                         for limit in (0, -1, 501, True, 1.5))):
+            with self.subTest(params=params), self.assertRaises(ds.DashboardError):
+                self.app.build_job("author_messages", None, params, "id")
+
+    def test_author_message_filter_matches_pages_and_ids_with_and_without_fts(self):
+        with Database(":memory:") as db:
+            db.save_payload({"posts": [
+                {"channel": "group", "message_id": 1, "text": "Cảnh báo", "author": "An Nguyễn"},
+                {"channel": "group", "message_id": 2, "text": "Cảnh báo", "author": "Bình"},
+            ]})
+            for fallback in (False, True):
+                with self.subTest(fallback=fallback), patch.object(self.app, "_messages_fts_available",
+                        return_value=not fallback and self.app._messages_fts_available(db.conn)):
+                    for query in ("", "Cảnh", "nh"):
+                        result = self.app.messages(db.conn, author="an nguy", query=query)
+                        self.assertEqual(result["total"], 1)
+                        self.assertEqual(result["items"][0]["sender"], "An Nguyễn")
+                        self.assertEqual(self.app.message_ids(db.conn, author="an nguy", query=query)["ids"],
+                                         [result["items"][0]["id"]])
+                        self.assertEqual(self.app.messages(db.conn, author="không khớp", query=query)["total"], 0)
+                        self.assertEqual(self.app.message_ids(db.conn, author="không khớp", query=query)["ids"], [])
+
+    def test_author_message_filter_http_pages_and_selection(self):
+        with Database(self.dbpath) as db:
+            db.save_payload({"posts": [{"channel": "publicone", "message_id": 8,
+                "text": "Tin của An", "author": "An Nguyễn"}]})
+        with patch.object(ds, "lan_addresses", return_value=set()), \
+                patch.object(ds.ThreadingHTTPServer, "__init__", autospec=True, return_value=None) as init:
+            server = self.app.create_server(0)
+        server.server_port = 8765
+        handler_type = init.call_args.args[2]
+        for selection in (False, True):
+            for author, total in (("an+nguy", 1), ("khongkhop", 0)):
+                with self.subTest(selection=selection, author=author):
+                    handler = handler_type.__new__(handler_type)
+                    handler.command, handler.server = "GET", server
+                    handler.path = f"/api/messages?author={author}" + ("&ids_only=1" if selection else "")
+                    handler.client_address = ("127.0.0.1", 1234)
+                    handler.connection = Mock()
+                    handler.headers = Message()
+                    handler.headers["Host"] = "127.0.0.1:8765"
+                    handler.rfile, handler.wfile = io.BytesIO(), io.BytesIO()
+                    handler.send_response, handler.send_header, handler.end_headers = Mock(), Mock(), Mock()
+                    handler.do_GET()
+                    self.assertEqual(handler.send_response.call_args.args[0], 200)
+                    result = json.loads(handler.wfile.getvalue())
+                    self.assertEqual(result["total"], total)
+                    self.assertEqual(len(result["ids" if selection else "items"]), total)
+
     def test_similar_channels_job_rejects_bad_names_and_extra_params(self):
         self.telegram_session()
         for channels in ("", "bad name", "https://t.me/chan", "../chan", "chan;id", "a" * 33,
