@@ -158,6 +158,15 @@ class DashboardTest(unittest.TestCase):
             db.conn.commit()
         return source_id
 
+    def test_bootstrap_reports_server_older_than_sources_on_disk(self):
+        from telegram_demo.dashboard_core import settings
+        self.assertIs(self.app.bootstrap("token")["server_stale"], False)
+        with patch.object(settings, "source_fingerprint", return_value="changed-on-disk"):
+            self.assertIs(self.app.bootstrap("token")["server_stale"], True)
+        fingerprint = settings.source_fingerprint()
+        self.assertRegex(fingerprint, r"^[0-9a-f]{64}$")
+        self.assertEqual(fingerprint, settings.source_fingerprint())
+
     def test_watch_list_is_lazy_readonly_and_only_lists_collected_real_chat_sources(self):
         manager, constructor = self.fake_watches()
         expected = {self.watch_source(), self.watch_source("legacy", kind="unknown"),

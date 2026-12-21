@@ -236,6 +236,20 @@ await vm.runInContext('bootstrap()', context);
 assert.equal(client.state.db, 'fixture.db', 'bootstrap selects the active database without a database control');
 assert.equal(client.state.bootstrap, fixtures.bootstrap, 'bootstrap loads normally without topbar controls');
 console.log('PASS bootstrap works without removed topbar controls');
+{
+  const banner = { hidden: true, textContent: '' };
+  const previousQS = document.querySelector;
+  document.querySelector = selector => selector === '#stale-server' ? banner : previousQS(selector);
+  fixtures.bootstrap.server_stale = true;
+  await vm.runInContext('bootstrap()', context);
+  assert(!banner.hidden && banner.textContent.includes('python main.py dashboard --open'), 'stale server shows a persistent restart banner');
+  fixtures.bootstrap.server_stale = false;
+  await vm.runInContext('bootstrap()', context);
+  assert(banner.hidden && banner.textContent === '', 'current server hides the banner');
+  delete fixtures.bootstrap.server_stale;
+  document.querySelector = previousQS;
+  console.log('PASS stale server banner follows bootstrap.server_stale');
+}
 client.state.bootstrap = fixtures.bootstrap;
 client.state.db = 'fixture.db';
 

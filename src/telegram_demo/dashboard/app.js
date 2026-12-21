@@ -62,6 +62,11 @@ function setHeader(instant = false) {
 export async function bootstrap() {
   const data = await api('bootstrap', { db: false });
   state.bootstrap = data;
+  const stale = $('#stale-server');
+  if (stale) {
+    stale.hidden = data.server_stale !== true;
+    stale.textContent = stale.hidden ? '' : 'Mã nguồn đã được cập nhật nhưng máy chủ dashboard vẫn chạy bản cũ, nên một số bộ lọc hoặc chức năng mới có thể trả kết quả sai hoặc rỗng. Hãy tắt dashboard rồi chạy lại: python main.py dashboard --open';
+  }
   state.me = data.accounts_enabled ? await api('me', { db: false }) : null;
   renderIdentity();
   applyPermissions();

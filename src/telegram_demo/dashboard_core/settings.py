@@ -1,11 +1,13 @@
 """Private dashboard settings, vision configuration, and session selection."""
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import json
 import os
 import re
 import shutil
+from pathlib import Path
 from urllib.parse import urlsplit
 
 from ..incitement import LABELS_VI
@@ -18,6 +20,29 @@ from .common import (
     _vision_endpoint,
     _vision_model_name,
 )
+
+
+_PACKAGE_DIR = Path(__file__).resolve().parents[1]
+
+
+def source_fingerprint() -> str:
+    """Hash of the package's Python sources on disk (content, not mtime)."""
+    digest = hashlib.sha256()
+    for path in sorted(_PACKAGE_DIR.rglob("*.py")):
+        if "__pycache__" in path.parts:
+            continue
+        try:
+            data = path.read_bytes()
+        except OSError:
+            data = b""
+        digest.update(path.relative_to(_PACKAGE_DIR).as_posix().encode() + b"\0" + data + b"\0")
+    return digest.hexdigest()
+
+
+#: Captured when the server process imports this module. The browser always loads the
+#: current JS from disk, so a server started before a code update can silently disagree
+#: with it (e.g. a new filter returning nothing); bootstrap reports that mismatch.
+STARTUP_SOURCE_FINGERPRINT = source_fingerprint()
 
 
 VISION_PROVIDERS = ("gemini", "deepseek", "openai")
@@ -197,7 +222,8 @@ class SettingsMixin:
 
     def bootstrap(self, token):
         return {"token": token, "accounts_enabled": self.accounts_enabled, "labels_vi": LABELS_VI, "databases": [{"name": name, "label": name} for name in self.databases()],
-                "active_database": self.db_path.name, "config": self.config(), "version": "1.0", "jobs": self.jobs()}
+                "active_database": self.db_path.name, "config": self.config(), "version": "1.0", "jobs": self.jobs(),
+                "server_stale": source_fingerprint() != STARTUP_SOURCE_FINGERPRINT}
 
     def settings(self, data):
         from .. import dashboard_service as ds
