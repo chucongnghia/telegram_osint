@@ -336,9 +336,12 @@ class RetentionTests(unittest.TestCase):
     def test_dry_run_leaves_closed_databases_unchanged_and_reads_live_wal(self):
         app = ds.DashboardApp(self.path)
         app.close()
-        before = {p.name: p.read_bytes() for p in self.data.iterdir()}
+        # SQLite-native readers may create/update WAL coordination sidecars.
+        before = {p.name: p.read_bytes() for p in self.data.iterdir()
+                  if not p.name.endswith(('-wal', '-shm'))}
         self.assertEqual(self.cli("--job-files", "--messages-older-than", "180")[0], 1)
-        self.assertEqual(before, {p.name: p.read_bytes() for p in self.data.iterdir()})
+        self.assertEqual(before, {p.name: p.read_bytes() for p in self.data.iterdir()
+                                  if not p.name.endswith(('-wal', '-shm'))})
         with Database(self.path) as db:
             db.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
             db.save_payload({"posts": [{"channel": "wal", "message_id": "1", "text": "in live WAL",

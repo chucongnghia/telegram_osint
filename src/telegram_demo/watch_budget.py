@@ -1,10 +1,10 @@
 """Shared watch Jev ledger and settings; reading these never starts a runner."""
 from contextlib import contextmanager
 from datetime import datetime, timezone
-import os
 from pathlib import Path
 import sqlite3
 
+from .private_io import ensure_private_db_file
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS jev_usage (day TEXT PRIMARY KEY, classified INTEGER NOT NULL);
@@ -32,11 +32,7 @@ def set_limit(store, limit):
 def open_budget(path):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
-    try:
-        os.fchmod(fd, 0o600)
-    finally:
-        os.close(fd)
+    ensure_private_db_file(path)
     store = sqlite3.connect(path, timeout=10)
     try:
         store.executescript(SCHEMA)

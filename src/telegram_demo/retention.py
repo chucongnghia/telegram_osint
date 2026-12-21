@@ -7,13 +7,15 @@ import json
 import os
 from pathlib import Path
 import re
-import shutil
 import sqlite3
-import stat
 import tempfile
 import time
 
-from .private_io import private_directory, private_regular_files, unlink_private_file
+from .private_io import (check_regular_db_file, ensure_private_db_file, private_directory,
+                         private_regular_files, unlink_private_file)
+from .sqlite_util import readonly_connection
+
+LIVE_LOCK_SUFFIX = ".live-lock"
 
 JOB_JSON_PATTERN = re.compile(r"dashboard_([0-9a-f]{32})\.json")
 BACKUP_PATTERN = re.compile(r"[^/]*backup[^/]*\.sqlite3(?:\.enc)?")
@@ -30,53 +32,19 @@ def prune_files(directory, pattern, plan):
 
 @contextmanager
 def readonly_snapshot(path):
-    """Inspect a stable private copy, including committed WAL frames.
+    """Inspect a private SQLite backup, including committed WAL frames.
 
-    Even mode=ro SQLite can create WAL/SHM beside a closed source database and
-    change shared-memory read marks. Copy without opening source SQLite, retry
-    concurrent changes, and let SQLite recover its WAL index only in temp space.
+    SQLite owns all source descriptors and their locks. The read-only source
+    connection may create WAL/SHM coordination files (see readonly_connection).
+    Only the private copy is changed to DELETE journal mode.
     """
-    path = Path(path).expanduser().absolute()
     with tempfile.TemporaryDirectory(prefix="tg-retention-") as temporary:
         target = Path(temporary) / "snapshot.sqlite3"
-        for attempt in range(3):
-            signatures = {}
-            with private_directory(path.parent) as directory:
-                for suffix in ("", "-wal"):
-                    name = path.name + suffix
-                    try:
-                        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=directory)
-                    except FileNotFoundError:
-                        if not suffix:
-                            raise
-                        signatures[name] = None
-                        Path(str(target) + suffix).unlink(missing_ok=True)
-                        continue
-                    with os.fdopen(fd, "rb") as source:
-                        info = os.fstat(source.fileno())
-                        if not stat.S_ISREG(info.st_mode):
-                            raise ValueError("Database/WAL phải là file thường")
-                        signatures[name] = info
-                        dest = Path(str(target) + suffix)
-                        with dest.open("wb") as stream:
-                            os.chmod(dest, 0o600)
-                            shutil.copyfileobj(source, stream)
-
-                def signature(info):
-                    return None if info is None else (info.st_dev, info.st_ino, info.st_size,
-                                                      info.st_mtime_ns, info.st_ctime_ns)
-
-                stable = True
-                for name, before in signatures.items():
-                    try:
-                        after = os.stat(name, dir_fd=directory, follow_symlinks=False)
-                    except FileNotFoundError:
-                        after = None
-                    stable &= signature(before) == signature(after)
-                if stable:
-                    break
-        else:
-            raise ValueError("Database đang thay đổi; hãy thử xem trước lại sau")
+        ensure_private_db_file(target)
+        with readonly_connection(path) as source:
+            with closing(sqlite3.connect(target)) as dest:
+                source.backup(dest)
+                dest.execute("PRAGMA journal_mode=DELETE")
         with closing(sqlite3.connect(target.as_uri() + "?mode=ro", uri=True)) as conn:
             conn.row_factory = sqlite3.Row
             yield conn
@@ -84,24 +52,33 @@ def readonly_snapshot(path):
 
 @contextmanager
 def dashboard_state(data_dir):
-    """Read existing state only, rejecting symlink ancestors and database files."""
-    try:
-        with private_directory(data_dir) as directory:
-            fd = os.open("dashboard.sqlite3", os.O_RDONLY | os.O_NOFOLLOW, dir_fd=directory)
-    except FileNotFoundError:
-        yield None, False
-        return
+    """Read existing state and probe the same sidecar lease used by JobStore."""
+    fd = None
     try:
         try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            live = False
-        except BlockingIOError:
-            live = True
+            with private_directory(data_dir) as directory:
+                check_regular_db_file("dashboard.sqlite3", dir_fd=directory)
+                try:
+                    check_regular_db_file("dashboard.sqlite3" + LIVE_LOCK_SUFFIX, dir_fd=directory)
+                    fd = os.open("dashboard.sqlite3" + LIVE_LOCK_SUFFIX,
+                                 os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+                except FileNotFoundError:
+                    pass  # A scan must not create a missing lease file.
+        except FileNotFoundError:
+            yield None, False
+            return
+        live = False
+        if fd is not None:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                live = True
         target = Path(data_dir).absolute() / "dashboard.sqlite3"
         with readonly_snapshot(target) as conn:
             yield conn, live
     finally:
-        os.close(fd)
+        if fd is not None:
+            os.close(fd)
 
 
 def active_job_ids(data_dir):

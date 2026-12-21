@@ -20,8 +20,8 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 from ..message_parts import attach_message_parts
-from ..private_io import unlink_private_file
-from ..retention import JOB_JSON_PATTERN
+from ..private_io import ensure_private_db_file, private_directory, unlink_private_file
+from ..retention import JOB_JSON_PATTERN, LIVE_LOCK_SUFFIX
 from ..sqlite_util import enable_wal
 
 from .common import (
@@ -60,6 +60,7 @@ class JobStore:
 
     def __init__(self, path: Path):
         path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        ensure_private_db_file(path)
         self.path = path
         self._lock = threading.Lock()
         self.conn = sqlite3.connect(path, timeout=10, check_same_thread=False)
@@ -69,10 +70,12 @@ class JobStore:
             self.conn.execute("PRAGMA synchronous=NORMAL")
             self.conn.executescript(self.SCHEMA)
             self.conn.commit()
-        os.chmod(path, 0o600)
         # A shared lease lets CLI cleanup distinguish a live dashboard from
         # interrupted jobs in durable history, without probing network sockets.
-        self._lease = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+        with private_directory(path.parent) as directory:
+            self._lease = os.open(path.name + LIVE_LOCK_SUFFIX,
+                                  os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600, dir_fd=directory)
+        os.fchmod(self._lease, 0o600)
         try:
             fcntl.flock(self._lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:

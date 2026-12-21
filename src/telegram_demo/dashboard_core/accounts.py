@@ -11,6 +11,7 @@ from pathlib import Path
 import sqlite3
 
 from ..sqlite_util import enable_wal
+from ..private_io import ensure_private_db_file
 from .common import DashboardError
 
 ROLES = {"viewer": 0, "reviewer": 1, "admin": 2}
@@ -73,11 +74,7 @@ class AccountStore:
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         # Create privately before SQLite opens it; do not follow a final symlink.
-        fd = os.open(self.path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
-        try:
-            os.fchmod(fd, 0o600)
-        finally:
-            os.close(fd)
+        ensure_private_db_file(self.path)
         with self.connect() as conn:
             enable_wal(conn, timeout=5)
             conn.executescript(SCHEMA)

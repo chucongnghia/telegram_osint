@@ -2,11 +2,45 @@
 from __future__ import annotations
 
 import json
+import errno
 import os
 import stat
 from contextlib import contextmanager
 from pathlib import Path
 import tempfile
+
+
+def check_regular_db_file(path, *, dir_fd=None):
+    """Validate a DB entry without opening an fd that could drop SQLite locks."""
+    info = os.lstat(path, dir_fd=dir_fd)
+    if stat.S_ISLNK(info.st_mode):
+        raise OSError(errno.ELOOP, os.strerror(errno.ELOOP), os.fspath(path))
+    if not stat.S_ISREG(info.st_mode):
+        raise ValueError("Database/WAL phải là file thường")
+    return info
+
+
+def ensure_private_db_file(path, *, dir_fd=None):
+    """Create privately or chmod an existing DB, never opening an existing inode.
+
+    Closing *any* raw descriptor for an existing DB drops this process's SQLite
+    fcntl locks. O_EXCL makes closing the newly created descriptor safe. Callers
+    using private_directory can retain their ancestor protection via dir_fd.
+    """
+    while True:
+        try:
+            info = check_regular_db_file(path, dir_fd=dir_fd)
+        except FileNotFoundError:
+            try:
+                fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW,
+                             0o600, dir_fd=dir_fd)
+            except FileExistsError:
+                continue
+            os.close(fd)
+            return
+        if stat.S_IMODE(info.st_mode) != 0o600:
+            os.chmod(path, 0o600, dir_fd=dir_fd, follow_symlinks=False)
+        return
 
 
 @contextmanager

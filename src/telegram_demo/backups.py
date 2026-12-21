@@ -20,6 +20,7 @@ import struct
 import tempfile
 
 from .private_io import private_directory
+from .sqlite_util import readonly_connection
 
 MAGIC = b'TGOBK1\n'
 CHUNK_SIZE = 1024 * 1024
@@ -105,7 +106,7 @@ def create_encrypted_backup(db_path, out_path, passphrase):
     os.close(fd)
     output_created = False
     try:
-        with closing(sqlite3.connect(source.as_uri() + '?mode=ro', uri=True)) as conn:
+        with readonly_connection(source) as conn:
             with closing(sqlite3.connect(temporary)) as dest:
                 conn.backup(dest)
                 dest.execute('PRAGMA journal_mode=DELETE')

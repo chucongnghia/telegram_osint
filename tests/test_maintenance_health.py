@@ -260,7 +260,9 @@ class MaintenanceTests(unittest.TestCase):
             conn.execute('UPDATE maintenance_policy SET state_json=?',
                          (json.dumps({'backup_at': (NOW - timedelta(hours=49)).isoformat(), 'backup_result': 'ok'}),))
         disk = SimpleNamespace(f_bavail=100, f_blocks=10000, f_frsize=1024**2)
-        before = {p: p.read_bytes() for p in self.data.iterdir() if p.is_file()}
+        # mode=ro preserves application data while SQLite manages WAL/SHM.
+        before = {p: p.read_bytes() for p in self.data.iterdir()
+                  if p.is_file() and not p.name.endswith(('-wal', '-shm'))}
         result = health.collect_health(self.db, self.store, now=NOW, statvfs=lambda _: disk, media_dirs=[])
         self.assertEqual(result['status'], 'warn')
         checks = {r['name']: r for r in result['checks']}
@@ -270,7 +272,8 @@ class MaintenanceTests(unittest.TestCase):
         self.assertEqual(checks['schema']['detail']['migration_pending'], False)
         self.assertEqual(checks['counts']['detail']['messages'], 2)
         self.assertNotIn('PRIVATE_MESSAGE', json.dumps(result))
-        self.assertEqual({p: p.read_bytes() for p in self.data.iterdir() if p.is_file()}, before)
+        self.assertEqual({p: p.read_bytes() for p in self.data.iterdir()
+                          if p.is_file() and not p.name.endswith(('-wal', '-shm'))}, before)
 
     def test_health_ok_error_and_migration_pending_without_migrating(self):
         disk = SimpleNamespace(f_bavail=20, f_blocks=100, f_frsize=1024**3)

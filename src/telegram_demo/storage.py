@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING
 from . import paths, versions
 from .paths import DATA_DIR
 from .sqlite_util import enable_wal
+from .private_io import ensure_private_db_file
 from .video_schema import VIDEO_SCHEMA
 from .image_schema import IMAGE_SCHEMA
 from .vision_translations import SCHEMA as VISION_TRANSLATIONS_SCHEMA
@@ -288,9 +289,7 @@ class Database(CasesMixin):
                 target = Path(self.path).expanduser().absolute()
                 target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
                 # Create with restrictive permissions before SQLite opens it.
-                fd = os.open(target, os.O_CREAT | os.O_RDWR, 0o600)
-                os.close(fd)
-                os.chmod(target, 0o600)
+                ensure_private_db_file(target)
                 self.path = str(target)
             self.conn = sqlite3.connect(self.path, timeout=30)
             self.conn.row_factory = sqlite3.Row

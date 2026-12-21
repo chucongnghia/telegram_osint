@@ -21,7 +21,7 @@ from urllib import request
 from urllib.parse import urlsplit
 
 from . import incitement, paths, reviews
-from .private_io import write_private_json
+from .private_io import ensure_private_db_file, write_private_json
 from .storage import APPLICATION_ID
 
 DEFAULTS = dict(enabled=False, telegram_enabled=False, email_enabled=False,
@@ -198,9 +198,7 @@ class AlertDispatcher:
         self.clock, self.transport = clock, transport or Transport()
         self._lease = None
         self.store_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        fd = os.open(self.store_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
-        os.fchmod(fd, 0o600)
-        os.close(fd)
+        ensure_private_db_file(self.store_path)
         with closing(self._connect()) as conn:
             conn.executescript(SCHEMA)
 

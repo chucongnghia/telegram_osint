@@ -36,6 +36,7 @@ from uuid import uuid4
 from .analyzer import ANALYZER_VERSION, analyze, clean_text
 from .storage import Database
 from .sqlite_util import enable_wal
+from .private_io import ensure_private_db_file
 from .time_range import as_utc
 from .record_ocr import apply_ocr_record
 from .collection_jev import CollectionJev
@@ -212,11 +213,9 @@ class WatchManager:
                               ("event_poll_seconds", self._event_poll_seconds)):
             if not math.isfinite(seconds) or seconds <= 0:
                 raise ValueError(f"{name} must be positive and finite")
-        self.store_path = Path(store_path).expanduser().resolve()
+        self.store_path = Path(store_path).expanduser().absolute()
         self.store_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        fd = os.open(self.store_path, os.O_CREAT | os.O_RDWR, 0o600)
-        os.close(fd)
-        os.chmod(self.store_path, 0o600)
+        ensure_private_db_file(self.store_path)
         self._lock = threading.RLock()
         self._idle = threading.Condition(self._lock)
         self._deleting = set()

@@ -13,7 +13,7 @@ import threading
 
 from . import paths, retention
 from .backups import create_encrypted_backup, passphrase
-from .private_io import private_directory
+from .private_io import ensure_private_db_file, private_directory
 from .storage import Database
 
 DEFAULTS = dict(prune_job_files_days=None, prune_messages_days=None, backup_enabled=False,
@@ -52,9 +52,7 @@ def connect(store):
     path = store_path(store)
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     with private_directory(path.parent) as directory:
-        fd = os.open(path.name, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600, dir_fd=directory)
-        os.fchmod(fd, 0o600)
-        os.close(fd)
+        ensure_private_db_file(path.name, dir_fd=directory)
     with closing(sqlite3.connect(path, timeout=10)) as conn:
         conn.row_factory = sqlite3.Row
         conn.executescript(SCHEMA)
