@@ -1277,3 +1277,10 @@ html:not([data-fx=off]) :is(.content-graph-edge, .content-graph-node) { transiti
 .case-card-actions { margin-left: auto; }
 .btn.btn--secondary.btn--danger { background: #fff; border-color: #f5a3a3; color: #b81414; }
 .btn.btn--secondary.btn--danger:hover { background: #fdf1f1; border-color: #e88a8a; color: #8f1010; }
+
+.recent-searches-more { margin-top: 12px; }
+.recent-searches-more > summary { cursor: pointer; width: fit-content; color: var(--action); font-weight: 500; padding: 4px 0; }
+.recent-searches-more > summary:focus-visible { outline: 2px solid var(--action); outline-offset: 2px; border-radius: 4px; }
+.recent-searches-more > ul { margin-top: 12px; }
+.recent-searches-more:not([open]) .recent-searches-more-open,
+.recent-searches-more[open] .recent-searches-more-closed { display: none; }

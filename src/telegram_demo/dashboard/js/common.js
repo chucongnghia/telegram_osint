@@ -68,7 +68,7 @@ export const STATUS_NAMES = {
 export const state = {
   bootstrap: null, db: '', view: 'overview', params: new URLSearchParams(),
   controller: null, revision: 0, jobs: [], pollTimer: null, polling: false,
-  expandedJobs: new Map(), selectedVideo: '', videos: null, selectedImage: '', images: null, drawerTrigger: null, drawerRevision: 0,
+  expandedJobs: new Map(), recentSearchesOpen: false, selectedVideo: '', videos: null, selectedImage: '', images: null, drawerTrigger: null, drawerRevision: 0,
   messageAnalysis: null, analysisTrigger: null, messageSelection: new Set(), messageSelecting: false,
   watches: null, watchesDb: '', watchTimer: null, watchPolling: false, watchError: '',
   watchCreate: null, watchTrigger: null, watchActions: new Set(),

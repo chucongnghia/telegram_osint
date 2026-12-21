@@ -452,6 +452,8 @@ function bindShell() {
   installPalette();
   if (typeof MutationObserver !== 'undefined') new MutationObserver(() => applyPermissions()).observe(document.body, { childList: true, subtree: true });
   if ($('#global-query')) $('#global-query').maxLength = 256;
+  // <details> toggle does not bubble; remember the recent-searches fold across re-renders.
+  document.addEventListener('toggle', (event) => { if (event.target?.matches?.('[data-recent-searches]')) state.recentSearchesOpen = event.target.open; }, true);
   document.addEventListener('click', (event) => {
     // Ctrl/Cmd+click anywhere on a message row toggles it instead of opening the part.
     if (!(event.ctrlKey || event.metaKey) || state.view !== 'messages') return;

@@ -209,13 +209,24 @@ export async function renderContentSearch(signal, filters) {
   }
   if (!signal?.aborted && db === state.db) state.contentSearch = { db, data, detail };
   const latestPublic = list(data.searches).find(item => item.public_quota);
-  const recent = list(data.searches).map(item => `<li>${button(`#${item.id} · ${CONTENT_SEARCH_STATUS[item.status] || item.status} · ${date(item.created_at)}`, 'content-search-select', `data-id="${esc(item.id)}" data-message="${esc(item.message_row_id)}"`)}<span class="muted" data-search-counts="${esc(item.id)}"> <span data-search-count="${Number(item.exact_count) || 0}">${number(item.exact_count)}</span> trùng khớp · <span data-search-count="${Number(item.near_count) || 0}">${number(item.near_count)}</span> gần giống · <span data-search-count="${Number(item.partial_count) || 0}">${number(item.partial_count)}</span> một phần</span>${item.error_code ? `<p class="muted">${esc(contentSearchError(item.error_code))}</p>` : ''}</li>`).join('');
+  const recentItems = list(data.searches).map(item => `<li>${button(`#${item.id} · ${CONTENT_SEARCH_STATUS[item.status] || item.status} · ${date(item.created_at)}`, 'content-search-select', `data-id="${esc(item.id)}" data-message="${esc(item.message_row_id)}"`)}<span class="muted" data-search-counts="${esc(item.id)}"> <span data-search-count="${Number(item.exact_count) || 0}">${number(item.exact_count)}</span> trùng khớp · <span data-search-count="${Number(item.near_count) || 0}">${number(item.near_count)}</span> gần giống · <span data-search-count="${Number(item.partial_count) || 0}">${number(item.partial_count)}</span> một phần</span>${item.error_code ? `<p class="muted">${esc(contentSearchError(item.error_code))}</p>` : ''}</li>`);
+  const recent = recentSearchList(recentItems, list(data.searches).findIndex(item => String(item.id) === String(selected)));
   const search = detail.search;
   const errors = search ? Object.values(search.stats?.errors || {}).map(error => `<p class="muted">${esc(contentSearchError(error))}</p>`).join('') : '';
   const busy = state.jobs.find(job => job.kind === 'content_search' && job.params?.db === db && ['queued', 'running', 'cancelling'].includes(job.status) && (!message || String(job.params?.message_id) === message));
   const graph = contentGraphModel(origin, entity, detail.hits, Boolean(busy));
   if (!signal?.aborted && db === state.db) state.contentGraph = graph;
-  return `<div class="section-stack"><div class="content-search-top">${panel('Tìm ngoài nguồn đã thu thập', '', filters + upgrade + contentSearchForm(origin))}${contentGraphPanel(graph, Boolean(search))}</div>${panel('Các lượt tìm gần đây', '', `${contentSearchBusy(busy)}${contentSearchQuota(latestPublic?.public_quota)}${recent ? `<ul class="section-stack">${recent}</ul>` : '<p class="muted">Chưa có lượt tìm.</p>'}`)}${panel(search ? `Kết quả lượt #${search.id} · ${CONTENT_SEARCH_STATUS[search.status] || search.status}` : 'Kết quả', '', `${errors}${search?.queries ? `<p class="muted">Từ khoá: ${esc(search.queries.join(' · '))}</p>` : ''}${contentSearchQuota(search?.public_quota)}${contentSearchHits(detail.hits)}`)}</div>`;
+  return `<div class="section-stack"><div class="content-search-top">${panel('Tìm ngoài nguồn đã thu thập', '', filters + upgrade + contentSearchForm(origin))}${contentGraphPanel(graph, Boolean(search))}</div>${panel('Các lượt tìm gần đây', '', `${contentSearchBusy(busy)}${contentSearchQuota(latestPublic?.public_quota)}${recent || '<p class="muted">Chưa có lượt tìm.</p>'}`)}${panel(search ? `Kết quả lượt #${search.id} · ${CONTENT_SEARCH_STATUS[search.status] || search.status}` : 'Kết quả', '', `${errors}${search?.queries ? `<p class="muted">Từ khoá: ${esc(search.queries.join(' · '))}</p>` : ''}${contentSearchQuota(search?.public_quota)}${contentSearchHits(detail.hits)}`)}</div>`;
+}
+export const RECENT_SEARCHES_VISIBLE = 3;
+// Newest searches stay visible; older ones collapse. The selected search is never hidden.
+export function recentSearchList(items, selectedIndex = -1) {
+  if (!items.length) return '';
+  const shown = items.slice(0, RECENT_SEARCHES_VISIBLE), hidden = items.slice(RECENT_SEARCHES_VISIBLE);
+  const head = `<ul class="section-stack">${shown.join('')}</ul>`;
+  if (!hidden.length) return head;
+  const open = state.recentSearchesOpen === true || selectedIndex >= RECENT_SEARCHES_VISIBLE;
+  return `${head}<details class="recent-searches-more" data-recent-searches${open ? ' open' : ''}><summary><span class="recent-searches-more-closed">Xem thêm ${hidden.length} lượt cũ hơn</span><span class="recent-searches-more-open">Thu gọn</span></summary><ul class="section-stack">${hidden.join('')}</ul></details>`;
 }
 export async function contentSearchAction(action, target) {
   if (!action.startsWith('content-search-')) return false;

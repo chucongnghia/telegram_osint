@@ -203,7 +203,7 @@ vm.runInContext(source.replace(/^export (?=(?:async )?function|const|let|class)/
     fxCountMarkup, fxCounts, fxCharts, fxBadge, fxTabInk, fxTabs, fxJobTransitions, fxJobEffects, updateJobs, fxReviewPositions, fxReviewFlip,
     fxLevel, fxSetLevel, fxOn, fxAnimate, fxDone, fxRipple, fxFlip, fxEnter, fxNavPill, fxOpenDialog, fxCloseDialog, fxInstall, fxSkeleton, toast,
     maintenanceForm, healthAction,
-    pollJobs, openMessage, contentSearchForm, contentSearchHits, contentSearchError, contentSearchQuota, renderContentSearch, submitContentSearch, contentSearchAction,
+    pollJobs, openMessage, contentSearchForm, contentSearchHits, contentSearchError, contentSearchQuota, recentSearchList, RECENT_SEARCHES_VISIBLE, renderContentSearch, submitContentSearch, contentSearchAction,
     spreadTelegramLink, spreadOriginMarkup, spreadEdgeActions, spreadOriginsBusy, spreadOriginsNotice,
     renderSpread, spreadFilters, clusterMarkup, spreadTimeline, graphMarkup, spreadAction, spreadForm, spreadGraphLayout, spreadGraphSvg, spreadGraphRows, spreadTableMarkup, mountSpreadGraph, stopSpreadGraph, spreadGraphHighlight,
     renderCases, caseItemMarkup, caseAction, caseForm,
@@ -3510,6 +3510,22 @@ console.log('PASS settings tabs, admin visibility, keyboard, health checks, esca
   assert(html.includes('maxlength="200"') && html.includes('max="200"'), 'form bounds custom query and raw results');
   assert(!html.includes(hostile) && html.includes('&lt;script'), 'original excerpt, queries, titles and snippets are escaped');
   assert(!html.includes(' text '.repeat(100)) && !html.includes('class="hint"'), 'bounded snippets and visible muted guidance');
+  {
+    const items = Array.from({ length: 7 }, (_, i) => `<li>item-${i}</li>`);
+    assert.equal(client.recentSearchList([]), '');
+    assert(!client.recentSearchList(items.slice(0, 3)).includes('<details'), 'three or fewer searches need no fold');
+    client.state.recentSearchesOpen = false;
+    const folded = client.recentSearchList(items);
+    const [visible, rest] = folded.split('<details');
+    assert(visible.includes('item-0') && visible.includes('item-2') && !visible.includes('item-3'), 'newest searches stay visible');
+    assert(rest.includes('item-3') && rest.includes('item-6') && rest.includes('Xem thêm 4 lượt cũ hơn') && rest.includes('Thu gọn'));
+    assert(!/<details[^>]*\sopen/.test(folded), 'older searches start folded');
+    assert(/<details[^>]*\sopen/.test(client.recentSearchList(items, 5)), 'the selected search is never hidden');
+    client.state.recentSearchesOpen = true;
+    assert(/<details[^>]*\sopen/.test(client.recentSearchList(items)), 'the fold remembers being opened');
+    client.state.recentSearchesOpen = false;
+    console.log('PASS recent content searches fold older runs and keep the selected run visible');
+  }
   for (const label of ['Trùng khớp', 'Chưa thu thập', 'Kênh công khai', 'Đã tham gia', 'Cùng người gửi', 'cùng tài khoản', 'Chuyển tiếp', 'Mở trên Telegram', 'Xem tin đã lưu', 'Thu thập nguồn này', '0/10', 'Đã hết lượt']) assert(html.includes(label), label);
   assert(client.contentSearchHits([{ ...hit, similarity: 'partial', containment: .62, same_sender_basis: 'display_name', collected_source: true }]).includes('Một phần 62%'), 'partial badge carries coverage');
   assert(client.contentSearchHits([{ ...hit, same_sender_basis: 'display_name' }]).includes('trùng tên hiển thị'), 'name matches are distinct from account matches');
