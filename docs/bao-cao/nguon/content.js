@@ -21,6 +21,7 @@ const features = [
       'Danh sách nguồn ứng viên (username, tên hiển thị, loại kênh/nhóm/bot/người dùng), xếp theo mức liên quan với từ khoá.',
       'Kết quả mỗi lượt tìm được lưu thành một **lượt chạy** trong SQLite, có thể xem lại hoặc xuất JSON.',
       'Trên dashboard chỉ hiện các nguồn **mới** (chưa có tin trong CSDL), giúp tập trung vào phần chưa được thu thập.',
+      'Nút **Tìm thêm trên Telegago** mở công cụ tìm kiếm Telegram của bên thứ ba (Google Programmable Search) với cùng từ khoá trong một thẻ mới, để mở rộng tìm kiếm ra ngoài phạm vi Telegram API. Kết quả trên Telegago không được nhập tự động; người dùng tự chọn nguồn để thêm.',
     ],
     steps: [
       'Mở trang **Thu thập dữ liệu**, khung **Tìm nguồn theo từ khóa**.',
@@ -70,7 +71,7 @@ const features = [
     use: [
       'Bản ghi tin nhắn gồm nội dung, thời điểm, lượt xem, thông tin chuyển tiếp và liên kết media, cùng **lượt chạy** ghi lại tham số thu thập.',
       'Hồ sơ nguồn: mô tả (“about”) và số người theo dõi, lưu theo thời gian để phục vụ chức năng C5, C6. Có thể tắt bằng `--no-source-profile`.',
-      'Tuỳ chọn tải ảnh/video về thư mục media (`--media-dir`) và OCR ngay (`--ocr`). Lệnh `download` tải đúng một video theo link bài đăng.',
+      'Tuỳ chọn tải ảnh/video về thư mục media (`--media-dir`) và OCR ngay (`--ocr`). Lệnh `download` (và khung **Tải ảnh/video từ Telegram** ở trang Ảnh và OCR và trang Phân tích video) tải ảnh hoặc video theo link bài đăng; tuỳ chọn tải cả **album** của bài (tối đa 10 ảnh/video).',
     ],
     steps: [
       'Chọn nguồn trong danh sách nguồn đã chọn ({fig:collection_selected.png}).',
@@ -82,6 +83,7 @@ const features = [
       'python3 main.py api --channel @goc_nhin_tre_demo --session tk-phu --limit 100 \\',
       '    --media-dir media/telegram_downloads --ocr',
       'python3 main.py download https://t.me/loa_phuong_demo/910 --session tk-phu',
+      'python3 main.py download https://t.me/loa_phuong_demo/910 --album --session tk-phu   # cả album',
     ],
     notes: [
       'Bộ web chỉ đọc được kênh công khai có trang xem trước; nhóm và kênh bị tắt xem trước phải dùng API.',
@@ -139,7 +141,8 @@ const features = [
       'python3 main.py watch run         # chạy runner ở foreground',
     ],
     notes: [
-      'Runner cần phiên API hợp lệ và chạy liên tục. Khi phiên hết hạn, lượt theo dõi báo lỗi ở **Nhật ký tác vụ** và **Tình trạng hệ thống**.',
+      'Runner cần phiên API hợp lệ và chạy liên tục. Khi phiên hết hạn, lượt theo dõi báo lỗi ở **Nhật ký tác vụ** và tab **Tình trạng hệ thống** của trang Cài đặt.',
+      'Khi lượt theo dõi đang chạy, file phiên Telegram bị runner giữ. Tác vụ thu thập khác dùng **cùng phiên** sẽ báo “Phiên Telegram đang bận”: cần tạm dừng các lượt theo dõi dùng phiên đó, hoặc chọn một phiên đăng nhập khác. Hệ thống không tự chép phiên để chạy song song, vì Telegram có thể coi đó là trùng khoá đăng nhập và đăng xuất tài khoản.',
       'Jev tính phí theo lượt gọi, nên ngân sách dùng chung là giới hạn cứng để tránh phát sinh chi phí ngoài dự kiến.',
     ],
   },
@@ -180,8 +183,8 @@ const features = [
       'Cho người dùng (kể cả lãnh đạo, quyền viewer) một bức tranh nhanh: hệ thống đang có bao nhiêu dữ liệu, tỷ lệ nội dung cần chú ý, xu hướng tăng hay giảm. Từ đó quyết định có cần đi sâu vào trang Tin nhắn hay Lan truyền không.',
     ],
     use: [
-      'Các thẻ số liệu: tổng tin nhắn, số nguồn dữ liệu, số tin đã có kết quả Jev, số tin cần xem xét (dữ liệu minh hoạ: 59 / 7 / 23 / 8).',
-      'Bảng **Nguồn nổi bật** (số tin, số tin có nhãn Jev) và biểu đồ **Phân bố nhãn Jev** dạng cột hoặc tròn, xem cho tất cả nguồn hoặc từng nguồn.',
+      'Các thẻ số liệu: tổng tin nhắn, số nguồn dữ liệu, số tin đã có kết quả Jev, số tin cần xem xét (dữ liệu minh hoạ: 62 / 7 / 23 / 10).',
+      'Bảng **Nguồn nổi bật** (số tin, số tin có nhãn Jev) và biểu đồ **Phân bố nhãn Jev** dạng cột hoặc tròn cho đủ 22 nhãn, xem cho tất cả nguồn hoặc từng nguồn.',
       'Khung **Xu hướng**: số tin thu thập và số tin cần xem xét theo ngày; bảng nguồn có số tin cần xem xét tăng so với kỳ trước; các từ/cụm từ tăng tần suất.',
     ],
     steps: [
@@ -199,19 +202,20 @@ const features = [
   },
   {
     g: 'B', title: 'Danh sách tin nhắn và bộ lọc', where: 'trang Tin nhắn; lệnh db messages',
-    figs: [['messages.png', 'Trang Tin nhắn: bộ lọc, thẻ lọc theo nhãn Jev và bảng tin kèm kết quả Jev, điểm heuristic']],
+    figs: [['messages.png', 'Trang Tin nhắn: bộ lọc, sáu thẻ lọc theo nhóm nhãn Jev và bảng tin kèm kết quả Jev, điểm heuristic']],
     meaning: [
       'Đây là nơi làm việc chính với dữ liệu đã thu thập. Bộ lọc giúp thu hẹp từ hàng nghìn tin xuống một nhóm nhỏ cần đọc kỹ, theo đúng tiêu chí của đợt rà soát.',
     ],
     use: [
       'Bảng tin: nguồn, người gửi, loại tin, nội dung, kết quả Jev (nhãn và phiên bản mô hình), điểm và mức heuristic, thời gian.',
-      'Bộ lọc: tìm nội dung, tên nguồn, nhãn Jev, mức heuristic, loại tin, trạng thái trên Telegram; thẻ lọc nhanh theo từng nhãn.',
+      'Bộ lọc: tìm nội dung, tên nguồn, người gửi, nhãn Jev, mức heuristic, loại tin, trạng thái trên Telegram.',
+      'Sáu **thẻ lọc theo nhóm nhãn**: Kích động & gây rối, Thù ghét & quấy rối, Thông tin sai lệch, Lừa đảo & phi pháp, Nội dung gây hại, Không vi phạm. Bấm một thẻ để xem mọi tin có nhãn Jev thuộc nhóm đó; ô **Nhãn Jev** liệt kê đủ 22 nhãn, xếp theo nhóm, để lọc từng nhãn.',
       'Chọn nhiều tin cùng lúc để thao tác hàng loạt (ví dụ thêm vào hồ sơ).',
       'Bấm một hàng để mở ngăn chi tiết (chức năng B3).',
     ],
     steps: [
       'Mở **Tin nhắn**, ở ô **Mức heuristic** chọn **Rủi ro cao** hoặc **Cần xem xét** để bắt đầu từ nhóm ưu tiên.',
-      'Thêm từ khoá, nguồn hoặc nhãn Jev rồi bấm **Lọc tin nhắn**.',
+      'Thêm từ khoá, nguồn hoặc nhãn Jev rồi bấm **Lọc tin nhắn**; hoặc bấm một thẻ nhóm nhãn, ví dụ **Lừa đảo & phi pháp**.',
       'Mở từng tin, đọc nội dung gốc và chuyển sang duyệt (D1) khi cần.',
     ],
     cli: [
@@ -223,14 +227,22 @@ const features = [
   },
   {
     g: 'B', title: 'Chấm điểm heuristic và xem chi tiết tin', where: 'ngăn chi tiết tin ở trang Tin nhắn',
-    figs: [['message_detail.png', 'Ngăn chi tiết tin #7: kết quả duyệt, nhãn Jev, nội dung gốc, điểm heuristic 100 · Rủi ro cao và các thao tác', 420]],
+    figs: [
+      ['message_detail.png', 'Ngăn chi tiết tin #7: kết quả duyệt, nhãn Jev, nội dung gốc, điểm heuristic 100 · Rủi ro cao và các thao tác', 420],
+      ['message_detail_harm.png', 'Ngăn chi tiết tin #60 (quảng cáo cờ bạc hư cấu): chưa có nhãn Jev, heuristic chấm 52 · Cần xem xét · Cờ bạc, cá độ', 420],
+    ],
     meaning: [
       'Mỗi tin được chấm một điểm **0–100** bằng bộ quy tắc heuristic tiếng Việt, chạy hoàn toàn cục bộ, không tốn chi phí. Mục đích là **xếp thứ tự ưu tiên** để người duyệt đọc trước những tin có nhiều dấu hiệu nhất, không phải để kết luận.',
     ],
     use: [
       'Ba mức: **Thông thường** (< 25), **Cần xem xét** (25–59), **Rủi ro cao** (≥ 60).',
-      'Quy tắc dựa trên các dấu hiệu như động từ kêu gọi, công cụ gây hại, thời gian/địa điểm cụ thể, lời thúc giục chia sẻ. Kết quả hiển thị gồm điểm, mức và nhóm hành vi khớp nhất (ví dụ “100 · Rủi ro cao · Kêu gọi bạo lực”).',
-      'Tin chỉ được **gắn cờ** khi vừa đủ ngưỡng điểm vừa thuộc nhóm hành vi cần rà soát: kêu gọi bạo lực, phá hoại tài sản, chống người thi hành công vụ, chống chính quyền, đe doạ. Phê bình, chính kiến hay lời mời tụ tập ôn hoà **tự chúng không bị coi là tín hiệu**.',
+      'Nhóm **kích động**: dấu hiệu như động từ kêu gọi, công cụ gây hại, thời gian/địa điểm cụ thể, lời thúc giục chia sẻ.',
+      'Bảy nhóm **nội dung độc hại nhận ra được bằng từ khoá**, mỗi nhóm có trọng số và ngoại lệ riêng: cờ bạc (nhà cái, nổ hũ, nạp đầu, link giới thiệu nhà cái), lừa đảo (việc nhẹ lương cao, cam kết lợi nhuận), mua bán trái phép (mặt hàng cấm đi cùng cụm giao dịch như “cần bán”, “ship”, “liên hệ”), phân biệt vùng miền (tên vùng đi cùng lời miệt thị), tung thông tin cá nhân (số điện thoại, CCCD, địa chỉ đi cùng lời “bóc phốt”, “share mạnh”), tự hại (chỉ khi người viết nói về chính mình) và khiêu dâm.',
+      'Các nhãn cần hiểu ngữ nghĩa (tin sai, bịa đặt, quấy rối, thù ghét, bạo lực ghê rợn, phê bình, đưa tin) **chỉ do Jev gán**; heuristic không đoán các nhãn này.',
+      'Kết quả hiển thị gồm điểm, mức và nhóm khớp nhất (ví dụ “100 · Rủi ro cao · Kêu gọi bạo lực”, “52 · Cần xem xét · Cờ bạc, cá độ”).',
+      'Tin chỉ được **gắn cờ** khi vừa đủ ngưỡng điểm vừa thuộc nhóm cần rà soát. Phê bình, chính kiến hay lời mời tụ tập ôn hoà **tự chúng không bị coi là tín hiệu**.',
+      'Bài đưa tin hoặc cảnh báo về chính hành vi đó (“công an triệt phá đường dây cá độ”, “đừng tin việc nhẹ lương cao”) chỉ được 40% điểm nên thường không bị gắn cờ. Nhóm vùng miền và tự hại **khớp đúng dấu** để tránh nhầm như “treo cờ” với “treo cổ”; “UAV tự sát”, “đánh bom tự sát” không bị tính là tự hại.',
+      'Khi bộ quy tắc thay đổi, lệnh `db rescore` chấm lại toàn bộ tin đã lưu. Điểm mới được ghi vào một lượt chạy riêng; điểm cũ vẫn giữ làm lịch sử.',
       'Ngăn chi tiết còn hiển thị nhãn Jev và phiên bản mô hình, kết quả duyệt gần nhất (người duyệt, thời điểm), lịch sử phiên bản tin và các nút **Thêm vào hồ sơ**, **Duyệt tin này**, **Tìm nơi khác có tin này**, **Mở tin nhắn gốc**.',
     ],
     steps: [
@@ -240,9 +252,13 @@ const features = [
     ],
     cli: [
       'python3 main.py eval run --from-db data/telegram.sqlite3   # đo chất lượng heuristic',
+      'python3 main.py db rescore          # xem trước: bao nhiêu tin đổi điểm, thêm/bỏ cờ',
+      'python3 main.py db rescore --yes    # ghi điểm mới, không sửa điểm cũ',
     ],
     notes: [
       'Ví dụ trong dữ liệu minh hoạ: câu kêu gọi “xuống đường… mang theo gậy gộc, đập phá trụ sở phường” đạt 100 điểm. Cùng câu đó viết **không dấu** thì heuristic và mô hình đều đánh giá thấp hơn, cho thấy giới hạn của khớp mẫu.',
+      'Thử trên **4.806 tin Telegram thật** (21/12/2026): bộ quy tắc mới gắn cờ thêm 38 tin, gồm 36 quảng cáo nhà cái (đọc lại từng tin, đều đúng) và 2 tin “cam kết lợi nhuận 300%” của một nhóm gọi vốn đầu tư vàng. Không tin nào bị bỏ cờ. So với nhãn Jev đã có, heuristic bắt được 8/9 tin Jev gắn “Cờ bạc”, và bắt thêm nhiều tin chỉ gồm một link nhà cái mà Jev xếp “Không đủ thông tin”. Trên 1.000 bài tin chiến sự, số bài bị gắn nhầm giữ nguyên (7 bài, 2 Rủi ro cao).',
+      'Dữ liệu thật chưa có mẫu cho mua bán trái phép, vùng miền, tung thông tin cá nhân, tự hại và khiêu dâm; các nhóm này mới được kiểm bằng kiểm thử tự động (có cả ca đúng và ca không được gắn cờ).',
       'Heuristic không hiểu mỉa mai, trích dẫn để phản bác hay ngữ cảnh hội thoại. Điểm cao chỉ nghĩa là **nên đọc trước**.',
     ],
   },
@@ -286,11 +302,12 @@ const features = [
     ],
     use: [
       'OCR cục bộ bằng Tesseract (tiếng Việt, `vie`), không gửi ảnh ra ngoài.',
-      'Tuỳ chọn mô tả nội dung ảnh bằng mô hình thị giác (`--vision`). Dùng mô hình từ xa phải bật rõ `--allow-remote`.',
+      'Tuỳ chọn mô tả nội dung ảnh bằng mô hình thị giác (`--vision`). Dùng mô hình từ xa phải bật rõ `--allow-remote`. Bản mô tả gốc giữ nguyên làm bằng chứng; nút **Dịch mô tả sang tiếng Việt** (quyền admin) tạo thêm bản dịch đặt cạnh bản gốc, lưu riêng.',
+      'Thẻ **Thư viện ảnh** và ô chọn ảnh hiển thị **ảnh thu nhỏ** thay cho tên tệp, giúp chọn đúng ảnh nhanh hơn.',
       'Văn bản OCR được liên kết với tin nhắn gốc, có thể chấm điểm và phân loại Jev như văn bản thường.',
     ],
     steps: [
-      'Mở **Ảnh và OCR**, thẻ **Phân tích ảnh**, chọn ảnh cần phân tích (ảnh đã tải nằm ở thẻ **Thư viện ảnh**).',
+      'Mở **Ảnh và OCR**, thẻ **Phân tích ảnh**, chọn ảnh cần phân tích trong lưới ảnh thu nhỏ (ảnh đã tải nằm ở thẻ **Thư viện ảnh**).',
       'Chọn ngôn ngữ OCR (ví dụ Tiếng Việt + Tiếng Anh). Bật thị giác nếu cần, và chỉ bật “đồng ý gửi ảnh tới model từ xa” khi được phép. Bấm **Chạy OCR ảnh**.',
       'Xem văn bản trích được ở thẻ **Kết quả đã lưu**; có thể bấm **Phân loại ảnh với Jev**.',
     ],
@@ -315,10 +332,11 @@ const features = [
     use: [
       'FFmpeg tách âm thanh và khung hình theo chu kỳ (`--interval`, `--max-frames`, `--max-duration`).',
       'Whisper phiên âm lời nói (có thể bỏ qua bằng `--skip-transcript`), Tesseract đọc chữ trên khung (`--ocr`), mô hình thị giác mô tả khung (tuỳ chọn).',
-      'Toàn bộ bằng chứng lưu vào SQLite, liên kết với tin nhắn, có thể phân loại Jev sau đó.',
+      'Toàn bộ bằng chứng lưu vào SQLite, liên kết với tin nhắn, có thể phân loại Jev sau đó. Mô tả thị giác của khung hình có thể dịch sang tiếng Việt như với ảnh.',
+      'Thẻ **Thư viện và tải media** hiển thị ảnh thu nhỏ của video và có khung **Tải ảnh/video từ Telegram** theo link bài đăng (một tệp hoặc cả album).',
     ],
     steps: [
-      'Tải video bằng lệnh `download` hoặc khi thu thập với `--media-dir`.',
+      'Tải video ở thẻ **Thư viện và tải media** (dán link bài đăng), bằng lệnh `download`, hoặc khi thu thập với `--media-dir`.',
       'Mở **Phân tích video**, thẻ **Phân tích video**: chọn tệp, ngôn ngữ lời nói, mô hình Whisper, số giây mỗi khung hình, bật OCR nếu cần, rồi bấm **Phân tích video** (chạy nền).',
       'Xem khung hình, văn bản giọng nói, văn bản OCR ở thẻ **Kết quả đã lưu**; có thể bấm **Phân loại video với Jev**.',
     ],
@@ -410,6 +428,7 @@ const features = [
       'Tạo truy vấn từ nội dung tin rồi tìm trong các chat đã tham gia (`joined`) hoặc trong kênh công khai (`public`).',
       'Kết quả có thể lưu lại (`--save`) để đưa vào phân tích cụm và đồ thị.',
       '`spread quota` cho biết còn bao nhiêu lượt tìm kênh công khai miễn phí.',
+      'Danh sách **Các lượt tìm gần đây** được thu gọn mặc định, bấm để mở khi cần xem lại.',
     ],
     steps: [
       'Mở chi tiết tin, bấm **Tìm nơi khác có tin này** (hoặc **Tìm thêm ngoài nguồn** trên một cụm).',
@@ -496,7 +515,7 @@ const features = [
   {
     g: 'D', title: 'Hồ sơ vụ việc và gói bằng chứng', where: 'trang Hồ sơ; lệnh case',
     figs: [
-      ['cases.png', 'Trang Hồ sơ: danh sách hồ sơ vụ việc và trạng thái'],
+      ['cases.png', 'Trang Hồ sơ: danh sách hồ sơ vụ việc, trạng thái và nút Xóa (chỉ admin)'],
       ['case_detail.png', 'Chi tiết hồ sơ “Kêu gọi đập phá trụ sở phường (minh hoạ)”: thông tin, trạng thái, các mục, ô ghi chú và lịch sử hồ sơ', 470],
     ],
     meaning: [
@@ -506,6 +525,7 @@ const features = [
       'Hồ sơ gồm tiêu đề, mô tả, các mục (tin nhắn hoặc nguồn), ghi chú theo thời gian và trạng thái **open / in_progress / closed**.',
       'Xuất gói ZIP có `manifest.json` liệt kê từng mục và tệp media kèm mã băm **SHA-256**. Lệnh `case verify` kiểm tra lại toàn bộ gói.',
       '`case export-messages` xuất gói bằng chứng cho một danh sách tin bất kỳ, không cần tạo hồ sơ.',
+      'Admin có thể **xoá hồ sơ** (nút **Xóa** trên danh sách, có hộp xác nhận). Thao tác chỉ xoá hồ sơ và các mục, ghi chú của nó, không xoá tin nhắn hay nguồn; việc xoá được ghi nhật ký kiểm toán.',
     ],
     steps: [
       'Ở **Hồ sơ**, bấm tạo hồ sơ mới, đặt tiêu đề và mô tả.',
@@ -553,7 +573,7 @@ const features = [
   // ───────────── NHÓM E ─────────────
   {
     g: 'E', title: 'Tra cứu hồ sơ username', where: 'trang Tra cứu hồ sơ; lệnh profile',
-    figs: [['profiles.png', 'Trang Tra cứu hồ sơ: tra theo username/ID, tìm hồ sơ theo từ khoá và bảng hồ sơ đã lưu']],
+    figs: [['profiles.png', 'Trang Tra cứu hồ sơ, khung Hồ sơ đã lưu: loại, giới thiệu công khai, số thành viên và liên hệ trích được']],
     meaning: [
       'Khi một username xuất hiện trong tin (người đăng, liên hệ quản trị, kênh được nhắc tới), người dùng cần biết nhanh đó là kênh, nhóm, bot hay người dùng, có bao nhiêu thành viên và mô tả gì. Họ cũng cần theo dõi xem username đó có đổi chủ hay đổi tên theo thời gian không.',
     ],
@@ -602,14 +622,15 @@ const features = [
   },
   {
     g: 'E', title: 'Cài đặt, tài khoản và phân quyền', where: 'trang Cài đặt; lệnh users',
-    figs: [['settings.png', 'Trang Cài đặt: hiệu ứng giao diện, trạng thái kết nối mô hình (Jev, thị giác, Whisper) và khoá API cho phiên làm việc']],
+    figs: [['settings.png', 'Trang Cài đặt, tab Chung: hiệu ứng giao diện và dữ liệu, sao lưu; các tab khác là Mô hình & khóa, Telegram & Cảnh báo, Tài khoản, Tình trạng hệ thống']],
     meaning: [
       'Hệ thống xử lý dữ liệu nhạy cảm, nên **ai được làm gì** phải được kiểm soát và ghi lại. Ba vai trò tách bạch người chỉ xem, người duyệt và người quản trị.',
     ],
     use: [
       'Quản lý tài khoản: tạo (mật khẩu ≥ 10 ký tự), vô hiệu hoá/kích hoạt, đổi vai trò, đặt lại mật khẩu. Hệ thống không cho phép vô hiệu hoá admin cuối cùng.',
       'Nhật ký kiểm toán: mọi thao tác thay đổi dữ liệu đều được ghi lại kèm người thực hiện.',
-      'Trang **Cài đặt**: mức hiệu ứng giao diện, trạng thái kết nối mô hình (Jev, thị giác, Whisper cục bộ), khoá Jev và khoá mô hình thị giác chỉ đặt cho phiên làm việc hiện tại.',
+      'Trang **Cài đặt** chia thành năm tab: **Chung** (hiệu ứng giao diện, dữ liệu và sao lưu), **Mô hình & khóa** (trạng thái kết nối Jev, thị giác, Whisper cục bộ; khoá Jev và khoá mô hình thị giác), **Telegram & Cảnh báo**, **Tài khoản** và **Tình trạng hệ thống** (E4).',
+      'Nếu máy chủ dashboard đang chạy mã cũ hơn mã nguồn trên đĩa (đã cập nhật nhưng chưa khởi động lại), giao diện hiện một dải cảnh báo nhắc khởi động lại, tránh trường hợp tính năng mới “ấn vào không thấy gì”.',
     ],
     steps: [
       'Tạo admin đầu tiên bằng dòng lệnh, sau đó đăng nhập dashboard.',
@@ -627,8 +648,8 @@ const features = [
     ],
   },
   {
-    g: 'E', title: 'Tình trạng hệ thống, sao lưu và bảo trì', where: 'trang Tình trạng hệ thống; lệnh health, db, maintenance',
-    figs: [['health.png', 'Trang Tình trạng hệ thống: kiểm tra CSDL, phiên Telegram, công cụ OCR/FFmpeg, dung lượng và sao lưu']],
+    g: 'E', title: 'Tình trạng hệ thống, sao lưu và bảo trì', where: 'Cài đặt › Tình trạng hệ thống; lệnh health, db, maintenance',
+    figs: [['health.png', 'Tab Tình trạng hệ thống trong trang Cài đặt: dung lượng tệp, dung lượng trống, schema SQLite, dữ liệu, theo dõi dài hạn']],
     meaning: [
       'Một hệ thống thu thập chạy dài ngày cần được giám sát: phiên Telegram còn hiệu lực không, ổ đĩa còn chỗ không, bản sao lưu gần nhất là khi nào, dữ liệu cũ có được dọn theo chính sách lưu giữ không.',
     ],
@@ -636,9 +657,10 @@ const features = [
       '`health` trả mã thoát **0/1/2** (ổn/cảnh báo/lỗi) để tích hợp với công cụ giám sát. Tuỳ chọn `--json`.',
       '`db backup` sao lưu nhất quán bằng SQLite backup API, có thể **mã hoá** (`--encrypt`). `db restore` khôi phục ra tệp mới.',
       '`db prune` và `maintenance` dọn dữ liệu quá hạn theo chính sách, **mặc định chỉ xem trước**.',
+      '`db rescore` chấm lại heuristic cho tin đã lưu sau khi bộ quy tắc thay đổi; mặc định chỉ xem trước, thêm `--yes` để ghi.',
     ],
     steps: [
-      'Admin mở **Tình trạng hệ thống**, xem các mục cảnh báo màu vàng/đỏ.',
+      'Admin mở **Cài đặt**, tab **Tình trạng hệ thống**, xem các mục cảnh báo màu vàng/đỏ.',
       'Đặt lịch `health` và `db backup --encrypt` bằng cron hoặc công cụ lập lịch.',
       'Định kỳ chạy `db prune` ở chế độ xem trước, kiểm tra rồi mới áp dụng.',
     ],
