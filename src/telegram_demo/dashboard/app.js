@@ -14,7 +14,7 @@ import { activateCollectionTab, activateWorkspaceTab, handleWorkspaceTabKeydown,
 import { changeWatchState, closeWatchCreate, openWatchCreate, pollWatches, stopWatchPoll, watchViewVisible } from './js/watches.js';
 import { renderOverview, renderProfiles, renderSettings, updateOverviewChart } from './js/views.js';
 import { classifyMessageParams, classifySelectedMessages, clearMessageSelection, closeDrawer, deleteSelectedMessages, openMessage, openSelectedMedia, renderMessages, selectAllMessages, toggleMessageSelection } from './js/messages.js';
-import { addCollectSources, applyCollectLimit, closeSourceCollect, openSourceCollect, renderCollection, renderSources, setCollectSourceLimit, sourceCollectForm, startSelectedCollection } from './js/collection.js';
+import { addCollectSources, applyCollectLimit, closeSourceCollect, openSourceCollect, renderCollection, renderSources, setCollectSourceLimit, sourceCollectForm, startSelectedCollection, telegagoUrl } from './js/collection.js';
 import { retryImageAnalysis, changeMediaLibrarySource, closeAnalyzeBatch, openAnalyzeBatch, openMessageAnalysis, renderImage, renderVideo, syncAnalyzeBatch } from './js/media.js';
 import { submitForm, syncFormOptions, syncVisionForm } from './js/forms.js';
 export { icon } from './js/common.js';
@@ -215,6 +215,14 @@ async function handleAction(event) {
         if (state.view === 'collection') await loadView({ quiet: true });
         toast(`Đang dò group của ${number(channels.length)} kênh; danh sách cập nhật khi tác vụ xong.`);
       } catch (error) { toast(error.message, true); }
+      return;
+    }
+    if (action === 'collect-telegago') {
+      // Telegago searches Google's index of t.me pages; it only opens in the browser,
+      // results are not imported. Pick sources there, then add them as usual.
+      const keyword = ($('#collect-search-keyword')?.value || '').trim();
+      if (!keyword) { toast('Nhập từ khóa trước khi tìm trên Telegago.', true); return; }
+      window.open(telegagoUrl(keyword), '_blank', 'noopener,noreferrer');
       return;
     }
     if (action === 'collect-find-similar') {

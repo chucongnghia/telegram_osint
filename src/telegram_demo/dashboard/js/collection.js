@@ -14,6 +14,10 @@ function sourceCollectHandle(item) {
   if (item.kind === 'channel' || item.kind === 'group') return `-${1000000000000 + id}`;
   return String(id);
 }
+const TELEGAGO_CX = '006368593537057042503:efxu7xprihg';
+export function telegagoUrl(keyword) {
+  return `https://cse.google.com/cse?cx=${encodeURIComponent(TELEGAGO_CX)}#gsc.tab=0&gsc.sort=date&gsc.q=${encodeURIComponent(String(keyword).trim())}`;
+}
 export function sourceCollectLimit(raw) {
   const value = Number(String(raw ?? '').trim());
   if (!Number.isInteger(value) || value < 1 || value > 1000) return 0;
@@ -220,7 +224,7 @@ function collectSearchPanel(config) {
   const running = state.searchJobId ? info('Đang chạy tìm nguồn. Kết quả sẽ hiện khi tác vụ hoàn tất.') : '';
   const finding = state.linkedJobId ? info('Đang dò group thảo luận của các kênh đã chọn. Danh sách sẽ cập nhật khi xong.') : '';
   const similar = state.similarJobId ? info('Đang hỏi Telegram các kênh tương tự…') : '';
-  return panel('Tìm nguồn theo từ khóa', 'Tìm công khai bằng Telegram API; chỉ hiện nguồn mới (chưa có tin trong DB) từ lượt tìm gần nhất.', `<form data-form="collect-search" id="collect-search-form"><div class="field collect-search-field"><label for="collect-search-keyword">Từ khóa</label>${textInput('collect-search-keyword', 'keyword', '', 'required maxlength="200" placeholder="vd: rao ban"')}</div><div class="collect-search-actions"><button class="btn btn--secondary" type="submit">Tìm nguồn</button>${button('Thêm nguồn đã chọn', 'collect-add')}${button('Tìm group của kênh đã chọn', 'collect-find-groups')}${button('Tìm kênh tương tự', 'collect-find-similar')}</div><p class="field-error" data-form-error role="alert" hidden></p><p class="inline-status" data-form-status role="status"></p></form>${note}${running}${finding}${similar}${searchResultsTable()}`);
+  return panel('Tìm nguồn theo từ khóa', 'Tìm công khai bằng Telegram API; chỉ hiện nguồn mới (chưa có tin trong DB) từ lượt tìm gần nhất.', `<form data-form="collect-search" id="collect-search-form"><div class="field collect-search-field"><label for="collect-search-keyword">Từ khóa</label>${textInput('collect-search-keyword', 'keyword', '', 'required maxlength="200" placeholder="vd: rao ban"')}</div><div class="collect-search-actions"><button class="btn btn--secondary" type="submit">Tìm nguồn</button>${button('Thêm nguồn đã chọn', 'collect-add')}${button('Tìm group của kênh đã chọn', 'collect-find-groups')}${button('Tìm kênh tương tự', 'collect-find-similar')}${button('Tìm thêm trên Telegago', 'collect-telegago', 'title="Mở Telegago (Google) ở tab mới với từ khóa đang nhập"')}</div><p class="field-error" data-form-error role="alert" hidden></p><p class="inline-status" data-form-status role="status"></p></form>${note}${running}${finding}${similar}${searchResultsTable()}`);
 }
 function collectSourcesPanel() {
   const sources = list(state.collectSources);

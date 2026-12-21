@@ -589,6 +589,11 @@ h3 { font-size: 14px; line-height: 20px; letter-spacing: 0; font-weight: 500; }
 @media (max-width: 900px) {
   .collect-search-actions > .btn { flex: 1 1 0; min-width: 0; padding: 8px; font-size: 12px; }
 }
+/* Telegago chỉ mở trang ngoài: trên màn hẹp tách xuống dòng riêng, bốn thao tác chính giữ nguyên một hàng. */
+@media (max-width: 900px) {
+  .collect-search-actions { flex-wrap: wrap; }
+  .collect-search-actions > [data-action="collect-telegago"] { flex-basis: 100%; }
+}
 
 /* Tổng quan: bảng chọn nguồn và hai dạng biểu đồ dùng cùng bộ số liệu. */
 .overview-page .stats-grid { margin-bottom: 0; }
