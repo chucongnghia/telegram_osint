@@ -250,7 +250,7 @@ const features = [
     g: 'B', title: 'Phân loại nội dung bằng mô hình Jev', where: 'lệnh classify; tuỳ chọn --jev khi thu thập',
     figs: [],
     meaning: [
-      'Heuristic chỉ nhận diện mẫu câu. Để có thêm một góc nhìn ngữ nghĩa, hệ thống gửi văn bản tới mô hình phân loại Jev với một bộ **8 nhãn** cố định và hướng dẫn rõ ràng: phân biệt kêu gọi hành vi vi phạm với phê bình/chính kiến, và không suy đoán khi thiếu thông tin.',
+      'Heuristic chỉ nhận diện mẫu câu. Để có thêm một góc nhìn ngữ nghĩa, hệ thống gửi văn bản tới mô hình phân loại Jev với bộ **22 nhãn** chia 6 nhóm (Bảng 3.1): kích động và gây rối, thù ghét và quấy rối, thông tin sai lệch, lừa đảo và giao dịch phi pháp, nội dung gây hại, không vi phạm. Hướng dẫn yêu cầu chọn nhãn nghiêm trọng nhất khi nhiều nhãn cùng đúng, coi phê bình bằng ý kiến là phê bình (kể cả khi gay gắt), chỉ gắn **bịa đặt** khi có sự việc cụ thể bị dựng lên, và không suy đoán khi thiếu thông tin.',
     ],
     use: [
       'Mỗi tin nhận một nhãn kèm **độ tin cậy** 0–1 và lý do ngắn, lưu kèm định danh mô hình để biết kết quả do phiên bản nào tạo ra (Bảng 3.1).',
@@ -270,6 +270,8 @@ const features = [
     notes: [
       'Kết quả thực tế trên dữ liệu minh hoạ: câu kêu gọi đập phá → **Kêu gọi phá hoại tài sản** (0,81). Câu chặn xe cảnh sát → **Chống người thi hành công vụ** (1,0). Lời mời tuần hành ôn hoà → **Kêu gọi biểu tình/tụ tập** (1,0). “Chủ nhật này đi không ae?” → **Không đủ thông tin** (0,94).',
       'Cùng câu kêu gọi viết không dấu chỉ được xếp **Kêu gọi biểu tình/tụ tập** (0,62). Mô hình cũng có thể sai, nên nhãn chỉ là gợi ý cho người duyệt.',
+      'Hai ví dụ trên chạy với bộ 8 nhãn trước ngày 21/12/2026. Với bộ 22 nhãn, câu trò chuyện thông thường như vậy được xếp **Bình thường** thay vì “Không đủ thông tin”.',
+      'Chạy thử bộ 22 nhãn trên 50 tin thật (21/12/2026): 6/6 tin quảng cáo nhà cái được xếp **Cờ bạc, cá độ** (0,78–0,98); tin “vitamin D chữa khỏi 90% ung thư” xếp **Tin sai lệch** (0,92); 3 tin tường thuật lời đe doạ của quan chức nước ngoài, trước bị xếp “Đe doạ”, nay xếp **Đưa tin / tường thuật**; 5/5 tin kêu gọi biểu tình giữ nguyên nhãn. Một số tin tường thuật có lời lẽ mạnh vẫn bị xếp “Kêu gọi bạo lực”, nên vẫn cần người duyệt.',
       'Văn bản được gửi tới dịch vụ bên ngoài. Cần cân nhắc quy định về dữ liệu trước khi bật.',
     ],
   },

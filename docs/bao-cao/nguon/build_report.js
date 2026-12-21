@@ -114,7 +114,7 @@ const cover = [
   new Paragraph({ children: [new TextRun({ text: 'BÁO CÁO ĐỀ TÀI', bold: true, size: 36 })], alignment: AlignmentType.CENTER, spacing: { after: 360 } }),
   new Paragraph({ children: [new TextRun({ text: '[Tên đề tài]', bold: true, size: 40 })], alignment: AlignmentType.CENTER, spacing: { after: 240 } }),
   new Paragraph({ children: [new TextRun({ text: 'Hệ thống hỗ trợ trinh sát nguồn mở trên Telegram:', italics: true, size: 28 })], alignment: AlignmentType.CENTER, spacing: { after: 40 } }),
-  new Paragraph({ children: [new TextRun({ text: 'thu thập, phân tích và rà soát nội dung có dấu hiệu kích động', italics: true, size: 28 })], alignment: AlignmentType.CENTER, spacing: { after: 2000 } }),
+  new Paragraph({ children: [new TextRun({ text: 'phát hiện, phân loại và lập hồ sơ nội dung độc hại đa định dạng', italics: true, size: 28 })], alignment: AlignmentType.CENTER, spacing: { after: 2000 } }),
   ...[['Người thực hiện', '[Người thực hiện]'], ['Người hướng dẫn', '[Người hướng dẫn]'], ['Đơn vị/Lớp', '[Đơn vị/Lớp]']].map(([k, v]) =>
     new Paragraph({ children: [new TextRun({ text: `${k}:`, bold: true }), new TextRun({ text: `\t${v}` })], tabStops: [{ type: TabStopType.LEFT, position: 4300 }], indent: { left: 1700 }, spacing: { after: 120 } })),
   new Paragraph({ children: [new TextRun({ text: '[Năm 2026]', bold: true })], alignment: AlignmentType.CENTER, spacing: { before: 2200 } }),
@@ -127,7 +127,7 @@ const abbrevs = [
   ['CSDL', 'Cơ sở dữ liệu'],
   ['FFmpeg', 'Bộ công cụ xử lý âm thanh/video mã nguồn mở'],
   ['ID', 'Mã định danh số do Telegram cấp cho tài khoản/kênh/nhóm'],
-  ['Jev', 'Dịch vụ mô hình phân loại văn bản được hệ thống sử dụng (8 nhãn)'],
+  ['Jev', 'Dịch vụ mô hình phân loại nội dung được hệ thống sử dụng (22 nhãn, 6 nhóm)'],
   ['JSON / JSONL', 'Định dạng dữ liệu văn bản có cấu trúc / mỗi dòng một bản ghi JSON'],
   ['LAN', 'Local Area Network: mạng nội bộ'],
   ['OCR', 'Optical Character Recognition: nhận dạng chữ trong ảnh'],
@@ -141,7 +141,7 @@ const abbrevs = [
 ];
 const front = [
   plainTitle('LỜI MỞ ĐẦU'),
-  P('Mạng xã hội và ứng dụng nhắn tin đã trở thành kênh chính để thông tin lan truyền, cả thông tin hữu ích lẫn lời kêu gọi gây rối trật tự, kích động bạo lực hay tin giả. Telegram, với kênh công khai quy mô lớn, nhóm thảo luận và khả năng chuyển tiếp nhanh, là môi trường nơi những nội dung này có thể lan rộng chỉ trong vài giờ.'),
+  P('Mạng xã hội và ứng dụng nhắn tin đã trở thành kênh chính để thông tin lan truyền, cả thông tin hữu ích lẫn nội dung độc hại: lời kêu gọi gây rối trật tự, kích động bạo lực, phát ngôn thù ghét và phân biệt vùng miền, tin sai lệch, lừa đảo, cờ bạc hay hình ảnh bạo lực. Telegram, với kênh công khai quy mô lớn, nhóm thảo luận và khả năng chuyển tiếp nhanh, là môi trường nơi những nội dung này có thể lan rộng chỉ trong vài giờ.'),
   P('Báo cáo này trình bày một hệ thống phần mềm **hỗ trợ trinh sát nguồn mở** trên Telegram. Hệ thống thu thập nội dung công khai (hoặc trong phạm vi tài khoản được phép truy cập), phân tích văn bản, ảnh, video, lần theo đường lan truyền giữa các nguồn và tổ chức kết quả rà soát thành hồ sơ có thể kiểm chứng. Xuyên suốt thiết kế là một nguyên tắc: **hệ thống chỉ sàng lọc và sắp xếp ưu tiên, còn mọi kết luận do con người đưa ra**.'),
   P('Toàn bộ hình chụp màn hình trong báo cáo được tạo từ một CSDL **minh hoạ, giả lập**: 59 tin nhắn của 7 kênh/nhóm hư cấu (tên có đuôi “_demo” và ghi chú “minh hoạ”). Hình không chứa dữ liệu về người hay tổ chức có thật. Nhãn phân loại Jev trong dữ liệu minh hoạ là kết quả thật của mô hình trên các câu mẫu, được nhập qua quy trình chuẩn của hệ thống.'),
   plainTitle('MỤC LỤC'),
@@ -154,12 +154,15 @@ const front = [
   table([2200, 6871], ['Từ viết tắt', 'Ý nghĩa'], abbrevs.map(([a, b]) => [`**${a}**`, b]), { zebra: true }),
 ];
 
+// Bộ nhãn harm-v6, sinh từ src/telegram_demo/incitement.py (LABEL_GROUPS, LABELS_VI, FLAGGED_LABELS).
+const JEV_LABELS = [["Kích động & gây rối trật tự", "call_to_violence", "Kêu gọi bạo lực", "Có"], ["", "call_to_property_damage", "Kêu gọi phá hoại tài sản", "Có"], ["", "obstruct_officials", "Chống người thi hành công vụ", "Có"], ["", "call_against_state", "Kêu gọi chống chính quyền", "Có"], ["", "threat", "Đe doạ", "Có"], ["", "call_to_protest", "Kêu gọi biểu tình/tụ tập", "Không tự gắn cờ"], ["Thù ghét & quấy rối", "regional_discrimination", "Phân biệt vùng miền", "Có"], ["", "hate_speech", "Kích động thù ghét", "Có"], ["", "harassment", "Lăng mạ, bắt nạt cá nhân", "Có"], ["", "doxxing", "Tung thông tin cá nhân", "Có"], ["Thông tin sai lệch", "misinformation", "Tin sai lệch", "Có"], ["", "fabrication", "Bịa đặt, vu khống", "Có"], ["Lừa đảo & giao dịch phi pháp", "scam", "Lừa đảo", "Có"], ["", "gambling", "Cờ bạc, cá độ", "Có"], ["", "illegal_trade", "Mua bán trái phép", "Có"], ["Nội dung gây hại", "graphic_violence", "Hình ảnh bạo lực, máu me", "Có"], ["", "self_harm", "Tự tử, tự gây thương tích", "Có"], ["", "sexual_content", "Khiêu dâm", "Có"], ["Không vi phạm", "criticism", "Phê bình / chính kiến", "Không"], ["", "news_report", "Đưa tin / tường thuật", "Không"], ["", "normal", "Bình thường", "Không"], ["", "insufficient_information", "Không đủ thông tin", "Không"]];
+
 // ───── Chapter 1 ─────
 const ch1 = [
   H1('CHƯƠNG 1. ĐẶT VẤN ĐỀ'),
   H2('1.1. Bối cảnh'),
   P('Telegram là một trong những nền tảng nhắn tin phổ biến nhất hiện nay, với hàng trăm triệu người dùng hoạt động mỗi tháng. Khác với ứng dụng nhắn tin thuần tuý, Telegram có **kênh công khai** (một người đăng, không giới hạn người theo dõi), **nhóm** lên tới hàng trăm nghìn thành viên, **nhóm thảo luận** gắn với kênh và tính năng **chuyển tiếp** giữ nguyên nguồn gốc bài đăng. Những đặc điểm đó biến Telegram thành một kênh phát tán thông tin rất hiệu quả.'),
-  P('Cùng với thông tin hữu ích, môi trường này cũng bị lợi dụng để đăng tải các lời **kêu gọi tụ tập gây rối, kích động bạo lực, phá hoại tài sản, chống người thi hành công vụ**, cũng như tin giả nhằm gây hoang mang. Một số đặc điểm khiến việc theo dõi thủ công trở nên khó khăn:'),
+  P('Cùng với thông tin hữu ích, môi trường này cũng bị lợi dụng để đăng tải **nội dung độc hại**: lời kêu gọi tụ tập gây rối, kích động bạo lực, chống người thi hành công vụ; phát ngôn thù ghét, phân biệt vùng miền, bêu riếu cá nhân; tin sai lệch, bịa đặt; lừa đảo, cờ bạc, mua bán hàng cấm; hình ảnh bạo lực, nội dung khiêu dâm hay cổ vũ tự hại. Một số đặc điểm khiến việc theo dõi thủ công trở nên khó khăn:'),
   bullet('**Tốc độ**: một bài đăng có thể được chuyển tiếp qua hàng chục kênh trong vài giờ. Khi phát hiện thủ công, nội dung thường đã lan rộng.'),
   bullet('**Khối lượng**: số kênh, nhóm và bài đăng vượt xa khả năng đọc của một nhóm nhỏ cán bộ.'),
   bullet('**Đa định dạng**: lời kêu gọi được đưa vào ảnh poster, video ngắn, chữ chạy trên hình, hoặc viết không dấu để né bộ lọc.'),
@@ -171,7 +174,7 @@ const ch1 = [
   H2('1.3. Mục tiêu và phạm vi'),
   Lead('Mục tiêu'),
   bullet('Xây dựng bộ thu thập bài đăng từ kênh/nhóm Telegram theo nguồn, từ khoá và khoảng thời gian, lưu vào CSDL cục bộ có lịch sử lượt chạy.'),
-  bullet('Phân tích nội dung văn bản, ảnh và video để chấm điểm, phân loại, xếp ưu tiên các tin có dấu hiệu kích động.'),
+  bullet('Phân tích nội dung văn bản, ảnh và video để chấm điểm, phân loại, xếp ưu tiên nội dung độc hại theo 6 nhóm: kích động, thù ghét, thông tin sai lệch, lừa đảo/phi pháp, nội dung gây hại và không vi phạm.'),
   bullet('Phân tích lan truyền: cụm nội dung gần trùng, đồ thị chuyển tiếp, nguồn chung người vận hành, kiểm tra lượt xem bất thường.'),
   bullet('Cung cấp quy trình duyệt có phân quyền, hồ sơ vụ việc và gói bằng chứng kiểm chứng được.'),
   bullet('Cung cấp dashboard web cục bộ dễ dùng cho người không chuyên kỹ thuật, kèm giao diện dòng lệnh cho tự động hoá.'),
@@ -194,7 +197,7 @@ const ch1 = [
     ['Ngôn ngữ', 'Python 3.11 cho toàn bộ phần xử lý, thu thập và máy chủ dashboard'],
     ['Thu thập', 'Đọc trang công khai t.me/s (không đăng nhập); Telethon cho Telegram API (phiên đăng nhập)'],
     ['Lưu trữ', 'SQLite: tin nhắn, nguồn, lượt chạy, kết quả phân tích, duyệt, hồ sơ, nhật ký kiểm toán'],
-    ['Phân tích văn bản', 'Bộ quy tắc heuristic tiếng Việt (0–100 điểm); mô hình phân loại Jev (8 nhãn, tuỳ chọn)'],
+    ['Phân tích văn bản', 'Bộ quy tắc heuristic tiếng Việt (0–100 điểm); mô hình phân loại Jev (22 nhãn nội dung độc hại, tuỳ chọn)'],
     ['Ảnh, video', 'Tesseract OCR (tiếng Việt); FFmpeg tách khung hình/âm thanh; Whisper phiên âm; mô hình thị giác (tuỳ chọn)'],
     ['Lan truyền', 'SimHash phát hiện nội dung gần trùng; đồ thị chuyển tiếp; trích liên hệ từ mô tả kênh'],
     ['Giao diện', 'Dashboard web cục bộ viết bằng HTML/CSS/JavaScript thuần, không phụ thuộc framework'],
@@ -257,17 +260,8 @@ for (const g of groups) {
     ch3.push(Lead('Công dụng và đầu ra'));
     f.use.forEach(t => ch3.push(bullet(resolve(t))));
     if (f.table === 'jev') {
-      ch3.push(tableCaption(3, 'Bộ 8 nhãn phân loại Jev'));
-      ch3.push(table([3400, 3671, 2000], ['Nhãn', 'Ý nghĩa', 'Gắn cờ rà soát'], [
-        ['call_to_violence', 'Kêu gọi bạo lực', 'Có'],
-        ['call_to_property_damage', 'Kêu gọi phá hoại tài sản', 'Có'],
-        ['obstruct_officials', 'Chống người thi hành công vụ', 'Có'],
-        ['call_against_state', 'Kêu gọi chống chính quyền', 'Có'],
-        ['threat', 'Đe doạ', 'Có'],
-        ['call_to_protest', 'Kêu gọi biểu tình/tụ tập', 'Không tự gắn cờ'],
-        ['criticism', 'Phê bình / chính kiến (không phải kêu gọi)', 'Không'],
-        ['insufficient_information', 'Không đủ thông tin', 'Không'],
-      ].map(r => [`\`${r[0]}\``, r[1], r[2]]), { zebra: true }));
+      ch3.push(tableCaption(3, 'Bộ 22 nhãn phân loại Jev (harm-v6)'));
+      ch3.push(table([2100, 2750, 2771, 1450], ['Nhóm', 'Nhãn', 'Ý nghĩa', 'Gắn cờ rà soát'], JEV_LABELS.map(r => [r[0], `\`${r[1]}\``, r[2], r[3]]), { zebra: true }));
       ch3.push(spacer());
     }
     ch3.push(Lead('Cách sử dụng'));

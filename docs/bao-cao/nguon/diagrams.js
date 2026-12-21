@@ -17,7 +17,7 @@ ${box(30,40,340,150,'src','Telegram (nguồn mở)','Kênh / nhóm công khai (t
 ${box(30,240,340,160,'','Bộ thu thập','Backend web (không đăng nhập)<br>Backend API Telethon (phiên đã đăng nhập)<br>Theo dõi dài hạn (watch)<br>Lọc khoảng thời gian, giới hạn số tin')}
 ${box(30,450,340,140,'','Lưu trữ SQLite','Tin nhắn, nguồn, hồ sơ, lịch sử phiên bản,<br>lượt chạy, kết quả phân tích, audit')}
 <div class="lbl" style="left:450px;top:15px">PHÂN TÍCH</div>
-${box(450,40,420,260,'','Phân tích nội dung','Chấm điểm heuristic (0–100, 3 mức)<br>Phân loại mô hình Jev (8 nhãn)<br>Ảnh: OCR cục bộ + mô tả thị giác<br>Video: khung hình, OCR, Whisper, thị giác')}
+${box(450,40,420,260,'','Phân tích nội dung','Chấm điểm heuristic (0–100, 3 mức)<br>Phân loại mô hình Jev (22 nhãn, 6 nhóm)<br>Ảnh: OCR cục bộ + mô tả thị giác<br>Video: khung hình, OCR, Whisper, thị giác')}
 ${box(450,350,410,250,'','Trinh sát mạng lưới','Cụm nội dung tương tự (SimHash)<br>Đồ thị chuyển tiếp giữa nguồn<br>Tìm nơi khác có cùng tin<br>Chung người vận hành<br>Kiểm tra lượt xem / người theo dõi')}
 ${box(450,640,420,100,'hum','Con người duyệt','Xác nhận / bác bỏ / chuyển cấp, ghi chú')}
 <div class="lbl" style="left:930px;top:15px">KHAI THÁC</div>
