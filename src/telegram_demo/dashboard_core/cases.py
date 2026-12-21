@@ -28,13 +28,13 @@ class CasesMixin:
         user = getattr(request, 'dashboard_user', None)
         if self.accounts_enabled and not user:
             raise DashboardError('Cần đăng nhập.', 'unauthorized', 401)
-        if user and user['role'] not in ('reviewer', 'admin'):
+        if user and user['role'] not in (('admin',) if action == 'delete' else ('reviewer', 'admin')):
             raise DashboardError('Tài khoản không đủ quyền.', 'forbidden', 403)
         actor = user['username'] if user else getpass.getuser()
         fields = {'create': ({'title'}, {'description'}), 'update': (set(), {'title', 'description'}),
                   'status': ({'status'}, set()), 'add-item': (set(), {'message_row_id', 'message_row_ids', 'entity_id', 'note'}),
                   'remove-item': (set(), {'message_row_id', 'item_id'}), 'note': ({'body'}, set()),
-                  'export': (set(), set())}
+                  'export': (set(), set()), 'delete': (set(), set())}
         required, optional = fields[action]
         if not isinstance(data, dict) or not (required | {'db'}) <= data.keys() or data.keys() - required - optional - {'db'}:
             raise DashboardError('Thông tin hồ sơ không hợp lệ.')
@@ -62,6 +62,8 @@ class CasesMixin:
                     result = {'id': case_id}
                 elif action == 'note':
                     result = db.add_case_note(case_id, args['body'], actor=actor)
+                elif action == 'delete':
+                    result = db.delete_case(case_id, actor=actor)
                 else:
                     result = build_evidence_package(db, case_id, actor=actor, out_dir=ds.JSON_DIR / 'exports')
                     result = {'sha256': result['sha256'], 'download_url': '/api/cases/download/' + Path(result['path']).name}
@@ -74,5 +76,7 @@ class CasesMixin:
         detail = {k: data[k] for k in ('message_row_id', 'entity_id', 'item_id') if data.get(k) is not None}
         if action == 'export':
             detail['sha256'] = result['sha256']
+        if action == 'delete':
+            detail['item_count'] = result['item_count']  # never the title: audit stays free of case text
         self._audit(request, 'case_' + action.replace('-', '_'), case_id, detail)
         return result

@@ -2,6 +2,7 @@
 from email.message import Message
 import getpass
 import hashlib
+from contextlib import redirect_stderr, redirect_stdout
 import io
 import json
 from pathlib import Path
@@ -121,6 +122,30 @@ class CaseTests(unittest.TestCase):
             self.db.conn.execute('DELETE FROM cases WHERE id=1')
         for table in ('case_items', 'case_events'):
             self.assertEqual(self.db.conn.execute(f'SELECT COUNT(*) FROM {table}').fetchone()[0], 0)
+
+    def test_delete_case_removes_history_but_not_sources(self):
+        self.add()
+        self.db.add_case_note(self.case['id'], 'ghi chú', actor='a')
+        result = self.db.delete_case(self.case['id'], actor='a')
+        self.assertEqual(result, {'id': self.case['id'], 'title': 'Hồ sơ thử', 'item_count': 1})
+        with self.assertRaises(LookupError):
+            self.db.get_case(self.case['id'])
+        with self.assertRaises(LookupError):
+            self.db.delete_case(self.case['id'], actor='a')
+        for table in ('case_items', 'case_events'):
+            self.assertEqual(self.db.conn.execute(f'SELECT COUNT(*) FROM {table}').fetchone()[0], 0)
+        self.assertEqual(self.db.conn.execute('SELECT COUNT(*) FROM messages').fetchone()[0], 1)
+
+    def test_cli_delete_requires_yes(self):
+        from telegram_demo.cli import cases as cli_cases
+        self.db.close()
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            cli_cases.main(['--db', str(self.path), 'delete', str(self.case['id'])])
+        with redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(cli_cases.main(['--db', str(self.path), 'delete', str(self.case['id']), '--yes']), 0)
+        self.assertEqual(json.loads(out.getvalue())['item_count'], 0)
+        self.db = Database(self.path)
+        self.assertEqual(self.db.list_cases(), [])
 
     def test_identity_promotion_keeps_case_references(self):
         with Database(':memory:') as db:
@@ -481,6 +506,29 @@ class CaseDashboardTests(unittest.TestCase):
         self.assertIn(result['sha256'], raw_audit)
         self.assertNotIn('SECRET_', raw_audit)
         self.assertNotIn('PRIVATE_CASE_MESSAGE_TOKEN', raw_audit)
+
+    def test_delete_case_admin_only_cascades_and_keeps_messages(self):
+        self.assertEqual(minimum_role('POST', '/api/cases/1/delete'), 'admin')
+        cid = self.mutate('/api/cases', {'title': 'SECRET_DELETE_TITLE'})['id']
+        self.mutate(f'/api/cases/{cid}/add-item', {'message_row_id': 1, 'note': 'SECRET_DELETE_NOTE'})
+        self.mutate(f'/api/cases/{cid}/note', {'body': 'SECRET_DELETE_BODY'})
+        keep = self.mutate('/api/cases', {'title': 'other'})['id']
+        self.mutate(f'/api/cases/{keep}/add-item', {'message_row_id': 1})
+        for role in ('viewer', 'reviewer'):
+            self.mutate(f'/api/cases/{cid}/delete', {}, role=role, expected=403)
+        self.mutate(f'/api/cases/{cid}/delete', {'force': True}, role='admin', expected=400)
+        result = self.mutate(f'/api/cases/{cid}/delete', {}, role='admin')
+        self.assertEqual((result['id'], result['item_count']), (cid, 1))
+        self.assertEqual(self.request('GET', f'/api/cases/{cid}', role='viewer')[0], 404)
+        self.mutate(f'/api/cases/{cid}/delete', {}, role='admin', expected=404)
+        with Database(self.path) as db:
+            self.assertEqual(db.conn.execute('SELECT COUNT(*) FROM messages').fetchone()[0], 1)
+            for table in ('case_items', 'case_events'):
+                self.assertEqual(db.conn.execute(f'SELECT COUNT(*) FROM {table} WHERE case_id=?', (cid,)).fetchone()[0], 0)
+            self.assertEqual(len(db.get_case(keep)['items']), 1)
+        audit = [row for row in self.app._accounts.audit_rows(100, 0) if row['action'] == 'case_delete']
+        self.assertEqual([row['username'] for row in audit], ['admin'])
+        self.assertNotIn('SECRET_', json.dumps(audit))
 
     def test_invalid_input_traversal_symlink_and_legacy_schema(self):
         for body in ({}, {'title': ''}, {'title': 'a', 'actor': 'forged'}):

@@ -153,7 +153,7 @@ export function accountsEnabled() { return state.bootstrap?.accounts_enabled ===
 export function canAdmin() { return !accountsEnabled() || state.me?.role === 'admin'; }
 export function canReview() { return !accountsEnabled() || ['admin', 'reviewer'].includes(state.me?.role); }
 const ADMIN_ACTIONS = new Set(['image-translate', 'video-translate', 'spread-resolve-origins', 'content-search-open', 'content-search-collect', 'image-reanalyze', 'image-reanalyze-failed', 'alert-test', 'collect', 'watch-create', 'watch-pause', 'watch-resume', 'watch-delete', 'collect-analyze', 'collect-find-groups', 'collect-find-similar', 'collect-add-manual', 'collect-add', 'collect-selected', 'source-collect', 'delete-source', 'delete-message', 'batch-delete', 'batch-classify', 'batch-analyze-image', 'batch-analyze-video', 'classify-message', 'extract-message-part', 'classify-message-part', 'cancel-job', 'clear-key', 'clear-vision', 'backup']);
-export function actionAllowed(action) { if (['health', 'health-refresh', 'maintenance-run'].includes(action)) return canAdmin(); if (action?.startsWith('case-') && action !== 'case-open') return canReview(); return !ADMIN_ACTIONS.has(action) || canAdmin(); }
+export function actionAllowed(action) { if (['health', 'health-refresh', 'maintenance-run'].includes(action)) return canAdmin(); if (action === 'case-delete') return canAdmin(); if (action?.startsWith('case-') && action !== 'case-open') return canReview(); return !ADMIN_ACTIONS.has(action) || canAdmin(); }
 export function formAllowed(kind) {
   if (kind?.startsWith('case-')) return canReview();
   if (kind === 'review-save') return canReview();

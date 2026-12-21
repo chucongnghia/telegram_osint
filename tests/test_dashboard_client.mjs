@@ -2920,6 +2920,37 @@ console.log('PASS Telegram edit/delete badges, escaped versions, stale reviews a
   const beforeStale = caseRequests.length;
   await client.caseForm(stale, { title: 'stale' });
   assert.equal(caseRequests.length, beforeStale);
+  // Delete: admin only, confirmed, scoped to the current DB; reviewers never see or send it.
+  client.state.params = new URLSearchParams('');
+  assert(!(await client.renderCases()).includes('data-action="case-delete"'));
+  assert(!client.actionAllowed('case-delete'));
+  const reviewerDelete = element(); reviewerDelete.dataset = { id: '1', title: 'x', count: '2', db: client.state.db };
+  const beforeReviewerDelete = caseRequests.length;
+  await client.caseAction('case-delete', reviewerDelete);
+  assert.equal(caseRequests.length, beforeReviewerDelete);
+  client.state.me = { username: 'admin', role: 'admin' };
+  const adminList = await client.renderCases();
+  assert(adminList.includes('data-action="case-delete"') && adminList.includes('btn--danger') && adminList.includes('data-count="2"'));
+  assert(!adminList.includes(hostile));
+  client.state.params = new URLSearchParams('id=1');
+  assert((await client.renderCases()).includes('Xóa hồ sơ'));
+  client.state.params = new URLSearchParams('');
+  const del = element(); del.dataset = { id: '1', title: hostile, count: '2', db: client.state.db };
+  confirmed = false;
+  const beforeCancel = caseRequests.length, beforeAsk = confirmations;
+  await client.caseAction('case-delete', del);
+  assert.equal(confirmations, beforeAsk + 1);
+  assert.equal(caseRequests.length, beforeCancel, 'cancelled confirm sends nothing');
+  confirmed = true;
+  const otherDb = element(); otherDb.dataset = { id: '1', title: 'x', count: '0', db: 'other.sqlite3' };
+  await client.caseAction('case-delete', otherDb);
+  assert.equal(caseRequests.length, beforeCancel, 'stale DB target sends nothing');
+  await client.caseAction('case-delete', del);
+  const deleteWrite = caseRequests.at(-2);
+  assert.equal(deleteWrite.options.method, 'POST');
+  assert.equal(deleteWrite.url.pathname, '/api/cases/1/delete');
+  assert.deepEqual(Object.keys(deleteWrite.body), ['db']);
+  console.log('PASS case delete is admin-only, confirmed, DB-scoped and escaped');
   context.fetch = savedFetch;
   client.state.bootstrap = savedBootstrap; client.state.view = savedView; client.state.params = savedParams;
 }

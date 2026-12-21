@@ -1273,3 +1273,7 @@ html:not([data-fx=off]) :is(.content-graph-edge, .content-graph-node) { transiti
 .vision-bilingual > div > strong { display: block; margin-bottom: 4px; }
 .media-evidence-grid .vision-bilingual { grid-template-columns: 1fr; gap: 8px; }
 @media (max-width: 899px) { .vision-bilingual { grid-template-columns: 1fr; } }
+
+.case-card-actions { margin-left: auto; }
+.btn.btn--secondary.btn--danger { background: #fff; border-color: #f5a3a3; color: #b81414; }
+.btn.btn--secondary.btn--danger:hover { background: #fdf1f1; border-color: #e88a8a; color: #8f1010; }

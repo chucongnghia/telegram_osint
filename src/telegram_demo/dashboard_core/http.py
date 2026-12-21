@@ -390,7 +390,7 @@ class HttpMixin:
                     self._audited_reply(app.maintenance(run=True), 'maintenance_run')
                 elif route == '/api/cases':
                     self._reply(app.case_mutation(None, 'create', data, self))
-                elif re.fullmatch(r'/api/cases/[1-9][0-9]*/(?:update|status|add-item|remove-item|note|export)', route):
+                elif re.fullmatch(r'/api/cases/[1-9][0-9]*/(?:update|status|add-item|remove-item|note|export|delete)', route):
                     self._reply(app.case_mutation(int(route.split('/')[3]), route.rsplit('/', 1)[1], data, self))
                 elif route == "/api/settings":
                     self._audited_reply(app.settings(data),

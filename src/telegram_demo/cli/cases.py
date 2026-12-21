@@ -18,12 +18,12 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description='Hồ sơ vụ việc và gói bằng chứng')
     parser.add_argument('--db', default=os.environ.get('TELEGRAM_DB_PATH') or str(DEFAULT_DB))
     commands = parser.add_subparsers(dest='command', required=True)
-    for name in ('new', 'list', 'show', 'add', 'remove', 'note', 'status', 'export', 'export-messages', 'verify'):
+    for name in ('new', 'list', 'show', 'add', 'remove', 'note', 'status', 'delete', 'export', 'export-messages', 'verify'):
         sub = commands.add_parser(name)
         if name != 'verify':
             # Accept --db both before and after the subcommand.
             sub.add_argument('--db', default=argparse.SUPPRESS)
-        if name in ('show', 'add', 'remove', 'note', 'status', 'export'):
+        if name in ('show', 'add', 'remove', 'note', 'status', 'delete', 'export'):
             sub.add_argument('id', type=positive)
         if name == 'new':
             sub.add_argument('title')
@@ -45,6 +45,9 @@ def main(argv=None):
             sub.add_argument('--allow-large', action='store_true')
         if name == 'export-messages':
             sub.add_argument('message_ids', nargs='+', type=positive)
+        if name == 'delete':
+            sub.add_argument('--yes', action='store_true', required=True,
+                             help='xác nhận xóa hồ sơ cùng các mục và lịch sử (tin nhắn gốc được giữ)')
         if name == 'verify':
             sub.add_argument('file')
     args = parser.parse_args(argv)
@@ -81,6 +84,8 @@ def main(argv=None):
                 result = db.add_case_note(args.id, args.text, actor=actor)
             elif args.command == 'status':
                 result = db.update_case(args.id, status=args.status, actor=actor)
+            elif args.command == 'delete':
+                result = db.delete_case(args.id, actor=actor)
             else:
                 result = build_evidence_package(db, args.id if args.command == 'export' else None,
                     message_ids=args.message_ids if args.command == 'export-messages' else None,

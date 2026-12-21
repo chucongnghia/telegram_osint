@@ -236,6 +236,16 @@ class CasesMixin:
             self._case_event(case_id, 'item_removed', {'item_id': row['id'], 'message_row_id': row['message_row_id'],
                                                     'entity_id': row['entity_id']}, actor)
 
+    def delete_case(self, case_id, *, actor):
+        """Delete a case with its items and history; messages and sources stay untouched."""
+        actor_name(actor)
+        with self.conn:
+            self.conn.execute('BEGIN IMMEDIATE')
+            case = self.get_case(case_id)
+            # case_items/case_events cascade; the history trigger allows it once the case is gone.
+            self.conn.execute('DELETE FROM cases WHERE id=?', (case['id'],))
+        return {'id': case['id'], 'title': case['title'], 'item_count': len(case.get('items') or [])}
+
     def add_case_note(self, case_id, body, *, actor):
         text(body, 'body', 5000, 1)
         actor_name(actor)
