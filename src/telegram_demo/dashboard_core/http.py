@@ -338,7 +338,7 @@ class HttpMixin:
                         elif route == "/api/videos":
                             result = app.videos(conn)
                         else:
-                            raise DashboardError("Không tìm thấy API.", "not_found", 404)
+                            raise DashboardError("Không tìm thấy API.", "unknown_api", 404)
                     self._reply(result)
                 else:
                     # Only whitelisted asset types in the dedicated package directory.
@@ -440,7 +440,7 @@ class HttpMixin:
                         raise DashboardError("Huỷ tác vụ nhận object rỗng.")
                     self._audited_reply(app.cancel(route.split("/")[3]), "job_cancel", route.split("/")[3])
                 else:
-                    raise DashboardError("Không tìm thấy API.", "not_found", 404)
+                    raise DashboardError("Không tìm thấy API.", "unknown_api", 404)
 
             def _run(self, action):
                 self.connection.settimeout(10)

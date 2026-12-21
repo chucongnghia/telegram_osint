@@ -603,6 +603,16 @@ for (const status of [401, 403, 500]) {
   });
   console.log(`PASS visible escaped API error ${status}`);
 }
+// A dashboard started before an update lacks new routes: say so instead of a bare 404.
+responseStatus = 404;
+for (const error of ['Không tìm thấy API.', hostile]) {
+  responseError = error;
+  await assert.rejects(() => client.api('cases/1/delete', { method: 'POST', body: {} }), (thrown) => {
+    if (error === hostile) return thrown.code === 'fixture_error' && thrown.message === hostile;
+    return thrown.code === 'stale_server' && thrown.message.includes('python main.py dashboard --open');
+  });
+}
+console.log('PASS unknown API routes explain that the running dashboard must be restarted');
 responseStatus = 200;
 console.log('PASS POST token enforcement and selected database');
 

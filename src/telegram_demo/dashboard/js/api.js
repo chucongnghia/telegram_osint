@@ -31,6 +31,11 @@ export async function api(path, { method = 'GET', body, signal, db = true } = {}
   let data;
   try { data = await response.json(); } catch { throw new ApiError(`Máy chủ trả về dữ liệu không hợp lệ (HTTP ${response.status}).`, response.status, 'invalid_response'); }
   if (!response.ok) {
+    // A dashboard started before an update serves new pages but lacks new API routes.
+    if (response.status === 404 && (data.code === 'unknown_api' || data.error === 'Không tìm thấy API.')) {
+      const message = 'Máy chủ dashboard đang chạy bản cũ, chưa có chức năng này. Hãy tắt dashboard rồi chạy lại: python main.py dashboard --open';
+      throw new ApiError(message, 404, 'stale_server');
+    }
     const prefix = response.status === 401 ? 'Không được xác thực. ' : response.status === 403 ? 'Yêu cầu bị từ chối. Hãy tải lại trang để lấy phiên mới. ' : response.status >= 500 ? 'Máy chủ gặp lỗi. ' : '';
     throw new ApiError(prefix + (typeof data.error === 'string' ? data.error : `HTTP ${response.status}`), response.status, data.code);
   }
