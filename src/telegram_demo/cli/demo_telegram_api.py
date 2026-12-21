@@ -44,6 +44,7 @@ import json
 import os
 import re
 import signal
+import sqlite3
 import sys
 from datetime import datetime, timezone
 
@@ -250,6 +251,8 @@ async def open_client(api_id: int, api_hash: str, interactive: bool = True,
     try:
         await client.connect()
     except Exception as exc:
+        if _session_locked(exc):
+            return None, session_busy_message(os.path.basename(path))
         return None, f"Không kết nối được tới Telegram: {type(exc).__name__}: {exc}"
     if not await client.is_user_authorized():
         if not interactive:
@@ -263,6 +266,20 @@ async def open_client(api_id: int, api_hash: str, interactive: bool = True,
             await client.disconnect()
             return None, f"Đăng nhập thất bại: {type(exc).__name__}: {exc}"
     return client, None
+
+
+SESSION_BUSY = "Phiên Telegram đang bận"
+
+
+def _session_locked(exc: BaseException) -> bool:
+    """File .session (SQLite của Telethon) đang bị tiến trình khác giữ khoá ghi."""
+    return isinstance(exc, sqlite3.OperationalError) and "locked" in str(exc).lower()
+
+
+def session_busy_message(name: str) -> str:
+    return (f"{SESSION_BUSY}: {name}.session đang được tiến trình khác dùng — thường là "
+            "lượt theo dõi dài hạn trên dashboard dùng cùng phiên. Tạm dừng các lượt theo dõi "
+            "dùng phiên này, chờ chúng dừng hẳn rồi chạy lại, hoặc chọn một phiên đăng nhập khác.")
 
 
 async def open_bot_client(api_id: int, api_hash: str, token: str, session: str = ""):
@@ -1306,7 +1323,8 @@ async def run_async(args) -> int:
                                         session=args.session, bot=False)
     if err:
         print(f"[!] {err}", file=sys.stderr)
-        print("     (Thiếu api_id/api_hash? Chạy --login trước.)", file=sys.stderr)
+        if not err.startswith(SESSION_BUSY):
+            print("     (Thiếu api_id/api_hash? Chạy --login trước.)", file=sys.stderr)
         return 2
 
     if getattr(args, "linked_groups_only", False):

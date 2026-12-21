@@ -40,6 +40,19 @@ class DashboardNoninteractiveTests(unittest.TestCase):
             client.start.assert_not_awaited()
             client.disconnect.assert_awaited_once()
 
+    def test_locked_session_reports_busy_not_missing_credentials(self):
+        import sqlite3
+        with tempfile.TemporaryDirectory() as tmp:
+            path = str(Path(tmp) / "tg_session")
+            Path(path + ".session").touch()
+            client = Mock(connect=AsyncMock(side_effect=sqlite3.OperationalError("database is locked")))
+            with patch.object(api, "session_path", return_value=path), patch.object(api, "session_kind", return_value="fixture"), patch.object(api, "TelegramClient", return_value=client, create=True), redirect_stdout(io.StringIO()):
+                actual, error = asyncio.run(api.open_client(123, "fixture", interactive=False))
+            self.assertIsNone(actual)
+            self.assertTrue(error.startswith(api.SESSION_BUSY), error)
+            self.assertIn("tg_session.session", error)
+            self.assertIn("theo dõi dài hạn", error)
+
     def test_valid_session_reused_without_start(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = str(Path(tmp) / "existing")
