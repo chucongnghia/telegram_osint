@@ -9,24 +9,30 @@ OCR không thay hiểu cảnh; xem [ảnh/OCR, cài runtime và smoke thật](<I
 
 ## Tải video Telegram theo link
 
-Lệnh `video` vẫn chỉ xử lý file cục bộ. Dùng lệnh **`download`** riêng để tải đúng
-một video từ link bài đăng, không lấy các tin khác:
+Lệnh `video` vẫn chỉ xử lý file cục bộ. Dùng lệnh **`download`** riêng để tải ảnh hoặc
+video của **một bài đăng** theo link, không quét lịch sử:
 
 ```bash
 # Dùng phiên Telegram hiện có; không cần Jev key/Gemini key/FFmpeg/Whisper để tải:
 .venv-api/bin/python main.py download "https://t.me/TEN_KENH/123"
+# Tải cả album chứa bài (tối đa 10 ảnh/video cùng nhóm):
+.venv-api/bin/python main.py download "https://t.me/TEN_KENH/123" --album
 # Nhóm riêng hoặc topic (tài khoản phải có quyền xem):
 .venv-api/bin/python main.py download "https://t.me/c/1234567890/789" --session tk-phu
 .venv-api/bin/python main.py download "https://t.me/TEN_NHOM/456/789" --output-dir media/my_videos
 ```
 
-- Copy **link tin nhắn video**, không dùng link trang cá nhân/kênh, link mời hoặc URL
-  video ở trang web khác. Hỗ trợ `t.me`, `telegram.me`, link `/s/kenh/id`, link
-  `/c/channel_id/id` và topic `/c/channel_id/topic_id/id` hoặc `/kenh/topic_id/id`.
-- Chỉ lấy **message ID cuối cùng**, không lấy toàn album hoặc quét lịch sử. `?single`
-  và `?t=...` được chấp nhận; `?comment=...`/`?thread=...` và tham số khác bị từ chối
-  để tránh tải nhầm bài gốc thay vì bình luận. Ảnh, audio, text, link preview không
-  phải video trực tiếp sẽ báo lỗi, không tải file thay thế.
+- Copy **link bài đăng**, không dùng link trang cá nhân/kênh, link mời hoặc URL ở trang
+  web khác. Hỗ trợ `t.me`, `telegram.me`, link `/s/kenh/id`, link `/c/channel_id/id` và
+  topic `/c/channel_id/topic_id/id` hoặc `/kenh/topic_id/id`.
+- Nhận **ảnh**, ảnh gửi dạng file (JPG/PNG/WebP/GIF) và **video**. Audio, tài liệu khác,
+  text và link preview báo lỗi, không tải file thay thế. Ảnh vào thư viện ảnh, video vào
+  thư viện video (cùng thư mục `media/telegram_downloads`).
+- Mặc định chỉ lấy **message ID cuối cùng** của link. `--album` (dashboard bật sẵn) tải
+  thêm các tin cùng album, chỉ xét tối đa 9 ID trước/sau bài; mục không phải ảnh/video,
+  được bảo vệ nội dung hoặc đã tải trước đó được bỏ qua kèm ghi chú. `?single` và
+  `?t=...` được chấp nhận; `?comment=...`/`?thread=...` và tham số khác bị từ chối để
+  tránh tải nhầm bài gốc thay vì bình luận.
 - Reuse Telegram `api_id/api_hash` từ môi trường/cấu hình hiện có và phiên trong
   [sessions](<../sessions/>). Nếu chưa đăng nhập, chủ động chạy
   `.venv-api/bin/python main.py api --login` (thêm cùng `--session` nếu cần). Lệnh tải

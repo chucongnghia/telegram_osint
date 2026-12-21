@@ -207,6 +207,61 @@ class DownloadOneTests(unittest.IsolatedAsyncioTestCase):
         self.message.document.mime_type = "application/pdf"
         await self.assert_rejected_before_output(self.message)
 
+    async def test_photo_post_is_saved_as_jpg(self):
+        self.message.video = None
+        self.message.document = None
+        self.message.media = SimpleNamespace()
+        self.message.photo = SimpleNamespace(id=1)
+        self.message.file = SimpleNamespace(ext=".jpg", size=len(self.payload))
+        result = await download.download_one(self.client, self.target, self.output)
+        self.assertEqual(result.name, "telegram_Example_1_42.jpg")
+        self.assertEqual(result.read_bytes(), self.payload)
+
+    async def test_image_document_uses_mime_extension_and_size(self):
+        self.message.video = None
+        self.message.document.mime_type = "image/png"
+        result = await download.download_one(self.client, self.target, self.output)
+        self.assertEqual(result.name, "telegram_Example_1_42.png")
+
+    async def test_album_downloads_siblings_and_skips_others(self):
+        def item(message_id, group=123456, **changes):
+            message = video_message(message_id, payload=self.payload)
+            message.grouped_id = group
+            for key, value in changes.items():
+                setattr(message, key, value)
+            return message
+        photo = item(41, video=None, document=None, media=SimpleNamespace(), photo=SimpleNamespace(id=1),
+                     file=SimpleNamespace(ext=".jpg", size=len(self.payload)))
+        pdf = item(43)
+        pdf.video = None
+        pdf.document.mime_type = "application/pdf"
+        protected = item(44, noforwards=True)
+        other_album = item(45, group=999)
+        self.client.get_messages = AsyncMock(side_effect=[self.message, [None, photo, self.message, pdf, protected, other_album]])
+        saved, notes = await download.download_post(self.client, self.target, self.output, album=True)
+        self.assertEqual([path.name for path in saved], ["telegram_Example_1_41.jpg", "telegram_Example_1_42.mp4"])
+        self.assertEqual(len(notes), 2)
+        ids = self.client.get_messages.await_args_list[1].kwargs["ids"]
+        self.assertEqual((ids[0], ids[-1], len(ids)), (33, 51, 19))
+        self.client.iter_messages.assert_not_called()
+
+    async def test_album_rerun_skips_existing_files_and_protected_chat(self):
+        self.client.get_messages = AsyncMock(side_effect=[self.message, [self.message]])
+        saved, _ = await download.download_post(self.client, self.target, self.output, album=True)
+        self.assertEqual(len(saved), 1)
+        self.client.get_messages = AsyncMock(side_effect=[self.message, [self.message]])
+        saved, notes = await download.download_post(self.client, self.target, self.output, album=True)
+        self.assertEqual((saved, len(notes)), ([], 1))
+        self.client.get_messages = AsyncMock(side_effect=[self.message, [self.message]])
+        self.client.get_entity.return_value = SimpleNamespace(noforwards=True)
+        with self.assertRaises(ERRORS):
+            await download.download_post(self.client, self.target, self.output, album=True)
+
+    async def test_without_album_flag_only_the_linked_message_is_fetched(self):
+        saved, notes = await download.download_post(self.client, self.target, self.output)
+        self.assertEqual((len(saved), notes), (1, []))
+        self.client.get_messages.assert_awaited_once_with("Example_1", ids=42)
+
     async def test_text_only_message_rejected(self):
         self.message.video = None
         self.message.document = None

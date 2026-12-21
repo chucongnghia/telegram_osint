@@ -44,7 +44,7 @@ class JobBuilderMixin:
             "classify": {"limit", "query", "username", "include_demo", "recheck", "message_ids"},
             "lookup": {"username", "limit", "backend", "session"},
             "search": {"keyword", "limit", "backend", "session"},
-            "download": {"url", "session"},
+            "download": {"url", "session", "album", "library"},
             "video_analyze": {"path", "vision", "language", "model", "interval", "ocr", "ocr_language"},
             "image_analyze": {"path", "ocr_language", "vision", "allow_remote"},
             "message_extract": {"message_id", "part_type", "vision", "language", "model", "interval",
@@ -246,7 +246,13 @@ class JobBuilderMixin:
             interpreter = str(ds.PROJECT_ROOT / ".venv-api" / "bin" / "python")
             if not Path(interpreter).is_file():
                 raise DashboardError("Thiếu Python .venv-api.", "dependency", 409)
+            p["album"] = _boolean(p.get("album", False), "album")
+            # library only routes the "view result" link in the UI; it never reaches argv.
+            if p.setdefault("library", "video") not in ("image", "video"):
+                raise DashboardError("library chỉ nhận image hoặc video.")
             argv = ["download", p["url"], "--session", p["session"], "--output-dir", str(ds.MEDIA_DIR / "telegram_downloads")]
+            if p["album"]:
+                argv.append("--album")
         elif kind == "message_extract":
             p["message_id"] = _integer(p.get("message_id"), "message_id", 1, 2**62)
             if p.get("part_type") not in ("image", "video"):

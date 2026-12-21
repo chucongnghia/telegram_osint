@@ -27,7 +27,7 @@ COMMANDS = {
     "classify": ("classify_messages", "Phân loại văn bản bằng Jev và lưu SQLite"),
     "video": ("video", "FFmpeg → Whisper/OCR/thị giác → Jev → SQLite"),
     "image": ("image", "Ảnh → OCR/thị giác → Jev → SQLite"),
-    "download": ("telegram_download", "Tải đúng một video Telegram theo link bài đăng"),
+    "download": ("telegram_download", "Tải ảnh/video (hoặc cả album) của một bài Telegram theo link"),
     "dashboard": ("dashboard", "Mở dashboard Telegram cục bộ trên trình duyệt"),
     "users": ("users", "Quản lý tài khoản, phân quyền và nhật ký dashboard"),
     "eval": ("evaluate", "Đánh giá heuristic ngoại tuyến bằng dữ liệu gán nhãn"),

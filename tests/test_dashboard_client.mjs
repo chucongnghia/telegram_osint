@@ -227,7 +227,7 @@ vm.runInContext(source.replace(/^export (?=(?:async )?function|const|let|class)/
     messageAnalysisForm, openMessageAnalysis, messageAnalysisLegend,
     toggleMessageSelection, selectedMessageIds, selectAllMessages, clearMessageSelection,
     deleteSelectedMessages, classifySelectedMessages, openSelectedMedia, updateMessageSelection, messageSelectionPanel,
-    mediaLibrary, mediaLibraryControls, changeMediaLibrarySource, mountMediaThumbnails, stopMediaThumbnails, heuristicPanel,
+    mediaLibrary, mediaLibraryControls, mediaDownloadPanel, changeMediaLibrarySource, mountMediaThumbnails, stopMediaThumbnails, heuristicPanel,
     watchCard, watchTimeline, watchPanel, watchCreateForm, openWatchCreate, closeWatchCreate,
     submitWatchCreate, submitWatchOptions, updateWatchList, changeWatchState, pollWatches, scheduleWatchPoll, stopWatchPoll,
   };`, context, { filename: 'dashboard/app.js' });
@@ -488,7 +488,7 @@ const allowedJobFields = {
   lookup: ['username', 'limit'],
   search: ['keyword', 'limit'],
   'collect-search': ['keyword'],
-  download: ['url'],
+  download: ['url', 'album', 'library'],
   video_analyze: ['path', 'vision', 'language', 'model', 'interval', 'ocr', 'ocr_language'],
   image_analyze: ['path', 'ocr_language', 'vision', 'allow_remote'],
   image_classify: ['image_id', 'allow_partial', 'recheck'],
@@ -642,6 +642,18 @@ client.state.jobs = [historicWatch];
 assert(client.jobsMarkup().includes('historic-watch'), 'historic watch records still render');
 assert(client.jobsMarkup().includes('Theo dõi'), 'historic watch label remains available');
 assert.equal(client.jobResultTarget(historicWatch).params.username, 'fixture');
+{
+  for (const kind of ['image', 'video']) {
+    const html = client.mediaDownloadPanel(kind);
+    assert(html.includes('data-form="download"') && html.includes(`id="${kind}-download-url"`));
+    assert(html.includes(`name="library" value="${kind}"`), 'the panel records which library to open afterwards');
+    assert(/id="[a-z]+-download-album"[^>]*name="album" checked/.test(html), 'album download is on by default');
+  }
+  const imageTarget = client.jobResultTarget({ kind: 'download', params: { library: 'image' } });
+  assert.equal(imageTarget.view, 'image');
+  assert.equal(client.jobResultTarget({ kind: 'download', params: {} }).view, 'video', 'older jobs keep opening the video library');
+  console.log('PASS media download panel offers photos/videos/albums in both libraries');
+}
 const mediaPosts = () => requests.filter((request) => request.options.method === 'POST' && /"kind":"(?:image|video)_/.test(request.options.body));
 const submit = (item) => client.submitForm({ target: item, preventDefault() {} });
 for (const [kind, entries, expected] of [
@@ -1721,7 +1733,7 @@ function mediaPane(html, kind, tab) {
 }
 for (const [kind, render, labels] of [
   ['image', client.renderImage, ['Thư viện ảnh', 'Phân tích ảnh', 'Kết quả đã lưu']],
-  ['video', client.renderVideo, ['Thư viện và tải video', 'Phân tích video', 'Kết quả đã lưu']],
+  ['video', client.renderVideo, ['Thư viện và tải media', 'Phân tích video', 'Kết quả đã lưu']],
 ]) {
   client.state.view = kind;
   for (const [params, expected] of [

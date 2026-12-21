@@ -295,7 +295,7 @@ thì thu thập không gọi Jev. Chỉ dùng thư viện chuẩn Python; không
 video trong bước text này, không tự tải video/media, không gọi vision và không truy cập
 link trong tin nhắn.
 Video cục bộ dùng lệnh `video` riêng; xem [hướng dẫn video](<VIDEO.md>).
-Tải đúng một video từ link Telegram bằng `download`; xem [cú pháp và giới hạn](<VIDEO.md#tải-video-telegram-theo-link>).
+Tải ảnh/video (hoặc cả album) của một bài Telegram theo link bằng `download`; xem [cú pháp và giới hạn](<VIDEO.md#tải-video-telegram-theo-link>).
 
 ### Opt-in Jev ngay trong lệnh thu thập
 

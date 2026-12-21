@@ -50,7 +50,7 @@ export const VIEWS = Object.freeze({
 export const JOB_NAMES = { image_translate: 'Dịch mô tả ảnh', video_translate: 'Dịch mô tả video', image_reanalyze: 'Phân tích lại ảnh', image_reanalyze_failed: 'Phân tích lại các ảnh lỗi',
   collect: 'Thu thập tin nhắn', watch: 'Theo dõi nguồn', classify: 'Phân loại tin nhắn',
   collect_analyze: 'Thu thập & phân tích',
-  lookup: 'Tra cứu hồ sơ', search: 'Tìm hồ sơ', download: 'Tải video',
+  lookup: 'Tra cứu hồ sơ', search: 'Tìm hồ sơ', download: 'Tải media',
   similar_channels: 'Tìm kênh tương tự',
   author_messages: 'Tin của',
   content_search: 'Tìm nơi khác có cùng tin',
@@ -92,7 +92,7 @@ const SETTINGS_TABS = Object.freeze([
 export const WORKSPACE_TABS = Object.freeze({
   collection: COLLECTION_TABS,
   image: [['library', 'Thư viện ảnh'], ['analyze', 'Phân tích ảnh'], ['results', 'Kết quả đã lưu']],
-  video: [['library', 'Thư viện và tải video'], ['analyze', 'Phân tích video'], ['results', 'Kết quả đã lưu']],
+  video: [['library', 'Thư viện và tải media'], ['analyze', 'Phân tích video'], ['results', 'Kết quả đã lưu']],
   settings: SETTINGS_TABS,
   cases: [['info', 'Thông tin'], ['items', 'Các mục'], ['notes', 'Ghi chú']],
 });

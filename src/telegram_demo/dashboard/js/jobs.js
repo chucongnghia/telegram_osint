@@ -43,7 +43,9 @@ export function jobResultTarget(job) {
       return { view: 'profiles', params: query ? { query, highlight: query } : {}, label: 'Xem hồ sơ đã tra' };
     }
     case 'download':
-      return { view: 'video', params: { tab: 'library' }, label: 'Xem video đã tải' };
+      return params.library === 'image'
+        ? { view: 'image', params: { tab: 'library' }, label: 'Xem ảnh đã tải' }
+        : { view: 'video', params: { tab: 'library' }, label: 'Xem media đã tải' };
     case 'message_extract':
       return { view: 'messages', params: { ids: params.message_id }, label: 'Xem các phần của tin' };
     case 'image_reanalyze_failed':

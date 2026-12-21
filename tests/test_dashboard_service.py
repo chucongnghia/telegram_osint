@@ -424,6 +424,19 @@ class DashboardTest(unittest.TestCase):
                 self.assertNotIn("session", submitted)
                 self.assertNotIn("backend", submitted)
 
+    def test_media_download_album_flag_and_library_routing(self):
+        self.telegram_session()
+        argv, params, _ = self.app.build_job("download", None, {"url": "https://t.me/publicone/42"}, "fixture")
+        self.assertNotIn("--album", argv)
+        self.assertEqual((params["album"], params["library"]), (False, "video"))
+        argv, params, _ = self.app.build_job(
+            "download", None, {"url": "https://t.me/publicone/42", "album": True, "library": "image"}, "fixture")
+        self.assertEqual(argv[-1], "--album")
+        self.assertNotIn("image", argv, "library only routes the UI link")
+        for bad in ({"album": "yes"}, {"library": "../x"}, {"library": "audio"}):
+            with self.subTest(bad=bad), self.assertRaises(ds.DashboardError):
+                self.app.build_job("download", None, {"url": "https://t.me/publicone/42", **bad}, "fixture")
+
     def test_default_session_is_preferred_to_more_recent_named_session(self):
         default = self.telegram_session()
         named = self.telegram_session("tg_session_other")
