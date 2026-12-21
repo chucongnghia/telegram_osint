@@ -49,13 +49,16 @@ export function jobResultTarget(job) {
     case 'image_reanalyze_failed':
     case 'image_reanalyze':
     case 'image_analyze':
+    case 'image_translate':
     case 'image_classify': {
       const analysis = job.kind === 'image_reanalyze' ? {} : params.image_id ? { analysis: params.image_id } : {};
       return { view: 'image', params: { ...analysis, tab: 'results' }, label: 'Xem kết quả ảnh' };
     }
     case 'video_analyze':
+    case 'video_translate':
     case 'video_classify': {
-      const analysis = params.analysis_id ? { analysis: params.analysis_id } : {};
+      const id = params.video_id || params.analysis_id;
+      const analysis = id ? { analysis: id } : {};
       return { view: 'video', params: { ...analysis, tab: 'results' }, label: 'Xem kết quả video' };
     }
     case 'db_backup':

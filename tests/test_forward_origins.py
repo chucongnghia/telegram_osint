@@ -15,7 +15,7 @@ from telegram_demo import content_search, dashboard_service as ds, forward_origi
 from telegram_demo.cli import spread
 from telegram_demo.dashboard_core.common import DashboardError
 from telegram_demo.dashboard_core.http import minimum_role
-from telegram_demo.storage import Database
+from telegram_demo.storage import SCHEMA_VERSION, Database
 
 try:
     from telethon import functions, types
@@ -157,7 +157,7 @@ class StorageTests(unittest.TestCase):
                               'username': '', 'name': 'Nguồn gốc', 'public': public}]}, tool='forward_origins')
             self.assertEqual(fo.pending(self.db.conn), [])
         self.assertEqual(self.db.conn.execute("SELECT COUNT(*) FROM entities WHERE telegram_id='77'").fetchone()[0], 1)
-        self.assertEqual(self.db.conn.execute('PRAGMA user_version').fetchone()[0], 13)
+        self.assertEqual(self.db.conn.execute('PRAGMA user_version').fetchone()[0], SCHEMA_VERSION)
         self.assertEqual(self.db.conn.execute('SELECT COUNT(*) FROM entities WHERE namespace!=?', ('telegram',)).fetchone()[0], 0)
         self.assertIsNotNone(self.db.conn.execute('SELECT origin_entity_id FROM message_forwards').fetchone()[0])
 

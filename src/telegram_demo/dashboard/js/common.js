@@ -47,7 +47,7 @@ export const VIEWS = Object.freeze({
   jobs: ['Tác vụ', 'Trạng thái thực thi và nhật ký từ tiến trình cục bộ.'],
   settings: ['Cài đặt', 'Mô hình, dữ liệu cục bộ và tình trạng hệ thống.'],
 });
-export const JOB_NAMES = { image_reanalyze: 'Phân tích lại ảnh', image_reanalyze_failed: 'Phân tích lại các ảnh lỗi',
+export const JOB_NAMES = { image_translate: 'Dịch mô tả ảnh', video_translate: 'Dịch mô tả video', image_reanalyze: 'Phân tích lại ảnh', image_reanalyze_failed: 'Phân tích lại các ảnh lỗi',
   collect: 'Thu thập tin nhắn', watch: 'Theo dõi nguồn', classify: 'Phân loại tin nhắn',
   collect_analyze: 'Thu thập & phân tích',
   lookup: 'Tra cứu hồ sơ', search: 'Tìm hồ sơ', download: 'Tải video',
@@ -152,7 +152,7 @@ export function panel(title, subtitle, content, action = '') {
 export function accountsEnabled() { return state.bootstrap?.accounts_enabled === true; }
 export function canAdmin() { return !accountsEnabled() || state.me?.role === 'admin'; }
 export function canReview() { return !accountsEnabled() || ['admin', 'reviewer'].includes(state.me?.role); }
-const ADMIN_ACTIONS = new Set(['spread-resolve-origins', 'content-search-open', 'content-search-collect', 'image-reanalyze', 'image-reanalyze-failed', 'alert-test', 'collect', 'watch-create', 'watch-pause', 'watch-resume', 'watch-delete', 'collect-analyze', 'collect-find-groups', 'collect-find-similar', 'collect-add-manual', 'collect-add', 'collect-selected', 'source-collect', 'delete-source', 'delete-message', 'batch-delete', 'batch-classify', 'batch-analyze-image', 'batch-analyze-video', 'classify-message', 'extract-message-part', 'classify-message-part', 'cancel-job', 'clear-key', 'clear-vision', 'backup']);
+const ADMIN_ACTIONS = new Set(['image-translate', 'video-translate', 'spread-resolve-origins', 'content-search-open', 'content-search-collect', 'image-reanalyze', 'image-reanalyze-failed', 'alert-test', 'collect', 'watch-create', 'watch-pause', 'watch-resume', 'watch-delete', 'collect-analyze', 'collect-find-groups', 'collect-find-similar', 'collect-add-manual', 'collect-add', 'collect-selected', 'source-collect', 'delete-source', 'delete-message', 'batch-delete', 'batch-classify', 'batch-analyze-image', 'batch-analyze-video', 'classify-message', 'extract-message-part', 'classify-message-part', 'cancel-job', 'clear-key', 'clear-vision', 'backup']);
 export function actionAllowed(action) { if (['health', 'health-refresh', 'maintenance-run'].includes(action)) return canAdmin(); if (action?.startsWith('case-') && action !== 'case-open') return canReview(); return !ADMIN_ACTIONS.has(action) || canAdmin(); }
 export function formAllowed(kind) {
   if (kind?.startsWith('case-')) return canReview();

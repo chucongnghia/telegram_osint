@@ -1254,3 +1254,9 @@ html[data-fx="full"] .content-graph-ring { animation: content-graph-ring 1600ms 
 @keyframes content-graph-ring { from { opacity: .65; transform: scale(1); } to { opacity: 0; transform: scale(2.6); } }
 html:not([data-fx=off]) :is(.content-graph-edge, .content-graph-node) { transition: opacity 220ms var(--fx-ease); }
 .content-graph-svg.is-dimmed :is(.content-graph-edge, .content-graph-node):not(.is-hot) { opacity: .15; }
+
+.vision-bilingual { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+.vision-bilingual > div { min-width: 0; }
+.vision-bilingual > div > strong { display: block; margin-bottom: 4px; }
+.media-evidence-grid .vision-bilingual { grid-template-columns: 1fr; gap: 8px; }
+@media (max-width: 899px) { .vision-bilingual { grid-template-columns: 1fr; } }

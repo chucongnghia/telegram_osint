@@ -219,18 +219,27 @@ function mediaDisclosure(label, content, stage, noun) {
 function mediaParagraphs(texts) {
   return texts.filter(Boolean).map((text) => `<p class="media-evidence-text">${esc(text)}</p>`).join('');
 }
+function visionParagraphs(frames) {
+  return frames.map((frame) => {
+    const original = mediaText(typeof frame === 'string' ? frame : frame?.description), vi = mediaText(frame?.description_vi);
+    return vi ? `<div class="vision-bilingual"><div><strong>Tiếng Việt</strong>${mediaParagraphs([vi])}</div><div><strong>Tiếng Anh (bản gốc)</strong>${mediaParagraphs([original])}</div></div>` : mediaParagraphs([original]);
+  }).join('');
+}
+function translationButton(kind, analysis) {
+  return canAdmin() && analysis.vision_translatable ? `<button type="button" class="btn btn--secondary" data-action="${kind}-translate" data-id="${esc(analysis.id)}">Dịch mô tả sang tiếng Việt</button>` : '';
+}
 function mediaAnalysisHeader(kind, analysis, classifications) {
   return `<header class="media-result-header"><div><h3>Bản phân tích #${esc(analysis.id)}</h3>${statusBadge(analysis.status)}</div><div class="media-result-verdicts">${mediaClassifications(kind, analysis, classifications)}</div></header>${analysis.error_code ? `<p class="media-evidence-note media-evidence-note--error">${esc(visionErrorText(analysis.error_code, analysis.vision?.diagnostics))} · Chỉ hiển thị nội dung đã lưu.</p>` : ''}${analysis.status === 'partial' ? '<p class="media-evidence-note">Bản phân tích thiếu một phần. Phần chưa xử lý không có nghĩa nội dung an toàn.</p>' : ''}`;
 }
 function imageDetails(analysis, classifications) {
   const url = safeMediaUrl(analysis.source_url);
-  const visionText = list(analysis.vision?.frames).map((frame) => mediaText(frame?.description));
+  const visionText = visionParagraphs(list(analysis.vision?.frames));
   const retry = ['error', 'partial'].includes(analysis.status) && analysis.vision?.status === 'error'
     ? analysis.newer_analysis_id
       ? `<p class="muted">Đã có bản phân tích mới hơn <a href="#image?tab=results&amp;analysis=${esc(analysis.newer_analysis_id)}">#${esc(analysis.newer_analysis_id)}</a></p>`
       : canAdmin() ? `<button type="button" class="btn btn--primary" data-action="image-reanalyze" data-id="${esc(analysis.id)}">Phân tích lại</button>` : ''
     : '';
-  return `${mediaAnalysisHeader('image', analysis, classifications)}${retry}<figure class="media-evidence-card media-evidence-card--image">${url ? `<img class="media-evidence-image" src="${esc(url)}" alt="Ảnh của bản phân tích #${esc(analysis.id)}" loading="lazy">` : '<div class="media-evidence-missing">Ảnh gốc không còn khả dụng. Nội dung trích xuất vẫn được giữ bên dưới.</div>'}<figcaption class="media-evidence-caption">${mediaDisclosure('Văn bản OCR', mediaParagraphs([mediaText(analysis.ocr?.text)]), analysis.ocr, 'OCR')}${mediaDisclosure('Mô tả thị giác', mediaParagraphs(visionText), analysis.vision, 'thị giác')}</figcaption></figure>`;
+  return `${mediaAnalysisHeader('image', analysis, classifications)}${retry}${translationButton('image', analysis)}<figure class="media-evidence-card media-evidence-card--image">${url ? `<img class="media-evidence-image" src="${esc(url)}" alt="Ảnh của bản phân tích #${esc(analysis.id)}" loading="lazy">` : '<div class="media-evidence-missing">Ảnh gốc không còn khả dụng. Nội dung trích xuất vẫn được giữ bên dưới.</div>'}<figcaption class="media-evidence-caption">${mediaDisclosure('Văn bản OCR', mediaParagraphs([mediaText(analysis.ocr?.text)]), analysis.ocr, 'OCR')}${mediaDisclosure('Mô tả thị giác', visionText, analysis.vision, 'thị giác')}</figcaption></figure>`;
 }
 function videoEvidence(analysis) {
   const local = analysis.local_ocr, visual = analysis.vision, transcript = analysis.transcript;
@@ -250,7 +259,7 @@ function videoEvidence(analysis) {
   const unassignedOcr = [], unassignedVision = [];
   for (const [raws, key, field, unassigned] of [[list(local?.frames), 'ocr', 'text', unassignedOcr], [list(visual?.frames), 'vision', 'description', unassignedVision]]) {
     for (const raw of raws) {
-      const text = mediaText(raw?.[field]);
+      const text = key === 'vision' && mediaText(raw?.description_vi) ? raw : mediaText(raw?.[field]);
       if (!text) continue;
       const frame = atTime(mediaSeconds(raw?.timestamp));
       if (frame) frame[key].push(text); else unassigned.push(text);
@@ -350,13 +359,13 @@ function videoDetails(analysis, classifications) {
     const time = mediaTimestamp(frame.timestamp);
     const speech = speechParagraphs(frame.speech);
     const window = frame.timestamp === null ? '' : `Khoảng ${time}${Number.isFinite(frame.end) ? `–${mediaTimestamp(frame.end)}` : ' trở đi'}. Ghép theo thời gian, không gán lời nói cho cảnh.`;
-    return `<figure class="media-evidence-card" data-frame-time="${esc(frame.timestamp ?? 'unknown')}">${frame.url ? `<img class="media-evidence-image" src="${esc(frame.url)}" alt="Khung hình tại ${esc(time)}" loading="lazy">` : '<div class="media-evidence-missing">Không còn ảnh khung hình tại mốc này.</div>'}<figcaption class="media-evidence-caption"><h4 class="media-frame-time">${esc(time)}</h4>${mediaDisclosure('Văn bản giọng nói', `${speech && window ? `<p class="media-evidence-note">${esc(window)}</p>` : ''}${speech}`, analysis.transcript, 'lời nói')}${mediaDisclosure('Văn bản OCR', mediaParagraphs(frame.ocr), analysis.local_ocr, 'OCR')}${mediaDisclosure('Mô tả thị giác', mediaParagraphs(frame.vision), analysis.vision, 'thị giác')}</figcaption></figure>`;
+    return `<figure class="media-evidence-card" data-frame-time="${esc(frame.timestamp ?? 'unknown')}">${frame.url ? `<img class="media-evidence-image" src="${esc(frame.url)}" alt="Khung hình tại ${esc(time)}" loading="lazy">` : '<div class="media-evidence-missing">Không còn ảnh khung hình tại mốc này.</div>'}<figcaption class="media-evidence-caption"><h4 class="media-frame-time">${esc(time)}</h4>${mediaDisclosure('Văn bản giọng nói', `${speech && window ? `<p class="media-evidence-note">${esc(window)}</p>` : ''}${speech}`, analysis.transcript, 'lời nói')}${mediaDisclosure('Văn bản OCR', mediaParagraphs(frame.ocr), analysis.local_ocr, 'OCR')}${mediaDisclosure('Mô tả thị giác', visionParagraphs(frame.vision), analysis.vision, 'thị giác')}</figcaption></figure>`;
   }).join('');
   const looseSpeech = speechParagraphs(evidence.speechUnassigned) + mediaParagraphs([evidence.fullText]);
   const looseOcr = mediaParagraphs([...evidence.unassignedOcr, evidence.fullOcr]);
-  const looseVision = mediaParagraphs(evidence.unassignedVision);
+  const looseVision = visionParagraphs(evidence.unassignedVision);
   const loose = looseSpeech || looseOcr || looseVision || !cards ? `<div class="media-unassigned">${looseSpeech || !cards ? mediaDisclosure('Giọng nói toàn video / chưa ghép thời điểm', looseSpeech, analysis.transcript, 'lời nói') : ''}${looseOcr || !cards ? mediaDisclosure('OCR chưa ghép khung hình', looseOcr, analysis.local_ocr, 'OCR') : ''}${looseVision || !cards ? mediaDisclosure('Mô tả chưa ghép khung hình', looseVision, analysis.vision, 'thị giác') : ''}</div>` : '';
-  return `${mediaAnalysisHeader('video', analysis, classifications)}${loose}${cards ? `<div class="media-evidence-grid">${cards}</div>` : '<p class="media-evidence-note">Chưa có khung hình có thể hiển thị.</p>'}`;
+  return `${mediaAnalysisHeader('video', analysis, classifications)}${translationButton('video', analysis)}${loose}${cards ? `<div class="media-evidence-grid">${cards}</div>` : '<p class="media-evidence-note">Chưa có khung hình có thể hiển thị.</p>'}`;
 }
 export async function renderVideo(signal) {
   const revision = state.revision, db = state.db;
@@ -391,6 +400,22 @@ export async function retryImageAnalysis(target, batch = false, imageId = target
   try {
     const job = await postJob(kind, params);
     toast(`Đã tiếp nhận tác vụ #${job.id}. Khi hoàn tất, làm mới và chọn bản phân tích mới nhất.`);
+    schedulePoll();
+  } finally { target.disabled = false; }
+}
+
+export async function translateAnalysis(target, kind) {
+  const id = Number(target.dataset.id);
+  if (!canAdmin() || !['image', 'video'].includes(kind) || !Number.isSafeInteger(id) || id < 1) return;
+  const analysis = list((kind === 'image' ? state.images : state.videos)?.analyses).find((item) => Number(item.id) === id);
+  if (!analysis?.vision_translatable) return;
+  const count = list(analysis.vision?.frames).filter((frame) => mediaText(frame?.description) && !mediaText(frame?.description_vi)).length;
+  const config = state.bootstrap?.config || {};
+  if (!window.confirm(`Dịch mô tả sang tiếng Việt: chỉ gửi văn bản mô tả (không gửi ảnh) tới mô hình đã cấu hình. Có thể phát sinh chi phí. Tối đa ${Math.ceil(count / 20)} yêu cầu dịch (chưa kể thử lại khi lỗi). Tiếp tục?`)) return;
+  target.disabled = true;
+  try {
+    const job = await postJob(`${kind}_translate`, { [`${kind}_id`]: id, allow_remote: config.vision_remote === true });
+    toast(`Đã tiếp nhận tác vụ dịch #${job.id}.`);
     schedulePoll();
   } finally { target.disabled = false; }
 }

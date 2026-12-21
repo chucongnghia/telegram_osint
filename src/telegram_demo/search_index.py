@@ -1,7 +1,10 @@
 """Dashboard-only media search index, derived from the displayed message parts."""
 from __future__ import annotations
 
+import json
+
 from .message_parts import attach_message_parts
+from .vision_translations import frames_of, has_text, merge
 
 
 def media_text_for(conn, message_row_id, caption="") -> str:
@@ -16,6 +19,18 @@ def media_text_for(conn, message_row_id, caption="") -> str:
             content = part.get("content") or ""
             if content.strip():
                 chunks.append(search_text(content))
+            if part.get('analysis_id') is not None:
+                kind = part['kind']
+                analysis = conn.execute(f"SELECT vision_json FROM {kind}_analyses WHERE id=?",
+                                        (part['analysis_id'],)).fetchone()
+                try:
+                    vision = json.loads(analysis[0]) if analysis else {}
+                except (ValueError, TypeError):
+                    vision = {}
+                merge(conn, kind, part['analysis_id'], vision)
+                for frame in frames_of(vision):
+                    if isinstance(frame, dict) and has_text(frame.get('description_vi')):
+                        chunks.append(search_text(frame['description_vi']))
     return " ".join(chunks).strip()
 
 

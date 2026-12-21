@@ -34,16 +34,15 @@ def vision_timeout(value):
 
 def analyze(store, args):
     from ..video_media import FFmpegMedia
-    from ..video_models import WhisperTranscriber, VisionClient
+    from ..video_models import WhisperTranscriber
+    from ..vision_translations import vision_client
     media = FFmpegMedia(ffmpeg=args.ffmpeg, ffprobe=args.ffprobe, timeout=args.timeout)
     whisper = vision = ocr = None
     extract_only = args.command == 'extract'
     if not extract_only:
         # All opt-in/config checks occur before any paid call or expensive ASR.
         if not args.skip_vision:
-            vision = VisionClient(provider=args.vision_provider, model=args.vision_model,
-                                  endpoint=args.vision_url, timeout=args.vision_timeout,
-                                  allow_remote=args.allow_remote)
+            vision = vision_client(args)
             vision.preflight()
         if getattr(args, 'ocr', False):
             from ..image_ocr import LocalOCR
@@ -164,6 +163,8 @@ def main(argv=None):
             sub.add_argument('--vision-model', default=os.environ.get('VISION_MODEL'))
             sub.add_argument('--vision-url', default=None, help='OpenAI-compatible /v1/chat/completions; hỗ trợ Qwen-VL local')
             sub.add_argument('--allow-remote', action='store_true', help='đồng ý gửi khung hình đến API thị giác HTTPS có thể tính phí')
+    from ..vision_translations import add_arguments
+    add_arguments(subs.add_parser('translate', help='dịch riêng văn bản mô tả sang tiếng Việt'), positive, vision_timeout)
     for name in ('classify', 'prepare'):
         sub = subs.add_parser(name, help='Jev HTTP' if name == 'classify' else 'xuất bằng chứng cho công cụ Jev của DSH')
         sub.add_argument('analysis_id', type=positive)
@@ -196,6 +197,9 @@ def main(argv=None):
             store = VideoStore(db)
             if args.command in ('extract', 'analyze'):
                 return analyze(store, args)
+            if args.command == 'translate':
+                from ..vision_translations import translate
+                return translate(store, args, 'video')
             if args.command == 'classify':
                 return classify(store, args)
             if args.command == 'prepare':

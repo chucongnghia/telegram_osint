@@ -24,6 +24,7 @@ from .paths import DATA_DIR
 from .sqlite_util import enable_wal
 from .video_schema import VIDEO_SCHEMA
 from .image_schema import IMAGE_SCHEMA
+from .vision_translations import SCHEMA as VISION_TRANSLATIONS_SCHEMA
 from . import reviews, propagation, content_search
 from .cases import CASE_SCHEMA, CasesMixin
 
@@ -38,7 +39,7 @@ class StorageConfig:
     jev: CollectionJev | None
 
 
-SCHEMA_VERSION = 13
+SCHEMA_VERSION = 14
 APPLICATION_ID = 0x54475343  # TGSC; never mistake a Telethon session for app data
 DEFAULT_DB = DATA_DIR / "telegram.sqlite3"
 _config: StorageConfig | None = None
@@ -167,7 +168,7 @@ CREATE TABLE IF NOT EXISTS invite_links (
 CREATE INDEX IF NOT EXISTS idx_messages_time ON messages(posted_at);
 CREATE INDEX IF NOT EXISTS idx_analyses_score ON analyses(score);
 CREATE INDEX IF NOT EXISTS idx_entities_username ON entities(username COLLATE NOCASE);
-""" + CLASSIFICATION_SCHEMA + VIDEO_SCHEMA + IMAGE_SCHEMA + IDENTITY_AUDIT_SCHEMA + MESSAGE_VERSIONS_SCHEMA + reviews.REVIEW_SCHEMA + CASE_SCHEMA + propagation.SCHEMA + content_search.SCHEMA
+""" + CLASSIFICATION_SCHEMA + VIDEO_SCHEMA + IMAGE_SCHEMA + IDENTITY_AUDIT_SCHEMA + MESSAGE_VERSIONS_SCHEMA + reviews.REVIEW_SCHEMA + CASE_SCHEMA + propagation.SCHEMA + content_search.SCHEMA + VISION_TRANSLATIONS_SCHEMA
 
 
 def now() -> str:
@@ -298,7 +299,7 @@ class Database(CasesMixin):
             try:
                 version = self.conn.execute("PRAGMA user_version").fetchone()[0]
                 app_id = self.conn.execute("PRAGMA application_id").fetchone()[0]
-                if version not in (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, SCHEMA_VERSION):
+                if version not in (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, SCHEMA_VERSION):
                     raise ValueError(f"Schema version {version} chưa được hỗ trợ (cần {SCHEMA_VERSION})")
                 if version != 0 and app_id != APPLICATION_ID:
                     raise ValueError("Database không thuộc ứng dụng Telegram scanner")
@@ -312,13 +313,13 @@ class Database(CasesMixin):
                 self.conn.rollback()
             if version == 0:
                 self.conn.executescript("BEGIN IMMEDIATE;\n" + SCHEMA)
-            if version in (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11):
+            if version in (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13):
                 # Additive migration: no historical runs/scores/evidence are rewritten.
                 additions = (((CLASSIFICATION_SCHEMA if version == 1 else "") +
                               (VIDEO_SCHEMA if version < 3 else "") +
                               (IMAGE_SCHEMA if version < 4 else "") +
                               IDENTITY_AUDIT_SCHEMA + MESSAGE_VERSIONS_SCHEMA)
-                             if version < 7 else "") + reviews.REVIEW_SCHEMA + CASE_SCHEMA + propagation.SCHEMA + content_search.SCHEMA
+                             if version < 7 else "") + reviews.REVIEW_SCHEMA + CASE_SCHEMA + propagation.SCHEMA + content_search.SCHEMA + VISION_TRANSLATIONS_SCHEMA
                 backfill = """
                     INSERT INTO entity_alias_history
                         (namespace,username,entity_id,telegram_id,first_seen,last_seen)
@@ -1044,6 +1045,8 @@ class Database(CasesMixin):
                     files.add((analysis["source_path"], False))
             self.conn.execute(f"DELETE FROM {kind}_classifications WHERE {kind}_analysis_id IN "
                               f"(SELECT id FROM {table} WHERE message_row_id IN ({selected}))", parameters)
+            self.conn.execute(f"DELETE FROM vision_translations WHERE kind=? AND analysis_id IN "
+                              f"(SELECT id FROM {table} WHERE message_row_id IN ({selected}))", (kind, *parameters))
             result[table] = self.conn.execute(
                 f"DELETE FROM {table} WHERE message_row_id IN ({selected})", parameters).rowcount
         return result, files

@@ -65,7 +65,7 @@ class CaseTests(unittest.TestCase):
         for _ in range(2):
             self.db = Database(self.path)
             self.assertEqual(self.db.conn.execute('PRAGMA user_version').fetchone()[0], SCHEMA_VERSION)
-            self.assertEqual(SCHEMA_VERSION, 13)
+            self.assertEqual(SCHEMA_VERSION, 14)
             for table, rows in before.items():
                 self.assertEqual([tuple(r) for r in self.db.conn.execute(f'SELECT * FROM {table}')], rows)
             self.assertEqual(self.db.list_cases(), [])

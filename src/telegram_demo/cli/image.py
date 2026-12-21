@@ -44,13 +44,9 @@ def analyze(store, args):
     requested = args.vision or bool(old and old['options'].get('vision_requested'))
     vision = None
     if requested:
-        from ..video_models import VisionClient
+        from ..vision_translations import vision_client
         previous = (old['options'].get('vision') or {}) if old else {}
-        vision = VisionClient(provider=args.vision_provider or previous.get('provider', 'openai'),
-                              model=args.vision_model or previous.get('model') or os.environ.get('VISION_MODEL'),
-                              endpoint=args.vision_url or (previous.get('endpoint') if not args.vision_provider and not args.vision_model else None),
-                              timeout=args.vision_timeout,
-                              allow_remote=args.allow_remote)
+        vision = vision_client(args, previous)
         vision.preflight()  # Config/consent failures precede OCR and paid calls.
     options = {'ocr_language': language, 'skip_ocr': args.skip_ocr,
                'vision_requested': requested, 'timeout': args.timeout, 'vision_timeout': args.vision_timeout,
@@ -157,6 +153,8 @@ def main(argv=None):
             sub.add_argument('--vision-model', default=None)
             sub.add_argument('--vision-url', default=None, help='OpenAI-compatible endpoint, gồm model local')
             sub.add_argument('--allow-remote', action='store_true', help='đồng ý gửi ảnh JPEG thu nhỏ tới API HTTPS có thể tính phí')
+    from ..vision_translations import add_arguments
+    add_arguments(subs.add_parser('translate', help='dịch riêng văn bản mô tả sang tiếng Việt'), positive, finite_positive)
     for name in ('classify', 'prepare'):
         sub = subs.add_parser(name, help='Jev HTTP' if name == 'classify' else 'xuất yêu cầu cho công cụ Jev DSH')
         sub.add_argument('analysis_id', type=positive)
@@ -197,6 +195,9 @@ def main(argv=None):
                 return 1 if counts['failed'] else 0
             if args.command in ('analyze', 'reanalyze'):
                 return analyze(store, args)
+            if args.command == 'translate':
+                from ..vision_translations import translate
+                return translate(store, args, 'image')
             if args.command == 'classify':
                 return classify(store, args)
             if args.command == 'prepare':

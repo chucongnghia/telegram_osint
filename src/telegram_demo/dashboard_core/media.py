@@ -15,6 +15,7 @@ from pathlib import Path
 from urllib.parse import quote, unquote, urlsplit
 
 from ..message_parts import message_kinds
+from ..vision_translations import merge_analyses
 
 from .common import (
     DashboardError,
@@ -371,6 +372,7 @@ class MediaMixin:
                 # Prefer the retained original if the initial source disappeared.
                 item['source_url'] = self._media_ref(ds._json(raw['media_json'], {}).get('original_path'), IMAGE_TYPES) or source_ref
                 analyses.append(item)
+        merge_analyses(conn, 'image', analyses)
         if {"id", "image_analysis_id", "status", "label", "model", "error_code"} <= columns.get("image_classifications", set()):
             classifications = [dict(row) for row in conn.execute("SELECT id,image_analysis_id,status,label,model,error_code FROM image_classifications ORDER BY id DESC LIMIT 100")]
         sources = self._media_library_sources(conn, files, "image", columns)
@@ -414,6 +416,7 @@ class MediaMixin:
                             if url:
                                 item["frames"].append({"url": url, "timestamp": frame.get("timestamp")})
                 analyses.append(item)
+        merge_analyses(conn, 'video', analyses)
         if {"id", "video_analysis_id", "status", "label", "model", "error_code"} <= columns.get("video_classifications", set()):
             classifications = [dict(r) for r in conn.execute("SELECT id,video_analysis_id,status,label,model,error_code FROM video_classifications ORDER BY id DESC LIMIT 100")]
         sources = self._media_library_sources(conn, files, "video", columns)

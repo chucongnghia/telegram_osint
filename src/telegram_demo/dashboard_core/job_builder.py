@@ -54,6 +54,8 @@ class JobBuilderMixin:
                                 "analyze_limit", "image", "image_ocr_language", "image_vision",
                                 "image_allow_remote", "video", "video_language", "video_model", "video_interval",
                                 "video_ocr", "video_ocr_language", "video_vision", "video_allow_remote"},
+            "image_translate": {"image_id", "allow_remote"},
+            "video_translate": {"video_id", "allow_remote"},
             "image_reanalyze": {"image_id", "allow_remote"},
             "image_reanalyze_failed": {"limit", "allow_remote"},
             "image_classify": {"image_id", "allow_partial", "recheck"},
@@ -336,6 +338,23 @@ class JobBuilderMixin:
                 p["image_ids"] = [row["id"] for row in rows]
                 p["message_ids"] = [row["message_row_id"] for row in rows if row["message_row_id"] is not None]
             argv += ["--media-root", str(ds.MEDIA_DIR), *self._vision_argv(p["allow_remote"])]
+        elif kind in ("image_translate", "video_translate"):
+            from ..vision_translations import frames_of, has_text
+            media_kind = kind.split('_')[0]
+            id_key = media_kind + '_id'
+            noun = 'ảnh' if media_kind == 'image' else 'video'
+            p[id_key] = _integer(p.get(id_key), id_key, 1, 2147483647)
+            p['allow_remote'] = _boolean(p.get('allow_remote', False), 'allow_remote')
+            with self.read_db(db.name) as conn:
+                table = media_kind + '_analyses'
+                row = conn.execute(f"SELECT vision_json FROM {table} WHERE id=?", (p[id_key],)).fetchone() if table in self._tables(conn) else None
+                if row is None:
+                    raise DashboardError(f"Không tìm thấy phân tích {noun}.", "not_found", 404)
+                if not any(isinstance(frame, dict) and has_text(frame.get('description'))
+                           for frame in frames_of(ds._json(row['vision_json'], {}))):
+                    raise DashboardError("Bản phân tích chưa có mô tả thị giác để dịch.", "no_description", 409)
+            argv = [media_kind, *dbflag, 'translate', str(p[id_key]),
+                    *self._vision_argv(p['allow_remote'], needs_flag=False)]
         elif kind == "image_classify":
             self._require_jev()
             p["image_id"] = _integer(p.get("image_id"), "image_id", 1, 2147483647)

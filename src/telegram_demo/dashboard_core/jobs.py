@@ -215,6 +215,9 @@ class JobsMixin:
                     keys.update(('part', mid, 'image') for mid in p.get('message_ids', []))
                     if item.get('kind') == 'image_reanalyze_failed':
                         keys.add(('image_batch',))
+                if item.get('kind') in ('image_translate', 'video_translate'):
+                    media_kind = item['kind'].split('_')[0]
+                    keys.add(('translate', media_kind, p.get(media_kind + '_id')))
                 return keys
             keys = guard_keys(job)
             if keys and any(current['status'] not in TERMINAL
@@ -222,6 +225,7 @@ class JobsMixin:
                    and guard_keys(current) & keys for current in self._jobs.values()):
                 message = ("Tin này đang có tác vụ tìm kiếm; hãy chờ kết quả." if kind == 'content_search'
                            else "Đang có tác vụ tra nguồn gốc chuyển tiếp; hãy chờ kết quả." if kind == 'forward_origins'
+                           else "Bản phân tích này đang được dịch; hãy chờ kết quả." if kind in ('image_translate', 'video_translate')
                            else "Phần này đang có tác vụ trích xuất; hãy chờ kết quả.")
                 raise DashboardError(message, "job_active", 409)
             if len(self._jobs) >= 40:

@@ -3989,3 +3989,56 @@ console.log('PASS FX3 palette commands/roles/keyboard, radar scopes/levels/clean
   fixtures.jobs = saved.jobsFixture; fixtures.spread = saved.spreadFixture;
 }
 console.log('PASS forward origins metadata, safe links, roles, collection, job posting/busy and graph-only completion refresh');
+
+// Bilingual model text remains escaped; translation is an explicit admin job.
+{
+  const saved = { bootstrap: client.state.bootstrap, me: client.state.me, images: client.state.images, videos: client.state.videos, db: client.state.db };
+  client.state.bootstrap = { ...saved.bootstrap, accounts_enabled: true, config: { vision_remote: true } };
+  client.state.me = { role: 'admin' };
+  client.state.db = 'fixture.db';
+  const analysis = { id: 77, status: 'ready', vision_translatable: true, frames: [{ timestamp: 0, url: '/api/media?path=frame.jpg' }],
+    vision: { status: 'success', frames: [{ timestamp: 0, description: 'Original scene', description_vi: hostile },
+      ...Array.from({ length: 21 }, (_, i) => ({ timestamp: i + 1, description: 'Untranslated scene' }))] } };
+  let prompt = '';
+  const oldConfirm = context.window.confirm;
+  context.window.confirm = text => { prompt = text; return confirmed; };
+  for (const kind of ['image', 'video']) {
+    client.state.bootstrap.config.vision_remote = kind === 'image';
+    const details = kind === 'image' ? client.imageDetails : client.videoDetails;
+    const html = details(analysis, []);
+    assert(html.includes('vision-bilingual') && html.indexOf('Tiếng Việt') < html.indexOf('Tiếng Anh (bản gốc)'));
+    assert(html.includes('Original scene') && !html.includes('<script id=pwn>') && html.includes('&lt;script'));
+    assert(html.includes(`data-action="${kind}-translate"`));
+    assert(!details({ ...analysis, vision_translatable: false }, []).includes(`data-action="${kind}-translate"`));
+    client.state[kind === 'image' ? 'images' : 'videos'] = { analyses: [analysis] };
+    const target = { dataset: { action: `${kind}-translate`, id: '77' }, tagName: 'BUTTON' };
+    target.closest = selector => selector === '[data-action]' ? target : null;
+    client.state.me = { role: 'viewer' };
+    assert(!details(analysis, []).includes(`data-action="${kind}-translate"`));
+    const beforeViewer = requests.length;
+    await client.handleAction({ target });
+    assert.equal(requests.length, beforeViewer, 'viewer cannot submit translation');
+    client.state.me = { role: 'admin' };
+    confirmed = false;
+    const beforeCancel = requests.length;
+    await client.handleAction({ target });
+    assert.equal(requests.length, beforeCancel, 'cancel sends no request');
+    assert(prompt.includes('không gửi ảnh') && prompt.includes('chi phí') && prompt.includes('2 yêu cầu'));
+    confirmed = true;
+    await client.handleAction({ target });
+    const post = requests.slice(beforeCancel).find(r => r.url.pathname === '/api/jobs' && r.options.method === 'POST');
+    assert(post, 'confirmed translation submits a job');
+    assert.deepEqual(JSON.parse(post.options.body), { db: 'fixture.db', kind: `${kind}_translate`, params: { [`${kind}_id`]: 77, allow_remote: kind === 'image' } });
+    const result = client.jobResultTarget({ kind: `${kind}_translate`, params: { [`${kind}_id`]: 77 } });
+    assert.equal(result.view, kind);
+    assert.equal(result.params.analysis, 77);
+    assert.equal(result.params.tab, 'results');
+    assert.equal(target.disabled, false);
+  }
+  assert(styles.includes('.vision-bilingual { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr))'));
+  assert(styles.includes('@media (max-width: 899px) { .vision-bilingual { grid-template-columns: 1fr; } }'));
+  client.stopPoll();
+  context.window.confirm = oldConfirm;
+  Object.assign(client.state, saved);
+}
+console.log('PASS bilingual image/video escaping, admin translation buttons, consent, batching budget and posted parameters');

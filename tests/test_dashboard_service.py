@@ -1507,6 +1507,89 @@ class DashboardTest(unittest.TestCase):
         with self.app.read_db() as conn:
             self.assertLessEqual(len(self.app.videos(conn)["files"]), 200)
 
+    def test_translation_jobs_validate_argv_consent_and_duplicate_guard(self):
+        ids = {}
+        with Database(self.dbpath) as db:
+            for kind in ('image', 'video'):
+                ids[kind] = self.library_analysis(db.conn, kind, '/missing')
+            db.conn.commit()
+        self.app.settings({'vision_provider': 'openai', 'vision_model': 'local',
+                           'vision_url': 'http://localhost/v1'})
+        for kind in ('image', 'video'):
+            job_kind, id_key = kind + '_translate', kind + '_id'
+            for value, status in ((9999, 404), (ids[kind], 409)):
+                with self.assertRaises(ds.DashboardError) as caught:
+                    self.app.build_job(job_kind, None, {id_key: value}, 'fixture')
+                self.assertEqual(caught.exception.status, status)
+            with Database(self.dbpath) as db:
+                db.conn.execute(f'UPDATE {kind}_analyses SET vision_json=? WHERE id=?',
+                    (json.dumps({'frames': [{'timestamp': 0, 'description': 'scene'}]}), ids[kind]))
+                db.conn.commit()
+            argv, params, _ = self.app.build_job(job_kind, None, {id_key: ids[kind]}, 'fixture')
+            self.assertEqual(argv[2:7], [kind, '--db', str(self.dbpath), 'translate', str(ids[kind])])
+            self.assertIn('--vision-model', argv)
+            self.assertNotIn('--vision', argv)
+            self.assertFalse(params['allow_remote'])
+            with patch.object(threading.Thread, 'start'):
+                self.app.submit({'kind': job_kind, 'params': {id_key: ids[kind]}})
+                with self.assertRaises(ds.DashboardError) as caught:
+                    self.app.submit({'kind': job_kind, 'params': {id_key: ids[kind]}})
+                self.assertEqual(caught.exception.status, 409)
+                self.assertIn('đang được dịch', str(caught.exception))
+            self.app._workers['short'].clear()
+        self.app.settings({'vision_provider': 'openai', 'vision_model': 'remote',
+                           'vision_url': 'https://api.openai.com/v1', 'vision_key': 'fixture-key'})
+        for kind in ('image', 'video'):
+            with self.assertRaises(ds.DashboardError) as caught:
+                self.app.build_job(kind + '_translate', None, {kind + '_id': ids[kind]}, 'fixture')
+            self.assertEqual(caught.exception.code, 'consent_required')
+            argv, _, _ = self.app.build_job(kind + '_translate', None,
+                {kind + '_id': ids[kind], 'allow_remote': True}, 'fixture')
+            self.assertIn('--allow-remote', argv)
+
+    def test_media_translations_merge_latest_and_support_missing_table(self):
+        ids = {}
+        with Database(self.dbpath) as db:
+            for kind in ('image', 'video'):
+                aid = ids[kind] = self.library_analysis(db.conn, kind, '/missing')
+                vision = {'status': 'success', 'frames': [
+                    {'timestamp': 0, 'description': 'scene'},
+                    {'timestamp': 1, 'description': 'other', 'description_vi': 'Có sẵn'},
+                    {'timestamp': 2, 'description': 'last'}]}
+                db.conn.execute(f'UPDATE {kind}_analyses SET vision_json=? WHERE id=?', (json.dumps(vision), aid))
+                for vi in ('Cũ', 'Mới'):
+                    db.conn.execute('INSERT INTO vision_translations(kind,analysis_id,created_at,frames_json) VALUES(?,?,?,?)',
+                        (kind, aid, '2026-01-01', json.dumps([
+                            {'index': 0, 'timestamp': 0, 'description_vi': vi},
+                            {'index': 1, 'timestamp': 1, 'description_vi': 'Ghi đè'},
+                            {'index': 2, 'timestamp': 99, 'description_vi': 'Sai thời điểm'}])))
+            db.conn.commit()
+        for kind in ('image', 'video'):
+            with self.app.read_db() as conn:
+                item = getattr(self.app, kind + 's')(conn)['analyses'][0]
+            self.assertTrue(item['vision_translatable'])
+            self.assertEqual(item['vision']['frames'][0]['description_vi'], 'Mới')
+            self.assertEqual(item['vision']['frames'][1]['description_vi'], 'Có sẵn')
+            self.assertNotIn('description_vi', item['vision']['frames'][2])
+        with Database(self.dbpath) as db:
+            for kind in ('image', 'video'):
+                db.conn.execute('INSERT INTO vision_translations(kind,analysis_id,created_at,frames_json) VALUES(?,?,?,?)',
+                    (kind, ids[kind], '2026-01-02', json.dumps([
+                        {'index': 0, 'timestamp': 0, 'description_vi': 'Cảnh'},
+                        {'index': 2, 'timestamp': 2, 'description_vi': 'Cuối'}])))
+            db.conn.commit()
+        for kind in ('image', 'video'):
+            with self.app.read_db() as conn:
+                self.assertFalse(getattr(self.app, kind + 's')(conn)['analyses'][0]['vision_translatable'])
+        with Database(self.dbpath) as db:
+            db.conn.execute('DROP TABLE vision_translations')
+            db.conn.commit()
+        for kind in ('image', 'video'):
+            with self.app.read_db() as conn:
+                item = getattr(self.app, kind + 's')(conn)['analyses'][0]
+            self.assertTrue(item['vision_translatable'])
+            self.assertNotIn('description_vi', item['vision']['frames'][0])
+
     @staticmethod
     def library_analysis(conn, kind, path, message_id=None):
         evidence = "ocr_json" if kind == "image" else "transcript_json"

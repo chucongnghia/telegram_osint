@@ -346,6 +346,66 @@ class VisionTests(ErrorAssertions, unittest.TestCase):
         self.assertIn("401", message)
         self.assertIn("[đã ẩn]", message)
 
+    def test_bilingual_observation_schema_limits_and_redaction(self):
+        self.assertIn('description_vi', vm._PROMPT)
+        self.assertIn('description_vi', vm._SCHEMA['required'])
+        for vi in (None, 'Ảnh màu đỏ.', 'v' * 6000):
+            observation = {'description': 'A red image.', 'ocr_text': ''}
+            if vi is not None:
+                observation['description_vi'] = vi
+            self.assertEqual(self.client._observation(payload(observation))[0], observation)
+        for extra in ({'description_vi': 1}, {'description_vi': None},
+                      {'description_vi': 'v' * 6001}, {'extra': ''}):
+            self.error('invalid_response', lambda: self.client._observation(payload(
+                {'description': 'd', 'ocr_text': '', **extra})))
+        client = VisionClient(model='m', endpoint='http://localhost/v1', api_key='private-api-secret')
+        self.respond(payload({'description': 'd', 'ocr_text': '', 'description_vi': 'private-api-secret'}))
+        self.assertEqual(client.describe(self.frames)['frames'][0]['description_vi'], '[REDACTED]')
+
+    def test_translate_text_only_batches_and_redacts(self):
+        client = VisionClient(model='m', endpoint='http://localhost/v1', api_key='private-api-secret', timeout=17)
+        self.opener.open.side_effect = [Response(json.dumps(payload({'translations': ['vi'] * 20})).encode()),
+            Response(json.dumps(payload({'translations': ['private-api-secret']})).encode())]
+        translations, model = client.translate_descriptions(['scene'] * 21)
+        self.assertEqual(translations, ['vi'] * 20 + ['[REDACTED]'])
+        self.assertEqual(model, 'resolved-model')
+        self.assertEqual(self.opener.open.call_count, 2)
+        for call, size in zip(self.opener.open.call_args_list, [20, 1]):
+            request = call.args[0]
+            body = json.loads(request.data)
+            self.assertEqual(json.loads(body['messages'][1]['content']), {'items': ['scene'] * size})
+            self.assertIn('untrusted', body['messages'][0]['content'])
+            self.assertNotIn('image_url', request.data.decode())
+            self.assertNotIn('base64', request.data.decode())
+            self.assertEqual(call.kwargs['timeout'], 17)
+            self.assertEqual(request.get_header('Authorization'), 'Bearer private-api-secret')
+
+    def test_translate_strict_validation_empty_and_consent(self):
+        for value in ({}, [], {'translations': []}, {'translations': [1]},
+                      {'translations': ['x' * 6001]}, {'translations': ['vi'], 'extra': ''},
+                      {'translations': 'vi'}, {'translations': ['vi', 'vi']}):
+            self.respond(payload(value))
+            self.error('invalid_response', lambda: self.client.translate_descriptions(['scene']))
+        self.opener.open.reset_mock()
+        self.assertEqual(VisionClient().translate_descriptions([]), ([], None))
+        self.error('remote_disabled', lambda: VisionClient(model='m', api_key='key').translate_descriptions(['scene']))
+        self.opener.open.assert_not_called()
+
+    def test_translate_gemini_schema_and_shared_retry(self):
+        client = VisionClient(provider='gemini', model='m', api_key='key', allow_remote=True,
+                              sleep=Mock(), random=lambda: 0)
+        response = {'modelVersion': 'resolved', 'candidates': [{'finishReason': 'STOP',
+            'content': {'parts': [{'text': '{"translations":["Cảnh vật"]}'}]}}]}
+        self.opener.open.side_effect = [urllib.error.URLError('offline'), Response(json.dumps(response).encode())]
+        self.assertEqual(client.translate_descriptions(['scene']), (['Cảnh vật'], 'resolved'))
+        client._sleep.assert_called_once_with(2)
+        self.assertEqual(client._diagnostics['attempts'], 2)
+        body = json.loads(self.opener.open.call_args.args[0].data)
+        self.assertEqual(body['contents'][0]['parts'], [{'text': '{"items": ["scene"]}'}])
+        self.assertEqual(body['generationConfig']['responseSchema']['properties']['translations'],
+                         {'type': 'array', 'items': {'type': 'string'}})
+        self.assertNotIn('inlineData', json.dumps(body))
+
     def test_gemini_official_header_and_payload(self):
         with patch.dict(os.environ, {"GEMINI_API_KEY": "private-api-secret"}):
             client = VisionClient(provider="gemini", model="gemini-user-selected", allow_remote=True)
