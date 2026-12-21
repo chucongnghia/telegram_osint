@@ -289,11 +289,10 @@ chính xác. JSON request/result không tự chứng minh công cụ đã thật
   phải mã hoá. Chỉ xử lý media được phép, tự quản lý retention/backup và cân nhắc kỹ
   trước `--allow-remote`. Jev HTTP gửi **evidence văn bản** (gồm transcript/OCR/mô tả)
   ra nhà cung cấp, khác với upload JPEG của vision.
-- Bảy nhãn: `call_to_violence` (kêu gọi bạo lực), `call_to_property_damage` (kêu gọi phá
-  hoại tài sản), `obstruct_officials` (chống người thi hành công vụ), `call_against_state`
-  (kêu gọi chống chính quyền), `threat` (đe doạ), `criticism` (phê bình/chính kiến, không
-  phải kêu gọi), `insufficient_information` (thiếu thông tin). Không có nhãn nào là bảo
-  đảm an toàn hay kết luận pháp lý.
+- 22 nhãn bộ `harm-v6` trong 6 nhóm (kích động, thù ghét, sai lệch, lừa đảo/phi pháp, nội dung
+  gây hại, không vi phạm); bảng đầy đủ ở USAGE.md. Cảnh ẩu đả/máu me trong khung hình là
+  `graphic_violence` dù không có lời kêu gọi. Không có nhãn nào là bảo đảm an toàn hay kết
+  luận pháp lý.
 - Ba mức hiển thị: “Rủi ro cao”, “Cần xem xét”, “Thông thường” (khóa lưu vẫn là
   `High-risk`/`Suspicious`/`Normal`); điểm 0–100 chỉ là tín hiệu, kết quả kèm `evidence`,
   `context` và `requires_review`.

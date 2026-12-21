@@ -9,6 +9,7 @@ import unicodedata
 from datetime import date, timedelta
 
 from ..analyzer import analysis_category_vi
+from ..incitement import LABEL_GROUPS
 from ..message_parts import attach_message_parts
 from ..storage import search_text
 from .. import reviews
@@ -199,6 +200,12 @@ class QueriesMixin:
             elif label in ("error", "skipped"):
                 where.append("c.status=?")
                 args.append(label)
+            elif label.startswith("group:"):
+                labels = [name for key, _, names in LABEL_GROUPS if label == "group:" + key for name in names]
+                if not labels:
+                    raise DashboardError("Nhóm nhãn không hợp lệ.")
+                where.append("c.label IN (" + ",".join("?" * len(labels)) + ") AND c.status='success' AND c.input_text=m.text")
+                args.extend(labels)
             else:
                 where.append("c.label=? AND c.status='success' AND c.input_text=m.text")
                 args.append(label)

@@ -153,7 +153,7 @@ class ReviewTests(unittest.TestCase):
 
     def test_review_and_queue_validation_is_strict_and_nonmutating(self):
         invalid = [{'status': value} for value in ('pending', '', None, [], 2)]
-        invalid += [{'label': value} for value in ('', 'normal', [], 3)]
+        invalid += [{'label': value} for value in ('', 'not_a_label', [], 3)]
         invalid += [{'flag': value} for value in ('true', 2, -1, 1.0, [], {})]
         invalid += [{'note': value} for value in (None, 'x' * 2001, '\x00')]
         invalid += [{'reviewer': value} for value in ('', ' ', 'x' * 65, None, [], 'a\nb')]
@@ -425,7 +425,7 @@ class ReviewDashboardTests(unittest.TestCase):
             self.assertEqual(self.request('POST', '/api/review', body, headers)[0], 403)
         for invalid in ([], {}, {**body, 'extra': 1}, {**body, 'message_id': True},
                         {**body, 'reviewer': ''}, {**body, 'reviewer': None},
-                        {**body, 'label': 'normal'}, {**body, 'flag': 'true'},
+                        {**body, 'label': 'not_a_label'}, {**body, 'flag': 'true'},
                         {**body, 'status': 'pending'}, {**body, 'note': 'a' * 2001}):
             with self.subTest(invalid=invalid):
                 self.assertEqual(self.request('POST', '/api/review', invalid, self.auth)[0], 400)

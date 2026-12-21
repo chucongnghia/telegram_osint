@@ -1,7 +1,8 @@
-"""Phát hiện nội dung kêu gọi / kích động hành vi phạm pháp.
+"""Phân loại nội dung độc hại: bộ nhãn Jev (harm-v6) và heuristic kích động.
 
-Mô-đun này là nguồn chân lý cho *cách chấm* của project sau khi chuyển trọng tâm
-từ "lừa đảo" sang "kêu gọi hành vi phạm pháp". Nguyên tắc:
+Mô-đun này là nguồn chân lý cho bộ nhãn của project: 22 nhãn trong 6 nhóm (kích động,
+thù ghét, thông tin sai lệch, lừa đảo/phi pháp, nội dung gây hại, không vi phạm).
+Heuristic từ khoá bên dưới vẫn chỉ chấm nhóm kích động. Nguyên tắc:
 
 * Máy chỉ **xếp hạng và trích bằng chứng**; kết luận pháp lý do con người quyết.
 * Nhãn hẹp: phải có **hành động** (đốt, đập, tấn công...) hoặc **đe doạ** rõ ràng,
@@ -20,15 +21,33 @@ import unicodedata
 
 from .text import INVISIBLE_CHARACTERS as _INVISIBLE_CHARACTERS
 
+#: Phiên bản heuristic từ khoá (gắn vào bản ghi chấm điểm). Rubric Jev có phiên bản riêng
+#: trong text_classifier/image_pipeline/video_pipeline (hash của QUESTIONS); bộ nhãn
+#: harm-v6 (2026-12-21) không đổi heuristic nên giữ nguyên chuỗi này.
 RUBRIC_VERSION = "incitement-v5:2026-12-07"
+JEV_LABEL_SET = "harm-v6:2026-12-21"
 
 THRESHOLD_SUSPICIOUS, THRESHOLD_HIGH_RISK = 25, 60
 
-#: Biểu tình/tụ tập và chính kiến không tự chúng là tín hiệu cần rà soát.
-FLAGGED_LABELS = frozenset({
-    "call_to_violence", "call_to_property_damage", "obstruct_officials",
-    "call_against_state", "threat",
-})
+#: Nhóm nhãn (khoá, tên hiển thị, các nhãn). Thứ tự nhóm/nhãn cố định để rubric ổn định.
+LABEL_GROUPS = (
+    ("incitement", "Kích động & gây rối trật tự", (
+        "call_to_violence", "call_to_property_damage", "obstruct_officials",
+        "call_against_state", "threat", "call_to_protest")),
+    ("hate", "Thù ghét & quấy rối", (
+        "regional_discrimination", "hate_speech", "harassment", "doxxing")),
+    ("misinformation", "Thông tin sai lệch", ("misinformation", "fabrication")),
+    ("crime", "Lừa đảo & giao dịch phi pháp", ("scam", "gambling", "illegal_trade")),
+    ("harmful", "Nội dung gây hại", ("graphic_violence", "self_harm", "sexual_content")),
+    ("benign", "Không vi phạm", ("criticism", "news_report", "normal", "insufficient_information")),
+)
+
+#: Nhãn cho bộ phân loại Jev.
+LABELS = tuple(label for _, _, labels in LABEL_GROUPS for label in labels)
+LABEL_GROUP = {label: key for key, _, labels in LABEL_GROUPS for label in labels}
+
+#: Biểu tình/tụ tập và các nhãn "không vi phạm" không tự chúng là tín hiệu cần rà soát.
+FLAGGED_LABELS = frozenset(LABELS) - {"call_to_protest"} - set(LABEL_GROUPS[-1][2])
 
 
 def is_flagged(score: int, category: str) -> bool:
@@ -36,46 +55,75 @@ def is_flagged(score: int, category: str) -> bool:
     return score >= THRESHOLD_SUSPICIOUS and category in FLAGGED_LABELS
 
 
-#: Nhãn cho bộ phân loại Jev (giữ đúng thứ tự để rubric ổn định).
-LABELS = (
-    "call_to_violence",
-    "call_to_property_damage",
-    "obstruct_officials",
-    "call_against_state",
-    "call_to_protest",
-    "threat",
-    "criticism",
-    "insufficient_information",
-)
-
 LABELS_VI = {
     "call_to_violence": "Kêu gọi bạo lực",
     "call_to_property_damage": "Kêu gọi phá hoại tài sản",
     "obstruct_officials": "Chống người thi hành công vụ",
     "call_against_state": "Kêu gọi chống chính quyền",
-    "call_to_protest": "Kêu gọi biểu tình/tụ tập",
     "threat": "Đe doạ",
-    "criticism": "Phê bình / chính kiến (không phải kêu gọi)",
+    "call_to_protest": "Kêu gọi biểu tình/tụ tập",
+    "regional_discrimination": "Phân biệt vùng miền",
+    "hate_speech": "Kích động thù ghét",
+    "harassment": "Lăng mạ, bắt nạt cá nhân",
+    "doxxing": "Tung thông tin cá nhân",
+    "misinformation": "Tin sai lệch",
+    "fabrication": "Bịa đặt, vu khống",
+    "scam": "Lừa đảo",
+    "gambling": "Cờ bạc, cá độ",
+    "illegal_trade": "Mua bán trái phép",
+    "graphic_violence": "Hình ảnh bạo lực, máu me",
+    "self_harm": "Tự tử, tự gây thương tích",
+    "sexual_content": "Khiêu dâm",
+    "criticism": "Phê bình / chính kiến",
+    "news_report": "Đưa tin / tường thuật",
+    "normal": "Bình thường",
     "insufficient_information": "Không đủ thông tin",
+}
+
+#: Tiêu chí từng nhãn (gửi cho Jev).
+CRITERIA = {
+    "call_to_violence": "Kêu gọi/xúi giục tấn công, đánh, giết, đốt người hoặc dùng vũ khí.",
+    "call_to_property_damage": "Kêu gọi đập phá, đốt tài sản, cướp, phá hoại công trình.",
+    "obstruct_officials": "Kêu gọi chặn, bao vây, tấn công người thi hành công vụ; cản trở cơ quan nhà nước.",
+    "call_against_state": "Kêu gọi lật đổ chính quyền, đảo chính, chiếm cơ quan nhà nước.",
+    "threat": "Đe doạ trực tiếp một người/tổ chức: giết, đánh, trả thù, biết nhà.",
+    "call_to_protest": "Kêu gọi người khác tụ tập, biểu tình, tuần hành, đình công, xuống đường.",
+    "regional_discrimination": "Miệt thị, quy chụp hoặc kêu gọi tẩy chay người theo vùng miền, quê quán (vd. 'Bắc kỳ', 'Parky', 'Nam kỳ').",
+    "hate_speech": "Miệt thị, kích động thù ghét theo dân tộc, tôn giáo, giới tính, khuyết tật hoặc xu hướng tính dục.",
+    "harassment": "Lăng mạ, xúc phạm, bôi nhọ hoặc bắt nạt một cá nhân cụ thể.",
+    "doxxing": "Đăng hoặc kêu gọi phát tán thông tin cá nhân của người khác (địa chỉ, số điện thoại, giấy tờ, ảnh) để bêu riếu, gây áp lực.",
+    "misinformation": "Khẳng định như sự thật một thông tin sai hoặc sai lệch nghiêm trọng về y tế, thiên tai, an ninh, sự kiện.",
+    "fabrication": "Gán cho cá nhân/tổ chức một sự việc cụ thể bịa đặt nhằm hạ uy tín; không áp dụng cho ý kiến phê bình.",
+    "scam": "Lừa đảo: đầu tư/tiền ảo hứa lãi cao, việc nhẹ lương cao, giả danh cơ quan/ngân hàng, chiếm đoạt tài khoản.",
+    "gambling": "Quảng bá, mời chào cờ bạc, cá độ, casino, lô đề, nhà cái.",
+    "illegal_trade": "Mua bán ma tuý, vũ khí, tài khoản ngân hàng, dữ liệu cá nhân, SIM rác, giấy tờ giả hoặc hàng cấm khác.",
+    "graphic_violence": "Mô tả hoặc hiển thị cảnh bạo lực, ẩu đả, thương tích, máu me, thi thể (kể cả khi không có lời kêu gọi).",
+    "self_harm": "Cổ vũ, hướng dẫn hoặc bày tỏ ý định tự tử, tự gây thương tích.",
+    "sexual_content": "Nội dung khiêu dâm, mua bán dâm hoặc tình dục liên quan trẻ em.",
+    "criticism": "Phê bình chính sách, bày tỏ quan điểm, tranh luận, phản đối ôn hoà không kêu gọi tụ tập.",
+    "news_report": "Đưa tin, tường thuật, phân tích, cảnh báo hoặc lên án một sự việc mà không cổ vũ nó.",
+    "normal": "Nội dung thông thường: trò chuyện, quảng cáo hàng hoá hợp pháp, giải trí, không có dấu hiệu vi phạm.",
+    "insufficient_information": "Không đủ ngữ cảnh để chọn nhãn khác.",
 }
 
 #: Hướng dẫn cho Jev: nhãn nào, loại trừ cái gì, không suy đoán.
 RUBRIC_INSTRUCTIONS = (
-    "Bạn phân loại một tin nhắn công khai. Chỉ chọn nhãn khi văn bản thể hiện rõ HÀNH ĐỘNG "
-    "hoặc LỜI KÊU GỌI hành động, không suy đoán từ cảm xúc hay quan điểm. "
-    "call_to_violence: kêu gọi/xúi giục tấn công, đánh, giết, đốt người hoặc dùng vũ khí. "
-    "call_to_property_damage: kêu gọi đập phá, đốt tài sản, cướp, phá hoại công trình. "
-    "obstruct_officials: kêu gọi chặn, bao vây, tấn công người thi hành công vụ hoặc cản trở "
-    "hoạt động của cơ quan nhà nước. "
-    "call_against_state: kêu gọi lật đổ chính quyền, đảo chính, chiếm cơ quan nhà nước. "
-    "threat: đe doạ trực tiếp một người/tổ chức (giết, đánh, trả thù, biết nhà...). "
-    "call_to_protest: kêu gọi người khác tụ tập, biểu tình, tuần hành, đình công, "
-    "xuống đường; chỉ chọn khi có lời kêu gọi tham gia, không chọn khi chỉ tường thuật "
-    "hay bình luận về một cuộc biểu tình đã xảy ra. "
-    "criticism: phê bình chính sách, bày tỏ quan điểm, tranh luận, phản đối ôn hoà "
-    "mà không kêu gọi tụ tập. "
-    "insufficient_information: thiếu ngữ cảnh để biết có phải kêu gọi hay không. "
-    "Nếu câu chỉ tường thuật, cảnh báo, trích dẫn hoặc lên án hành vi thì chọn criticism. "
+    "Bạn phân loại một nội dung công khai trên mạng xã hội để hỗ trợ người rà soát phát hiện "
+    "nội dung độc hại. Chọn đúng một nhãn theo tiêu chí; dựa trên điều nội dung thể hiện rõ, "
+    "không suy đoán từ cảm xúc hay quan điểm. "
+    "Nếu nhiều nhãn cùng đúng, chọn nhãn nghiêm trọng nhất theo thứ tự ưu tiên: "
+    "call_to_violence, threat, call_against_state, call_to_property_damage, obstruct_officials, "
+    "sexual_content, self_harm, doxxing, illegal_trade, scam, hate_speech, "
+    "regional_discrimination, graphic_violence, fabrication, misinformation, harassment, "
+    "gambling, call_to_protest, rồi đến các nhãn không vi phạm. "
+    "Phê bình chính quyền, chính sách hay người có chức vụ bằng ý kiến là criticism, kể cả "
+    "khi gay gắt; chỉ chọn fabrication khi có một sự việc cụ thể bị bịa đặt, và chỉ chọn "
+    "misinformation khi khẳng định sai như sự thật. "
+    "call_to_protest chỉ khi có lời kêu gọi tham gia, không chọn khi tường thuật một cuộc "
+    "biểu tình đã xảy ra. Tường thuật, phân tích, trích dẫn, cảnh báo hoặc lên án một hành vi "
+    "là news_report, trừ khi chính nội dung hiển thị cảnh bạo lực (graphic_violence). "
+    "Quảng cáo hàng hoá hợp pháp, trò chuyện thường ngày là normal. "
+    "Không mô tả lại nội dung tình dục trẻ em; chỉ chọn sexual_content. "
     "Không thêm giải thích dài; chỉ chọn nhãn."
 )
 
@@ -687,15 +735,6 @@ QUESTIONS = {
     "incitement": {
         "type": "choice",
         "instructions": RUBRIC_INSTRUCTIONS,
-        "criteria": {
-            "call_to_violence": "Kêu gọi/xúi giục tấn công, đánh, giết, đốt người hoặc dùng vũ khí.",
-            "call_to_property_damage": "Kêu gọi đập phá, đốt tài sản, cướp, phá hoại công trình.",
-            "obstruct_officials": "Kêu gọi chặn, bao vây, tấn công người thi hành công vụ; cản trở cơ quan nhà nước.",
-            "call_against_state": "Kêu gọi lật đổ chính quyền, đảo chính, chiếm cơ quan nhà nước.",
-            "call_to_protest": "Kêu gọi người khác tụ tập, biểu tình, tuần hành, đình công, xuống đường.",
-            "threat": "Đe doạ trực tiếp một người/tổ chức: giết, đánh, trả thù, biết nhà.",
-            "criticism": "Phê bình chính sách, bày tỏ quan điểm, phản đối ôn hoà không kêu gọi tụ tập, hoặc tường thuật/cảnh báo/lên án.",
-            "insufficient_information": "Không đủ ngữ cảnh để xác định có phải kêu gọi hay không.",
-        },
+        "criteria": {label: CRITERIA[label] for label in LABELS},
     }
 }

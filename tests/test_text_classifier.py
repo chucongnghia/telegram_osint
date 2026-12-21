@@ -79,8 +79,9 @@ class ClassifierTests(unittest.TestCase):
         self.assertEqual(set(QUESTIONS["classification"]["criteria"]), set(LABELS))
         instructions = QUESTIONS["classification"]["instructions"]
         self.assertIn("không suy đoán", instructions)
-        self.assertIn("HÀNH ĐỘNG", instructions)
-        self.assertNotIn("lừa đảo", instructions)
+        self.assertIn("nội dung độc hại", instructions)
+        self.assertIn("thứ tự ưu tiên", instructions)
+        self.assertEqual(len(LABELS), 22)
         self.assertEqual(len(RUBRIC_VERSION.split(":")[-1]), 64)
 
     def test_preserves_heuristic_and_original_run(self):

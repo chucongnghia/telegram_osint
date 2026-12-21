@@ -745,9 +745,9 @@ class DashboardTest(unittest.TestCase):
                                "scam_category_vi": incitement.LABELS_VI[label]}}
                  for index, label in enumerate(incitement.LABELS, 1)]
         posts.extend([
-            {"channel": "review", "message_id": 20, "text": "below threshold",
+            {"channel": "review", "message_id": 120, "text": "below threshold",
              "analysis": {"scam_score": 24, "level": "Normal", "scam_category_vi": "Đe doạ"}},
-            {"channel": "review", "message_id": 21, "text": "updated protest",
+            {"channel": "review", "message_id": 121, "text": "updated protest",
              "analysis": {"scam_score": 100, "level": "High-risk", "scam_category_vi": "Kêu gọi bạo lực"}},
         ])
         with Database(self.dbpath) as db:
@@ -762,12 +762,22 @@ class DashboardTest(unittest.TestCase):
                 self.classification(store, row["id"], row["text"], row["text"])
         with self.app.read_db() as conn:
             source = next(row for row in self.app.sources(conn) if row["username"] == "review")
-            self.assertEqual((source["message_count"], source["flagged"]), (10, 5))
+            flagged = len(incitement.FLAGGED_LABELS)
+            self.assertEqual((source["message_count"], source["flagged"]),
+                             (len(incitement.LABELS) + 2, flagged))
             overview = self.app.overview(conn)
         source = next(row for row in overview["sources"] if row["username"] == "review")
-        self.assertEqual((source["flagged"], source["flagged_count"]), (5, 5))
-        self.assertEqual(source["classified_count"], 8)
-        self.assertEqual(overview["counts"]["flagged"], 5)
+        self.assertEqual((source["flagged"], source["flagged_count"]), (flagged, flagged))
+        self.assertEqual(source["classified_count"], len(incitement.LABELS))
+        self.assertEqual(overview["counts"]["flagged"], flagged)
+        with self.app.read_db() as conn:
+            hate = self.app.messages(conn, label="group:hate", limit=50)
+            single = self.app.messages(conn, label="regional_discrimination", limit=50)
+            with self.assertRaises(ds.DashboardError):
+                self.app.messages(conn, label="group:nope")
+        self.assertEqual({row["text"] for row in hate["items"]},
+                         {"regional_discrimination", "hate_speech", "harassment", "doxxing"})
+        self.assertEqual([row["text"] for row in single["items"]], ["regional_discrimination"])
 
     def test_overview_source_distributions_use_exact_entity_ids_and_latest_labels(self):
         with Database(self.dbpath) as db:

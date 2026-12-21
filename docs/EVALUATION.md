@@ -70,7 +70,7 @@ riêng; các endpoint này là hợp đồng backend cho giao diện.
 | `false_positive`, `dismissed` | Xuất `flag:false`. |
 | `needs_more_info` | Bỏ qua khi xuất; chỉ xuất nếu có `flag` rõ ràng. |
 
-Chọn `label` trong 8 nhãn bên dưới; label và flag là hai phán đoán độc lập.
+Chọn `label` trong 22 nhãn bên dưới; label và flag là hai phán đoán độc lập.
 `reviewer` bắt buộc, 1–64 ký tự, hiện do client cung cấp (chưa xác thực tài khoản);
 `note` tối đa 2000 ký tự. Mỗi lần gửi thêm một phiếu bền vững, giữ tác giả,
 thời điểm, điểm/nhóm/phiên bản heuristic, nhãn Jev và SHA-256 của văn bản lúc duyệt.
@@ -121,23 +121,39 @@ Nhiều người có thể gán cùng ID, mỗi người một dòng. Không l�
 (`label:""`, `flag:null`, `annotator:""`) bị từ chối khi `run`; hoàn tất gán nhãn
 trước. Dòng trắng được bỏ qua, JSONL không hỗ trợ dòng comment.
 
-Theo `LABELS`, `LABELS_VI` và `RUBRIC_INSTRUCTIONS` trong
-`src/telegram_demo/incitement.py`, chọn một trong đúng **8 nhãn**:
+Theo `LABEL_GROUPS`, `LABELS_VI`, `CRITERIA` và `RUBRIC_INSTRUCTIONS` trong
+`src/telegram_demo/incitement.py`, chọn một trong đúng **22 nhãn** (bộ `harm-v6`):
 
-| Nhãn | Tiêu chí |
-| --- | --- |
-| `call_to_violence` | Kêu gọi/xúi giục tấn công, đánh, giết, đốt người hoặc dùng vũ khí. |
-| `call_to_property_damage` | Kêu gọi đập phá, đốt tài sản, cướp, phá hoại công trình. |
-| `obstruct_officials` | Kêu gọi chặn, bao vây, tấn công người thi hành công vụ, cản trở cơ quan nhà nước. |
-| `call_against_state` | Kêu gọi lật đổ chính quyền, đảo chính, chiếm cơ quan nhà nước. |
-| `call_to_protest` | Có lời kêu gọi tham gia tụ tập, biểu tình, tuần hành, đình công, xuống đường; không chỉ nhắc lại một sự kiện. |
-| `threat` | Đe dọa trực tiếp người/tổ chức: giết, đánh, trả thù, biết nhà… |
-| `criticism` | Phê bình, chính kiến, tranh luận, phản đối ôn hòa không kêu gọi tụ tập; cả tường thuật, cảnh báo, trích dẫn hoặc lên án hành vi. |
-| `insufficient_information` | Thiếu ngữ cảnh để xác định có lời kêu gọi hay không. |
+| Nhóm | Nhãn | Tên hiển thị | Tiêu chí | Gắn cờ |
+|---|---|---|---|---|
+| Kích động & gây rối trật tự | `call_to_violence` | Kêu gọi bạo lực | Kêu gọi/xúi giục tấn công, đánh, giết, đốt người hoặc dùng vũ khí. | Có |
+| Kích động & gây rối trật tự | `call_to_property_damage` | Kêu gọi phá hoại tài sản | Kêu gọi đập phá, đốt tài sản, cướp, phá hoại công trình. | Có |
+| Kích động & gây rối trật tự | `obstruct_officials` | Chống người thi hành công vụ | Kêu gọi chặn, bao vây, tấn công người thi hành công vụ; cản trở cơ quan nhà nước. | Có |
+| Kích động & gây rối trật tự | `call_against_state` | Kêu gọi chống chính quyền | Kêu gọi lật đổ chính quyền, đảo chính, chiếm cơ quan nhà nước. | Có |
+| Kích động & gây rối trật tự | `threat` | Đe doạ | Đe doạ trực tiếp một người/tổ chức: giết, đánh, trả thù, biết nhà. | Có |
+| Kích động & gây rối trật tự | `call_to_protest` | Kêu gọi biểu tình/tụ tập | Kêu gọi người khác tụ tập, biểu tình, tuần hành, đình công, xuống đường. | Không |
+| Thù ghét & quấy rối | `regional_discrimination` | Phân biệt vùng miền | Miệt thị, quy chụp hoặc kêu gọi tẩy chay người theo vùng miền, quê quán (vd. 'Bắc kỳ', 'Parky', 'Nam kỳ'). | Có |
+| Thù ghét & quấy rối | `hate_speech` | Kích động thù ghét | Miệt thị, kích động thù ghét theo dân tộc, tôn giáo, giới tính, khuyết tật hoặc xu hướng tính dục. | Có |
+| Thù ghét & quấy rối | `harassment` | Lăng mạ, bắt nạt cá nhân | Lăng mạ, xúc phạm, bôi nhọ hoặc bắt nạt một cá nhân cụ thể. | Có |
+| Thù ghét & quấy rối | `doxxing` | Tung thông tin cá nhân | Đăng hoặc kêu gọi phát tán thông tin cá nhân của người khác (địa chỉ, số điện thoại, giấy tờ, ảnh) để bêu riếu, gây áp lực. | Có |
+| Thông tin sai lệch | `misinformation` | Tin sai lệch | Khẳng định như sự thật một thông tin sai hoặc sai lệch nghiêm trọng về y tế, thiên tai, an ninh, sự kiện. | Có |
+| Thông tin sai lệch | `fabrication` | Bịa đặt, vu khống | Gán cho cá nhân/tổ chức một sự việc cụ thể bịa đặt nhằm hạ uy tín; không áp dụng cho ý kiến phê bình. | Có |
+| Lừa đảo & giao dịch phi pháp | `scam` | Lừa đảo | Lừa đảo: đầu tư/tiền ảo hứa lãi cao, việc nhẹ lương cao, giả danh cơ quan/ngân hàng, chiếm đoạt tài khoản. | Có |
+| Lừa đảo & giao dịch phi pháp | `gambling` | Cờ bạc, cá độ | Quảng bá, mời chào cờ bạc, cá độ, casino, lô đề, nhà cái. | Có |
+| Lừa đảo & giao dịch phi pháp | `illegal_trade` | Mua bán trái phép | Mua bán ma tuý, vũ khí, tài khoản ngân hàng, dữ liệu cá nhân, SIM rác, giấy tờ giả hoặc hàng cấm khác. | Có |
+| Nội dung gây hại | `graphic_violence` | Hình ảnh bạo lực, máu me | Mô tả hoặc hiển thị cảnh bạo lực, ẩu đả, thương tích, máu me, thi thể (kể cả khi không có lời kêu gọi). | Có |
+| Nội dung gây hại | `self_harm` | Tự tử, tự gây thương tích | Cổ vũ, hướng dẫn hoặc bày tỏ ý định tự tử, tự gây thương tích. | Có |
+| Nội dung gây hại | `sexual_content` | Khiêu dâm | Nội dung khiêu dâm, mua bán dâm hoặc tình dục liên quan trẻ em. | Có |
+| Không vi phạm | `criticism` | Phê bình / chính kiến | Phê bình chính sách, bày tỏ quan điểm, tranh luận, phản đối ôn hoà không kêu gọi tụ tập. | Không |
+| Không vi phạm | `news_report` | Đưa tin / tường thuật | Đưa tin, tường thuật, phân tích, cảnh báo hoặc lên án một sự việc mà không cổ vũ nó. | Không |
+| Không vi phạm | `normal` | Bình thường | Nội dung thông thường: trò chuyện, quảng cáo hàng hoá hợp pháp, giải trí, không có dấu hiệu vi phạm. | Không |
+| Không vi phạm | `insufficient_information` | Không đủ thông tin | Không đủ ngữ cảnh để chọn nhãn khác. | Không |
 
-Chỉ kết luận từ hành động/lời kêu gọi rõ trong văn bản; không suy đoán từ cảm xúc,
+Chỉ kết luận từ điều văn bản thể hiện rõ; không suy đoán từ cảm xúc,
 quan điểm hay danh tính. Nếu nhiều nhãn có thể đúng, ghi các phương án trong
-`notes` để phân xử, rồi chọn hành động chính theo hướng dẫn thống nhất.
+`notes` để phân xử, rồi chọn nhãn nghiêm trọng nhất theo thứ tự ưu tiên trong rubric.
+Heuristic từ khoá chỉ chấm nhóm kích động, nên ma trận nhầm lẫn của heuristic với các nhãn
+nhóm khác chủ yếu để đối chiếu, không phải mục tiêu của heuristic.
 
 `flag` là câu hỏi độc lập: **người duyệt có cần xem lại tin này không?** Không lấy
 ngưỡng điểm hoặc nhãn máy làm đáp án. Phê bình/chính kiến và tường thuật bình thường

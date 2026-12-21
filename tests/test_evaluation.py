@@ -226,7 +226,7 @@ class FileAndCLITests(unittest.TestCase):
         result = self.cli("run", "--labels", first, "--labels", second)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("Phiếu: 2 | ID: 1 | Dùng: 1", result.stdout)
-        invalid = [annotation(label="normal"), annotation(flag=None), annotation(annotator=""),
+        invalid = [annotation(label="not_a_label"), annotation(flag=None), annotation(annotator=""),
                    annotation(text=1), {**annotation(), "notes": None}, []]
         for row in invalid:
             with self.subTest(row=row):

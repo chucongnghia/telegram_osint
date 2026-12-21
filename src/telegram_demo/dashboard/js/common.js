@@ -16,19 +16,60 @@ export const LABELS = Object.freeze({
   call_to_property_damage: 'Kêu gọi phá hoại tài sản',
   obstruct_officials: 'Chống người thi hành công vụ',
   call_against_state: 'Kêu gọi chống chính quyền',
-  call_to_protest: 'Kêu gọi biểu tình/tụ tập',
   threat: 'Đe doạ',
-  criticism: 'Phê bình / chính kiến (không phải kêu gọi)',
+  call_to_protest: 'Kêu gọi biểu tình/tụ tập',
+  regional_discrimination: 'Phân biệt vùng miền',
+  hate_speech: 'Kích động thù ghét',
+  harassment: 'Lăng mạ, bắt nạt cá nhân',
+  doxxing: 'Tung thông tin cá nhân',
+  misinformation: 'Tin sai lệch',
+  fabrication: 'Bịa đặt, vu khống',
+  scam: 'Lừa đảo',
+  gambling: 'Cờ bạc, cá độ',
+  illegal_trade: 'Mua bán trái phép',
+  graphic_violence: 'Hình ảnh bạo lực, máu me',
+  self_harm: 'Tự tử, tự gây thương tích',
+  sexual_content: 'Khiêu dâm',
+  criticism: 'Phê bình / chính kiến',
+  news_report: 'Đưa tin / tường thuật',
+  normal: 'Bình thường',
   insufficient_information: 'Không đủ thông tin',
 });
+// Same groups as incitement.LABEL_GROUPS; the message filter sends `group:<key>`.
+export const LABEL_GROUPS = Object.freeze([
+  ['incitement', 'Kích động & gây rối', ['call_to_violence', 'call_to_property_damage', 'obstruct_officials', 'call_against_state', 'threat', 'call_to_protest']],
+  ['hate', 'Thù ghét & quấy rối', ['regional_discrimination', 'hate_speech', 'harassment', 'doxxing']],
+  ['misinformation', 'Thông tin sai lệch', ['misinformation', 'fabrication']],
+  ['crime', 'Lừa đảo & phi pháp', ['scam', 'gambling', 'illegal_trade']],
+  ['harmful', 'Nội dung gây hại', ['graphic_violence', 'self_harm', 'sexual_content']],
+  ['benign', 'Không vi phạm', ['criticism', 'news_report', 'normal', 'insufficient_information']],
+]);
+export function labelOptions(selected = '', extra = []) {
+  const groups = LABEL_GROUPS.map(([key, name, labels]) => `<optgroup label="${esc(name)}"><option value="group:${esc(key)}"${selected === `group:${key}` ? ' selected' : ''}>${esc(`Cả nhóm: ${name}`)}</option>${selectOptions(labels.map((label) => [label, LABELS[label]]), selected)}</optgroup>`).join('');
+  return `${selectOptions([['', 'Mọi nhãn']], selected)}${groups}${selectOptions(extra, selected)}`;
+}
 const LABEL_TONES = Object.freeze({
   call_to_violence: 'danger',
   call_to_property_damage: 'danger',
   obstruct_officials: 'warning',
   call_against_state: 'danger',
-  call_to_protest: 'warning',
   threat: 'danger',
+  call_to_protest: 'warning',
+  regional_discrimination: 'warning',
+  hate_speech: 'danger',
+  harassment: 'warning',
+  doxxing: 'danger',
+  misinformation: 'warning',
+  fabrication: 'warning',
+  scam: 'danger',
+  gambling: 'warning',
+  illegal_trade: 'danger',
+  graphic_violence: 'warning',
+  self_harm: 'danger',
+  sexual_content: 'danger',
   criticism: 'blue',
+  news_report: 'blue',
+  normal: 'success',
   insufficient_information: 'neutral',
 });
 export const LEVEL_LABELS = Object.freeze({ 'High-risk': 'Rủi ro cao', Suspicious: 'Cần xem xét', Normal: 'Thông thường' });

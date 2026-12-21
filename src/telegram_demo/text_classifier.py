@@ -1,4 +1,4 @@
-"""Text-only Jev classification of calls to illegal action.
+"""Text-only Jev classification of harmful content (rubric harm-v6).
 
 Versioned rubric, immutable evidence, SQLite queries. No Telegram access, no URL
 fetching, no fallback to keyword scores. The judgment is a triage signal for a
@@ -16,7 +16,7 @@ from .storage import Database, dumps, now, search_text
 
 LABELS = dict(LABELS_VI)
 QUESTIONS = {"classification": INCITEMENT_QUESTIONS["incitement"]}
-RUBRIC_VERSION = "text-v2:sha256:" + hashlib.sha256(dumps(QUESTIONS).encode()).hexdigest()
+RUBRIC_VERSION = "text-v3:sha256:" + hashlib.sha256(dumps(QUESTIONS).encode()).hexdigest()
 MAX_TEXT_CHARS = 16000
 MANIFEST_FORMAT = "telegram-jev-requests-v1"
 RESULT_FORMAT = "telegram-jev-results-v1"

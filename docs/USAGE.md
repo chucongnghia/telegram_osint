@@ -17,7 +17,7 @@ luận pháp lý; người có thẩm quyền phải duyệt.
 - [Theo dõi dài hạn (watch)](#theo-dõi-dài-hạn-watch)
 - [Dashboard trình duyệt: `python3 main.py dashboard --open`](<DASHBOARD.md>)
 - [Phân tích video: FFmpeg → Whisper/thị giác → Jev](<VIDEO.md>)
-- [Bảy nhãn Jev và ba mức heuristic](#bảy-nhãn-jev-và-ba-mức-heuristic)
+- [Hai mươi hai nhãn Jev và ba mức heuristic](#hai-mươi-hai-nhãn-jev-và-ba-mức-heuristic)
 - [Phạm vi và giới hạn](#phạm-vi-và-giới-hạn)
 - [Phân loại văn bản bằng Jev](#bản-đầu-tin-nhắn-văn-bản--jev--sqlite)
   - [Opt-in Jev trong collector: cờ, ngân sách và watch](#opt-in-jev-ngay-trong-lệnh-thu-thập)
@@ -406,22 +406,46 @@ không dùng dịch vụ thật.
 Không có key hợp lệ trong môi trường kiểm chứng của agent nên **chưa thử tích hợp này
 với API Jev thật**; không suy ra chất lượng hoặc độ chính xác từ test mock/offline.
 
-### Tám nhãn Jev và ba mức heuristic
+### Hai mươi hai nhãn Jev và ba mức heuristic
 
-Jev dùng đúng tám nhãn sau (rubric văn bản `text-v2:sha256:…`; video `video-v3:sha256:…`;
-ảnh `image-v2:sha256:…`). Hash trong tên rubric đổi khi câu hỏi/nhãn thay đổi, nên manifest
-cũ phải `prepare` lại; không sửa evidence cũ.
+Bộ nhãn `harm-v6` (21/12/2026) gồm 22 nhãn trong 6 nhóm, định nghĩa trong
+[`incitement.py`](<../src/telegram_demo/incitement.py>) (`LABEL_GROUPS`, `CRITERIA`). Rubric văn bản
+`text-v3:sha256:…`, ảnh `image-v3:sha256:…`, video `video-v4:sha256:…`. Hash trong tên rubric đổi khi
+câu hỏi/nhãn thay đổi, nên manifest cũ phải `prepare` lại; không sửa evidence cũ. Nhãn đã lưu
+theo rubric cũ (8 nhãn kích động) vẫn hợp lệ vì là tập con của bộ mới; tin chưa có kết quả theo rubric
+mới sẽ được phân loại lại khi chạy `classify` hoặc thu thập có bật Jev (tính phí theo số tin).
 
-| Nhãn | Ý nghĩa |
-|---|---|
-| `call_to_violence` | Kêu gọi/xúi giục tấn công, đánh, giết, đốt người hoặc dùng vũ khí. |
-| `call_to_property_damage` | Kêu gọi đập phá, đốt tài sản, cướp hoặc phá hoại công trình. |
-| `obstruct_officials` | Kêu gọi chặn, bao vây, tấn công người thi hành công vụ; cản trở cơ quan nhà nước. |
-| `call_to_protest` | Kêu gọi người khác tụ tập, biểu tình, tuần hành, đình công, xuống đường. |
-| `call_against_state` | Kêu gọi lật đổ chính quyền, đảo chính, chiếm cơ quan nhà nước. |
-| `threat` | Đe doạ trực tiếp một người/tổ chức: giết, đánh, trả thù, biết nhà. |
-| `criticism` | Phê bình chính sách, bày tỏ quan điểm, phản đối ôn hoà, tường thuật/cảnh báo/lên án. |
-| `insufficient_information` | Thiếu ngữ cảnh để xác định có phải kêu gọi hay không. |
+Mỗi tin nhận đúng một nhãn. Khi nhiều nhãn cùng đúng, Jev chọn nhãn nghiêm trọng nhất theo thứ tự ưu
+tiên ghi trong hướng dẫn; xác suất của các nhãn còn lại vẫn được lưu trong `probabilities_json`.
+Phê bình bằng ý kiến luôn là `criticism`; `fabrication` chỉ khi có sự việc cụ thể bị bịa đặt.
+
+| Nhóm | Nhãn | Tên hiển thị | Tiêu chí | Gắn cờ |
+|---|---|---|---|---|
+| Kích động & gây rối trật tự | `call_to_violence` | Kêu gọi bạo lực | Kêu gọi/xúi giục tấn công, đánh, giết, đốt người hoặc dùng vũ khí. | Có |
+| Kích động & gây rối trật tự | `call_to_property_damage` | Kêu gọi phá hoại tài sản | Kêu gọi đập phá, đốt tài sản, cướp, phá hoại công trình. | Có |
+| Kích động & gây rối trật tự | `obstruct_officials` | Chống người thi hành công vụ | Kêu gọi chặn, bao vây, tấn công người thi hành công vụ; cản trở cơ quan nhà nước. | Có |
+| Kích động & gây rối trật tự | `call_against_state` | Kêu gọi chống chính quyền | Kêu gọi lật đổ chính quyền, đảo chính, chiếm cơ quan nhà nước. | Có |
+| Kích động & gây rối trật tự | `threat` | Đe doạ | Đe doạ trực tiếp một người/tổ chức: giết, đánh, trả thù, biết nhà. | Có |
+| Kích động & gây rối trật tự | `call_to_protest` | Kêu gọi biểu tình/tụ tập | Kêu gọi người khác tụ tập, biểu tình, tuần hành, đình công, xuống đường. | Không |
+| Thù ghét & quấy rối | `regional_discrimination` | Phân biệt vùng miền | Miệt thị, quy chụp hoặc kêu gọi tẩy chay người theo vùng miền, quê quán (vd. 'Bắc kỳ', 'Parky', 'Nam kỳ'). | Có |
+| Thù ghét & quấy rối | `hate_speech` | Kích động thù ghét | Miệt thị, kích động thù ghét theo dân tộc, tôn giáo, giới tính, khuyết tật hoặc xu hướng tính dục. | Có |
+| Thù ghét & quấy rối | `harassment` | Lăng mạ, bắt nạt cá nhân | Lăng mạ, xúc phạm, bôi nhọ hoặc bắt nạt một cá nhân cụ thể. | Có |
+| Thù ghét & quấy rối | `doxxing` | Tung thông tin cá nhân | Đăng hoặc kêu gọi phát tán thông tin cá nhân của người khác (địa chỉ, số điện thoại, giấy tờ, ảnh) để bêu riếu, gây áp lực. | Có |
+| Thông tin sai lệch | `misinformation` | Tin sai lệch | Khẳng định như sự thật một thông tin sai hoặc sai lệch nghiêm trọng về y tế, thiên tai, an ninh, sự kiện. | Có |
+| Thông tin sai lệch | `fabrication` | Bịa đặt, vu khống | Gán cho cá nhân/tổ chức một sự việc cụ thể bịa đặt nhằm hạ uy tín; không áp dụng cho ý kiến phê bình. | Có |
+| Lừa đảo & giao dịch phi pháp | `scam` | Lừa đảo | Lừa đảo: đầu tư/tiền ảo hứa lãi cao, việc nhẹ lương cao, giả danh cơ quan/ngân hàng, chiếm đoạt tài khoản. | Có |
+| Lừa đảo & giao dịch phi pháp | `gambling` | Cờ bạc, cá độ | Quảng bá, mời chào cờ bạc, cá độ, casino, lô đề, nhà cái. | Có |
+| Lừa đảo & giao dịch phi pháp | `illegal_trade` | Mua bán trái phép | Mua bán ma tuý, vũ khí, tài khoản ngân hàng, dữ liệu cá nhân, SIM rác, giấy tờ giả hoặc hàng cấm khác. | Có |
+| Nội dung gây hại | `graphic_violence` | Hình ảnh bạo lực, máu me | Mô tả hoặc hiển thị cảnh bạo lực, ẩu đả, thương tích, máu me, thi thể (kể cả khi không có lời kêu gọi). | Có |
+| Nội dung gây hại | `self_harm` | Tự tử, tự gây thương tích | Cổ vũ, hướng dẫn hoặc bày tỏ ý định tự tử, tự gây thương tích. | Có |
+| Nội dung gây hại | `sexual_content` | Khiêu dâm | Nội dung khiêu dâm, mua bán dâm hoặc tình dục liên quan trẻ em. | Có |
+| Không vi phạm | `criticism` | Phê bình / chính kiến | Phê bình chính sách, bày tỏ quan điểm, tranh luận, phản đối ôn hoà không kêu gọi tụ tập. | Không |
+| Không vi phạm | `news_report` | Đưa tin / tường thuật | Đưa tin, tường thuật, phân tích, cảnh báo hoặc lên án một sự việc mà không cổ vũ nó. | Không |
+| Không vi phạm | `normal` | Bình thường | Nội dung thông thường: trò chuyện, quảng cáo hàng hoá hợp pháp, giải trí, không có dấu hiệu vi phạm. | Không |
+| Không vi phạm | `insufficient_information` | Không đủ thông tin | Không đủ ngữ cảnh để chọn nhãn khác. | Không |
+
+Trên dashboard, tab **Tin nhắn** lọc theo nhóm (`label=group:<khoá>`: `incitement`, `hate`,
+`misinformation`, `crime`, `harmful`, `benign`) hoặc theo từng nhãn trong danh sách chọn.
 
 Ba mức heuristic giữ khoá cũ `High-risk` / `Suspicious` / `Normal` cho SQLite/dashboard,
 nhưng hiển thị là **“Rủi ro cao”** (≥60), **“Cần xem xét”** (25–59) và **“Thông thường”**
@@ -751,7 +775,7 @@ Chạy qua dispatcher với tên lệnh ở cột mô tả.
 | [`keyword_usernames.py`](<../src/telegram_demo/cli/keyword_usernames.py>) | `search` — **Chức năng 1, tách riêng**: nhập keyword → in danh sách username liên quan. |
 | [`username_info.py`](<../src/telegram_demo/cli/username_info.py>) | `profile` — **Chức năng 2, tách riêng**: nhập username → in thông tin tài khoản đó. |
 | [`analyzer.py`](<../src/telegram_demo/analyzer.py>) | **Nguồn chân lý dùng chung**: từ điển, trọng số, regex, `analyze()`, `group_summary()`, `print_report()`, `write_json()`, `username_payload()` / `related_usernames()` (`--keyword`), `make_profile()` / `print_profile()` (`--user`), dữ liệu mẫu `demo_posts()`. Chỉ thư viện chuẩn. |
-| [`incitement.py`](<../src/telegram_demo/incitement.py>) | Rubric `incitement-v2:2026-12-02`, tám nhãn và ngưỡng ba mức kêu gọi/kích động hành vi phạm pháp; trích `evidence`, `context`, `requires_review`. |
+| [`incitement.py`](<../src/telegram_demo/incitement.py>) | Bộ nhãn Jev `harm-v6` (22 nhãn, 6 nhóm), heuristic `incitement-v5:2026-12-07` và ngưỡng ba mức kêu gọi/kích động hành vi phạm pháp; trích `evidence`, `context`, `requires_review`. |
 | [`demo_telegram.py`](<../src/telegram_demo/cli/demo_telegram.py>) | `web` — Backend **web**: đọc trang công khai `https://t.me/s/<kênh>` (và `https://t.me/<username>` cho `--user`). **Chỉ thư viện chuẩn** — không cần cài gì, không cần API key, không cần đăng nhập. |
 | [`demo_telegram_api.py`](<../src/telegram_demo/cli/demo_telegram_api.py>) | `api` — Backend **Telegram API (Telethon)**: group kín, tìm kiếm toàn cục, tra cứu username/ID, tìm chat theo từ khoá, tải media, OCR, chế độ bot, `--watch`. |
 | [`find_private_groups.py`](<../src/telegram_demo/cli/find_private_groups.py>) | `groups` — Tìm & đọc **group kín** qua link mời, chia 3 bước `--discover` / `--join` / `--crawl`. |

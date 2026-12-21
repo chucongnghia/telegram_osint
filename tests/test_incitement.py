@@ -34,29 +34,50 @@ BENIGN = "Mình mới mua được cái xe đạp cũ, sửa lại chạy ngon l
 
 class RubricShapeTests(unittest.TestCase):
     def test_is_flagged_truth_table(self):
-        expected = {"call_to_violence", "call_to_property_damage", "obstruct_officials",
-                    "call_against_state", "threat"}
+        benign = {"call_to_protest", "criticism", "news_report", "normal", "insufficient_information"}
+        expected = set(incitement.LABELS) - benign
         self.assertEqual(incitement.FLAGGED_LABELS, frozenset(expected))
-        for category in (*incitement.LABELS, "normal", "Investment", "", None):
+        self.assertIn("regional_discrimination", expected)
+        self.assertIn("graphic_violence", expected)
+        for category in (*incitement.LABELS, "Investment", "", None):
             for score in (0, 24, 25, 59, 60, 100):
                 with self.subTest(category=category, score=score):
                     self.assertEqual(incitement.is_flagged(score, category),
                                      score >= 25 and category in expected)
 
-    def test_eight_labels_and_vietnamese_names(self):
-        expected = {"call_to_violence", "call_to_property_damage", "obstruct_officials",
-                    "call_against_state", "call_to_protest", "threat", "criticism",
-                    "insufficient_information"}
-        self.assertEqual(set(incitement.LABELS), expected)
-        self.assertEqual(set(incitement.LABELS_VI), expected)
-        self.assertEqual(len(incitement.LABELS_VI["call_to_violence"]), len("Kêu gọi bạo lực"))
+    def test_harm_v6_labels_groups_and_vietnamese_names(self):
+        groups = {key: set(labels) for key, _, labels in incitement.LABEL_GROUPS}
+        self.assertEqual(groups, {
+            "incitement": {"call_to_violence", "call_to_property_damage", "obstruct_officials",
+                           "call_against_state", "threat", "call_to_protest"},
+            "hate": {"regional_discrimination", "hate_speech", "harassment", "doxxing"},
+            "misinformation": {"misinformation", "fabrication"},
+            "crime": {"scam", "gambling", "illegal_trade"},
+            "harmful": {"graphic_violence", "self_harm", "sexual_content"},
+            "benign": {"criticism", "news_report", "normal", "insufficient_information"},
+        })
+        self.assertEqual(len(incitement.LABELS), 22)
+        self.assertEqual(len(set(incitement.LABELS)), 22)
+        self.assertEqual(set(incitement.LABELS_VI), set(incitement.LABELS))
+        self.assertEqual(set(incitement.CRITERIA), set(incitement.LABELS))
+        self.assertEqual({incitement.LABEL_GROUP[label] for label in groups["hate"]}, {"hate"})
+        # Legacy heuristic records store Vietnamese names; keep them mappable.
+        for key, (name, _weight, _words) in incitement.ACTION_GROUPS.items():
+            self.assertEqual(incitement.LABELS_VI[key], name)
+        self.assertEqual(incitement.LABELS_VI["regional_discrimination"], "Phân biệt vùng miền")
 
     def test_questions_use_choice_with_all_labels(self):
         question = incitement.QUESTIONS["incitement"]
         self.assertEqual(question["type"], "choice")
-        self.assertEqual(set(question["criteria"]), set(incitement.LABELS))
-        self.assertIn("không", question["instructions"].lower())
-        self.assertIn("HÀNH ĐỘNG", question["instructions"])
+        self.assertEqual(list(question["criteria"]), list(incitement.LABELS))
+        instructions = question["instructions"]
+        self.assertIn("không", instructions.lower())
+        # Opinion stays criticism; fabrication needs a concrete invented fact.
+        self.assertIn("criticism, kể cả khi gay gắt", instructions)
+        self.assertIn("sự việc cụ thể bị bịa đặt", instructions)
+        self.assertIn("thứ tự ưu tiên", instructions)
+        for label in incitement.FLAGGED_LABELS | {"call_to_protest"}:
+            self.assertIn(label, instructions)
 
     def test_rubric_version_is_pinned(self):
         self.assertTrue(incitement.RUBRIC_VERSION == "incitement-v5:2026-12-07")

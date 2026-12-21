@@ -4,8 +4,8 @@ OCR đọc chữ, không hiểu trọn vẹn bối cảnh hình ảnh. Project t
 
 1. **OCR cục bộ:** Tesseract đọc chữ tiếng Việt/Anh, giữ văn bản thô, từng từ, vị trí và điểm engine.
 2. **Thị giác ngữ nghĩa, tuỳ chọn:** Gemini hoặc API OpenAI-compatible/local Qwen-VL mô tả cảnh. Phải cấu hình model; API từ xa cần đồng ý gửi ảnh riêng.
-3. **Jev, tuỳ chọn:** phân loại evidence văn bản thành một trong tám nhãn kêu gọi/kích động
-   hành vi phạm pháp. Không trực tiếp nhận file ảnh/MP4 và không tự chạy chỉ vì bạn bật OCR.
+3. **Jev, tuỳ chọn:** phân loại evidence văn bản thành một trong 22 nhãn nội dung độc hại
+   (bộ `harm-v6`, xem USAGE.md), kể cả `graphic_violence` cho cảnh bạo lực được mô tả. Không trực tiếp nhận file ảnh/MP4 và không tự chạy chỉ vì bạn bật OCR.
 
 Không có chữ, OCR rỗng hoặc `partial` **không có nghĩa nội dung an toàn**. Điểm Tesseract 0–100 không phải xác suất chính xác hay điểm rủi ro.
 

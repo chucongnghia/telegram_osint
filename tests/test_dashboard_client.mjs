@@ -322,22 +322,23 @@ assert(rendered.Messages.includes('Người gửi') && rendered.Messages.include
   console.log('PASS reach audit table, thresholds, escaping, sparklines, empty state and independent failure');
 }
 const newLabels = [
-  'Kêu gọi bạo lực',
-  'Kêu gọi phá hoại tài sản',
-  'Chống người thi hành công vụ',
-  'Kêu gọi chống chính quyền',
-  'Kêu gọi biểu tình/tụ tập',
-  'Đe doạ',
-  'Phê bình / chính kiến (không phải kêu gọi)',
-  'Không đủ thông tin',
+  'Kêu gọi bạo lực', 'Kêu gọi phá hoại tài sản', 'Chống người thi hành công vụ', 'Kêu gọi chống chính quyền',
+  'Đe doạ', 'Kêu gọi biểu tình/tụ tập', 'Phân biệt vùng miền', 'Kích động thù ghét', 'Lăng mạ, bắt nạt cá nhân',
+  'Tung thông tin cá nhân', 'Tin sai lệch', 'Bịa đặt, vu khống', 'Lừa đảo', 'Cờ bạc, cá độ', 'Mua bán trái phép',
+  'Hình ảnh bạo lực, máu me', 'Tự tử, tự gây thương tích', 'Khiêu dâm', 'Phê bình / chính kiến',
+  'Đưa tin / tường thuật', 'Bình thường', 'Không đủ thông tin',
 ];
+const labelGroups = ['Kích động &amp; gây rối', 'Thù ghét &amp; quấy rối', 'Thông tin sai lệch', 'Lừa đảo &amp; phi pháp', 'Nội dung gây hại', 'Không vi phạm'];
 const labelSelectHtml = rendered.Messages.match(/<select id="messages-label"[^>]*>([\s\S]*?)<\/select>/)?.[1] || '';
 const labelTabsHtml = rendered.Messages.match(/<div class="filter-tabs" aria-label="Bộ lọc nhãn Jev">([\s\S]*?)<\/div>/)?.[1] || '';
 assert(labelSelectHtml && labelTabsHtml, 'Jev label filter controls render');
-for (const label of newLabels) {
-  assert(labelSelectHtml.includes(label), `Jev label select contains ${label}`);
-  assert(labelTabsHtml.includes(label), `Jev label tabs contain ${label}`);
+for (const label of newLabels) assert(labelSelectHtml.includes(`>${label}</option>`), `Jev label select contains ${label}`);
+for (const group of labelGroups) {
+  assert(labelSelectHtml.includes(`<optgroup label="${group}">`), `Jev label select groups ${group}`);
+  assert(labelTabsHtml.includes(`>${group}</button>`), `Jev label tabs contain group ${group}`);
 }
+assert(labelTabsHtml.includes('data-label="group:hate"') && labelSelectHtml.includes('value="group:crime"'), 'group filters use group:<key>');
+assert(labelSelectHtml.includes('value="unclassified"') && labelSelectHtml.includes('value="error"'), 'status filters stay available');
 assert(!labelSelectHtml.includes('scam_indicators') && !labelTabsHtml.includes('scam_indicators'),
   'legacy scam label is absent from the Jev label filters');
 const sourceSelectHtml = rendered.Messages.match(/<select id="messages-source"[^>]*>([\s\S]*?)<\/select>/)?.[1] || '';
@@ -551,9 +552,9 @@ assert(client.messageRows([message]).includes('Kết quả cũ'));
 assert(client.messageRows([message]).includes('Rủi ro cao'), 'heuristic level is translated for display');
 assert(!client.messageRows([message]).includes('scam_indicators'));
 assert(!client.labelBadge('scam_indicators', 'success').includes('scam_indicators'), 'legacy label keys do not leak');
-assert(client.labelBadge('criticism', 'success').includes('Phê bình / chính kiến (không phải kêu gọi)'),
+assert(client.labelBadge('criticism', 'success').includes('Phê bình / chính kiến'),
   'criticism label renders with its Vietnamese name');
-assert(client.messageRows([{ ...message, classification_stale: false }]).includes('Phê bình / chính kiến (không phải kêu gọi)'),
+assert(client.messageRows([{ ...message, classification_stale: false }]).includes('Phê bình / chính kiến'),
   'criticism badge appears in message rows');
 assert(client.labelBadge(null, 'error').includes('Lỗi phân loại'));
 assert(client.labelBadge(null).includes('Chưa phân loại'));

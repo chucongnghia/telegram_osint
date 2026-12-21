@@ -9,7 +9,16 @@ import { workspaceTabs, workspaceTabPanel } from './workspace.js';
 import { renderHealthPanels } from './health.js';
 
 // The chart uses current Jev labels only. Missing, stale and failed results are not labels.
-const LABEL_COLORS = Object.freeze(['#c44e52', '#d97a36', '#b58a17', '#a94f70', '#487fa8', '#31827c', '#7a8793', '#b9c1ca']);
+// One color per label in LABELS order: warm reds/oranges for incitement, purples for hate,
+// golds for misinformation, teals for crime, browns for harmful content, greys/blues for benign.
+const LABEL_COLORS = Object.freeze([
+  '#c44e52', '#d97a36', '#b58a17', '#a94f70', '#31827c', '#487fa8',
+  '#7b5ea7', '#9b4f96', '#b07cc6', '#5d4b8a',
+  '#c9a227', '#a3842a',
+  '#2a7f8f', '#4fa3a5', '#1f5f6b',
+  '#8c564b', '#b5523b', '#6e3b3b',
+  '#7a8793', '#5271a8', '#7fa77f', '#b9c1ca',
+]);
 const chartCount = (value) => Number.isFinite(Number(value)) ? Math.max(0, Math.floor(Number(value))) : 0;
 function overviewLabelValues(labels) {
   const counts = new Map(list(labels).map((item) => [item.label, chartCount(item.count)]));
@@ -30,7 +39,9 @@ function chartLabelLines(label, limit = 17) {
   }, []);
 }
 function labelBarChart(values, scope) {
-  const width = 840, height = 440, left = 62, top = 36, plotWidth = 756, plotHeight = 246;
+  // 22 labels need more room than the old 8: widen the plot and let the wrapper scroll.
+  const plotWidth = Math.max(756, values.length * 78), left = 62, top = 36, plotHeight = 246;
+  const width = left + plotWidth + 22, height = 440;
   const maximum = Math.max(1, ...values.map((item) => item.count));
   const unit = 10 ** Math.floor(Math.log10(maximum / 4));
   const step = Math.max(1, [1, 2, 5, 10].map((x) => x * unit).find((x) => x >= maximum / 4) || 1);
@@ -39,13 +50,13 @@ function labelBarChart(values, scope) {
     const count = index * step, y = base - count / ceiling * plotHeight;
     return `<line x1="${left}" x2="${left + plotWidth}" y1="${y}" y2="${y}" class="overview-gridline"/><text x="${left - 10}" y="${y + 4}" text-anchor="end">${number(count)}</text>`;
   }).join('');
-  const band = plotWidth / values.length;
+  const band = plotWidth / values.length, barWidth = Math.min(46, Math.round(band * .6));
   const bars = values.map((item, index) => {
     const x = left + band * (index + .5), barHeight = item.count / ceiling * plotHeight;
     const lines = chartLabelLines(item.label, Math.min(17, Math.floor(band / 6.5)));
-    return `<g data-label="${esc(item.key)}" data-count="${item.count}"><title>${esc(item.label)}: ${number(item.count)} tin nhắn</title><rect x="${x - 23}" y="${base - barHeight}" width="46" height="${barHeight}" rx="3" fill="${item.color}"/><text class="overview-bar-value" x="${x}" y="${base - barHeight - 9}" text-anchor="middle">${number(item.count)}</text><text x="${x}" y="${base + 22}" text-anchor="middle">${lines.map((line, row) => `<tspan x="${x}" dy="${row ? 16 : 0}">${esc(line)}</tspan>`).join('')}</text></g>`;
+    return `<g data-label="${esc(item.key)}" data-count="${item.count}"><title>${esc(item.label)}: ${number(item.count)} tin nhắn</title><rect x="${x - barWidth / 2}" y="${base - barHeight}" width="${barWidth}" height="${barHeight}" rx="3" fill="${item.color}"/><text class="overview-bar-value" x="${x}" y="${base - barHeight - 9}" text-anchor="middle">${number(item.count)}</text><text x="${x}" y="${base + 22}" text-anchor="middle">${lines.map((line, row) => `<tspan x="${x}" dy="${row ? 16 : 0}">${esc(line)}</tspan>`).join('')}</text></g>`;
   }).join('');
-  return `<div class="overview-bar-scroll" tabindex="0" role="region" aria-label="Biểu đồ cột, cuộn ngang để xem đủ nhãn"><svg class="overview-bar" viewBox="0 0 ${width} ${height}" role="img" aria-labelledby="label-chart-title label-chart-desc"><title id="label-chart-title">Số tin nhắn theo nhãn Jev · ${esc(scope)}</title><desc id="label-chart-desc">${esc(values.map((item) => `${item.label}: ${item.count}`).join('; '))}</desc><text x="0" y="15" class="overview-axis-title">Số tin nhắn</text>${ticks}<line x1="${left}" x2="${left}" y1="${top}" y2="${base}" class="overview-axis"/><line x1="${left}" x2="${left + plotWidth}" y1="${base}" y2="${base}" class="overview-axis"/>${bars}<text x="${left + plotWidth / 2}" y="${height - 4}" text-anchor="middle" class="overview-axis-title">Nhãn phân loại</text></svg></div>`;
+  return `<div class="overview-bar-scroll" tabindex="0" role="region" aria-label="Biểu đồ cột, cuộn ngang để xem đủ nhãn"><svg class="overview-bar" viewBox="0 0 ${width} ${height}" style="min-width:${Math.max(680, Math.round(width * .85))}px" role="img" aria-labelledby="label-chart-title label-chart-desc"><title id="label-chart-title">Số tin nhắn theo nhãn Jev · ${esc(scope)}</title><desc id="label-chart-desc">${esc(values.map((item) => `${item.label}: ${item.count}`).join('; '))}</desc><text x="0" y="15" class="overview-axis-title">Số tin nhắn</text>${ticks}<line x1="${left}" x2="${left}" y1="${top}" y2="${base}" class="overview-axis"/><line x1="${left}" x2="${left + plotWidth}" y1="${base}" y2="${base}" class="overview-axis"/>${bars}<text x="${left + plotWidth / 2}" y="${height - 4}" text-anchor="middle" class="overview-axis-title">Nhãn phân loại</text></svg></div>`;
 }
 function labelPieChart(values, scope) {
   const total = values.reduce((sum, item) => sum + item.count, 0);
