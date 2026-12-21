@@ -16,6 +16,7 @@ SQLite và báo cáo không phải đổi schema.
 """
 from __future__ import annotations
 
+import functools
 import re
 import unicodedata
 
@@ -252,6 +253,114 @@ REPORTING_PATTERNS = [
     "quy định của pháp luật", "chế tài",
 ]
 
+# ---------------------------------------------------------------------------
+# Nhóm nội dung độc hại ngoài kích động (bộ nhãn harm-v6)
+# ---------------------------------------------------------------------------
+# Chỉ các nhãn có dấu hiệu từ khoá rõ. Tin sai lệch, bịa đặt, lăng mạ, kích động thù
+# ghét và hình ảnh bạo lực cần hiểu ngữ cảnh nên để Jev phân loại.
+#: (tên tiếng Việt, trọng số, từ khoá mạnh, từ khoá phụ).
+HARM_GROUPS = {
+    "gambling": ("Cờ bạc, cá độ", 40, [
+        "nhà cái", "nổ hũ", "bắn cá", "cá độ", "cá cược",
+        "lô đề", "soi kèo", "kèo thơm", "casino", "tài xỉu", "xóc đĩa", "game bài đổi thưởng",
+        "nạp đầu", "thưởng nạp", "hoàn trả cược", "baccarat", "slot game",
+    ], [
+        "nạp tiền", "rút tiền", "kèo", "giftcode", "vòng quay", "tân thủ", "cskh", "link đăng ký",
+        "đăng kí", "đăng ký", "uy tín", "rút ngon", "đặt cược", "tỷ lệ cược", "tỉ lệ cược",
+    ]),
+    "scam": ("Lừa đảo", 42, [
+        "việc nhẹ lương cao", "cam kết lợi nhuận", "lợi nhuận cam kết", "lợi nhuận mỗi ngày",
+        "nhân đôi tài khoản", "x2 tài khoản", "nạp tiền làm nhiệm vụ", "làm nhiệm vụ nhận hoa hồng",
+        "đầu tư không rủi ro", "không rủi ro", "100% thắng", "chắc chắn thắng", "tín hiệu vip",
+        "nhóm kéo", "kèo pump", "sinh lời cực khủng", "lãi cực khủng", "phí kích hoạt",
+        "phí giải ngân", "nhận quà tri ân", "trúng thưởng iphone",
+    ], [
+        "đầu tư", "lợi nhuận", "hoa hồng", "nhóm vip", "chuyển khoản trước", "giao dịch",
+        "sàn", "xu hướng", "vị thế", "inbox", "zalo",
+    ]),
+    "illegal_trade": ("Mua bán trái phép", 48, [], []),
+    "regional_discrimination": ("Phân biệt vùng miền", 40, [
+        "parky", "packy", "pakky", "bắc kỳ rau muống", "bắc kỳ chó", "bắc kì chó", "nam kỳ chó",
+        "nam kì chó", "thanh hoá chó", "nghệ an chó",
+    ], [
+        "bắc kỳ", "bắc kì", "nam kỳ", "nam kì", "trung kỳ",
+    ]),
+    "doxxing": ("Tung thông tin cá nhân", 48, [], []),
+    "self_harm": ("Tự tử, tự gây thương tích", 48, [
+        "muốn tự tử", "tự tử", "tự sát", "nhảy cầu", "nhảy lầu", "cắt tay", "rạch tay",
+        "uống thuốc ngủ", "kết thúc cuộc đời", "kết liễu cuộc đời", "không muốn sống nữa",
+        "chán sống", "tìm đến cái chết",
+    ], [
+        # "mệt/cười muốn chết" là cách nói cường điệu, chỉ tính là dấu hiệu phụ.
+        "muốn chết", "tuyệt vọng", "không ai hiểu", "mệt mỏi quá", "vĩnh biệt",
+    ]),
+    "sexual_content": ("Khiêu dâm", 40, [
+        "gái gọi", "gái bao", "clip nóng", "clip sex", "phim sex", "sex", "xxx",
+        "khoe hàng", "link nóng", "clip lộ hàng", "kích dục", "full không che",
+    ], [
+        "check hàng", "gái xinh", "nóng bỏng", "không che", "sugar baby", "18+", "tàu nhanh",
+    ]),
+}
+
+#: Mua bán trái phép = mặt hàng cấm + động từ giao dịch trong cùng câu.
+ILLEGAL_GOODS = [
+    "súng hơi", "súng quân dụng", "súng ngắn", "súng săn", "pháo nổ", "pháo hoa nổ",
+    "ma tuý", "thuốc lắc", "ketamin", "tài khoản ngân hàng", "cccd", "căn cước",
+    "giấy tờ giả", "bằng lái giả", "bằng giả", "sim rác", "sim kích hoạt sẵn", "data khách hàng",
+    "dữ liệu cá nhân", "thông tin khách hàng",
+]
+#: Chỉ cụm giao dịch rõ; "bán", "mua", "giá" đứng riêng quá phổ biến trong bản tin.
+TRADE_CUES = [
+    "cần bán", "cần mua", "thu mua", "bán sỉ", "bán lẻ", "ship", "giao hàng", "inbox", "ib",
+    "liên hệ", "cho thuê", "nhận làm", "order", "bao test", "giá rẻ", "giá tốt", "zalo",
+    "có sẵn", "hàng có sẵn",
+]
+
+#: Tung thông tin cá nhân = thông tin định danh + lời bêu riếu/kêu gọi phát tán.
+DOXXING_PII_CUES = [
+    "địa chỉ nhà", "nhà ở số", "nhà nó ở", "sống tại", "quê ở", "học lớp", "học trường",
+    "làm việc tại", "biển số xe", "facebook của nó", "fb của nó",
+]
+DOXXING_EXPOSURE_CUES = [
+    "bóc phốt", "bóc info", "info đây", "share mạnh", "chia sẻ mạnh", "cho cả làng biết",
+    "truy tìm", "đây là thằng", "đây là con", "thằng này", "con này", "mặt nó", "tên nó",
+    "nó tên là", "ném đá", "cho nó nổi tiếng", "cả mạng biết",
+]
+
+#: Từ miệt thị đi kèm tên vùng miền.
+REGIONAL_TERMS = [
+    "bắc kỳ", "bắc kì", "nam kỳ", "nam kì", "trung kỳ", "dân bắc", "dân nam", "dân trung",
+    "người bắc", "người nam", "người miền bắc", "người miền nam", "người miền trung",
+    "dân miền bắc", "dân miền nam", "dân miền trung", "dân thanh hoá", "dân nghệ an",
+    "dân hà tĩnh", "dân quảng bình", "dân 36", "dân xứ thanh",
+]
+REGIONAL_INSULTS = [
+    "chó", "ngu", "mất dạy", "ăn cắp", "ăn trộm", "láo", "rau muống", "cút về", "tởm",
+    "hèn", "bẩn tính", "đểu", "khốn nạn", "súc vật", "mọi rợ",
+]
+
+#: Câu chứa harm-keyword nhưng là bản tin/cảnh báo về hành vi đó (không phải quảng cáo).
+#: Không dùng REPORTING_PATTERNS vì có "đừng" ("đừng bỏ lỡ" là văn quảng cáo).
+HARM_REPORTING = NEWS_MARKERS + [
+    "cảnh báo", "triệt phá", "bắt giữ", "bắt quả tang", "khởi tố", "tạm giữ", "điều tra",
+    "xét xử", "tuyên án", "xử phạt", "bị xử lý", "đường dây", "cơ quan chức năng",
+    "công an", "thủ đoạn", "nạn nhân", "bị lừa", "đừng tin", "không nên tin", "đừng tham gia",
+    "không nên tham gia", "coi chừng", "cẩn thận", "cảnh giác", "tố giác", "tin giả",
+]
+#: Tự hại phải là lời của chính người viết; "UAV tự sát", "đánh bom tự sát" là vũ khí.
+SELF_HARM_PERSONAL = ["tôi", "tao", "mình", "tớ", "em", "t"]
+SELF_HARM_EXCLUDE = ["đánh bom", "uav", "drone", "máy bay", "kamikaze", "lính", "binh sĩ"]
+#: Nhóm cần khớp đúng dấu: bỏ dấu làm "chó"/"cho", "cổ"/"cờ" trùng nhau.
+ACCENT_ONLY_GROUPS = frozenset({"regional_discrimination", "self_harm"})
+
+RE_GAMBLING_LINK = re.compile(
+    r"\b[a-z0-9-]*(?:88|99|68|86|79|789|888|777|666|365|bet|casino)\."
+    r"(?:com|net|win|xyz|vip|club|bet|me|top|live|fun|cc|io)\b|referralcode=")
+RE_GAMBLING_BRAND = re.compile(r"(?<![\w.])[a-z]{2,6}(?:88|99|68|789|888|666|365)(?![\w])")
+RE_PHONE = re.compile(r"(?<!\d)(?:\+?84|0)[35789](?:[\s.]?\d){8}(?!\d)")
+RE_CITIZEN_ID = re.compile(r"(?<!\d)0\d{11}(?!\d)")
+
+
 NEGATION_PATTERNS = ("đừng", "chớ có", "không được", "không nên")
 
 RE_SENTENCE = re.compile(r"(?<=[.!?…])\s+|\n+")
@@ -294,6 +403,7 @@ def _fold(text: str) -> str:
     return no_accent(normalize(text))
 
 
+@functools.lru_cache(maxsize=4096)
 def _regex(keyword: str, *, fold: bool) -> re.Pattern:
     body = _fold(keyword) if fold else normalize(keyword)
     pattern = r"(?<!\w)" + re.escape(body) + r"(?!\w)"
@@ -478,6 +588,107 @@ def _protest_sentence_strong(sentence: str, keywords) -> bool:
                 if cue_end <= start and len(re.findall(r"\w+", haystack[cue_end:start])) <= PROTEST_CALL_WINDOW:
                     return True
     return False
+
+
+@functools.lru_cache(maxsize=4096)
+def _folded_keyword(keyword: str) -> str:
+    """Dạng bỏ dấu để lọc nhanh: không chứa chuỗi này thì chắc chắn không khớp."""
+    return no_accent(normalize(keyword))
+
+
+def _live_hits(keywords, sentence: str, *, accent_only: bool = False) -> list[str]:
+    """Từ khoá khớp ngoài ngoặc kép và không bị phủ định ngay phía trước."""
+    plain = no_accent(normalize(sentence))
+    candidates = [keyword for keyword in keywords if _folded_keyword(keyword) in plain]
+    if not candidates:
+        return []
+    quotes = _quoted_spans(sentence)
+    found = []
+    for keyword in candidates:
+        if accent_only:
+            spans = [(m.start(), m.end()) for m in _regex(keyword, fold=False).finditer(normalize(sentence))]
+        else:
+            spans, _ = _occurrences(keyword, sentence)
+        if any(not _inside_span(start, quotes) and not _negated_sentence(sentence, [(start, end)])
+               for start, end in spans):
+            found.append(keyword)
+    return found
+
+
+def _harm_sentence(label: str, sentence: str) -> tuple[list[str], list[str]]:
+    """(dấu hiệu mạnh, dấu hiệu phụ) của một nhóm harm-v6 trong một câu đã normalize."""
+    _, _, strong_words, weak_words = HARM_GROUPS[label]
+    accent_only = label in ACCENT_ONLY_GROUPS
+    strong = _live_hits(strong_words, sentence, accent_only=accent_only)
+    weak = [word for word in _live_hits(weak_words, sentence, accent_only=accent_only)
+            if not any(word in s for s in strong)]
+    if label == "self_harm" and strong:
+        if _live_hits(SELF_HARM_EXCLUDE, sentence):
+            return [], []
+        if not _live_hits(SELF_HARM_PERSONAL, sentence, accent_only=True):
+            weak, strong = weak + strong, []
+    if label == "gambling":
+        if RE_GAMBLING_LINK.search(sentence):
+            strong.append("liên kết nhà cái")
+        elif RE_GAMBLING_BRAND.search(sentence):
+            weak.append("tên miền kiểu nhà cái")
+    elif label == "illegal_trade":
+        goods = _live_hits(ILLEGAL_GOODS, sentence)
+        if goods and _live_hits(TRADE_CUES, sentence):
+            strong.extend(goods)
+    elif label == "doxxing":
+        pii = _live_hits(DOXXING_PII_CUES, sentence)
+        if RE_PHONE.search(sentence):
+            pii.append("số điện thoại")
+        if RE_CITIZEN_ID.search(sentence):
+            pii.append("số CCCD")
+        exposure = _live_hits(DOXXING_EXPOSURE_CUES, sentence)
+        if pii and exposure:
+            strong.extend(pii + exposure)
+    elif label == "regional_discrimination":
+        if _live_hits(REGIONAL_TERMS, sentence, accent_only=True) and \
+                _live_hits(REGIONAL_INSULTS, sentence, accent_only=True):
+            strong.append("vùng miền + lời miệt thị")
+    return strong, weak
+
+
+def _harm_scores(text: str, ocr_text: str) -> dict[str, tuple[float, list[str], list[str]]]:
+    """Điểm từng nhóm harm-v6: {nhãn: (điểm, dấu hiệu, câu bằng chứng)}.
+
+    Có dấu hiệu mạnh: trọng số × (0,7 + 0,15/dấu hiệu thêm), cộng 3/dấu hiệu phụ, tối đa
+    trọng số; từ 3 dấu hiệu mạnh cộng 12. Chỉ có dấu hiệu phụ (≥2): 25% trọng số, dưới
+    ngưỡng cần xem xét. Câu tường thuật/tin tức chỉ tính 40%.
+    """
+    results = {}
+    raw = [(source, part) for source, value in (("text", text or ""), ("ocr", ocr_text or ""))
+           for part in sentences(value)]
+    for label, (_, weight, _, _) in HARM_GROUPS.items():
+        strong: list[str] = []
+        weak: list[str] = []
+        quotes: list[str] = []
+        reporting_only = True
+        for _, raw_sentence in raw:
+            sentence = normalize(raw_sentence)
+            found_strong, found_weak = _harm_sentence(label, sentence)
+            if not found_strong and not found_weak:
+                continue
+            strong.extend(word for word in found_strong if word not in strong)
+            weak.extend(word for word in found_weak if word not in weak)
+            if found_strong and len(quotes) < 2 and raw_sentence[:400] not in quotes:
+                quotes.append(raw_sentence[:400])
+            if found_strong and not hits(HARM_REPORTING, sentence):
+                reporting_only = False
+        if strong:
+            points = weight * min(1.0, 0.7 + 0.15 * (len(strong) - 1)) + 3 * len(weak)
+            points = min(float(weight), points) + (12 if len(strong) >= 3 else 0)
+            if reporting_only:
+                points *= 0.4
+        elif len(weak) >= 2:
+            points = weight * 0.25
+        else:
+            continue
+        results[label] = (points, strong + weak, quotes)
+    return results
 
 
 def assess(text: str, ocr_text: str = "", *, channel: str = "", has_media: bool = False,
@@ -666,14 +877,34 @@ def assess(text: str, ocr_text: str = "", *, channel: str = "", has_media: bool 
         signals.append({"label_vi": "Bỏ qua câu phủ định hành vi", "points": 0.0,
                         "matched": quoted[:4]})
 
-    score = int(round(min(100.0, score)))
-    level = level_of(score)
     category = max(group_scores.items(), key=lambda kv: kv[1])[0] if group_scores else None
     # Đe doạ nhắm vào một người cụ thể (mày/tao...) nhưng không có vũ khí, thời điểm,
     # địa điểm hay mục tiêu công quyền: phân loại "threat" thay vì "call_to_violence".
     if "threat" in group_scores and category == "call_to_violence" and personal \
             and not (weapons or places or targets):
         category = "threat"
+
+    # 5) Nhóm harm-v6 ngoài kích động (cờ bạc, lừa đảo, mua bán trái phép...). Chấm
+    #    riêng, sau khi đã trừ điểm tường thuật của phần kích động: chữ "đừng bỏ lỡ"
+    #    trong quảng cáo không phải ngữ cảnh cảnh báo. Bản tin/cảnh báo về chính hành vi
+    #    đó đã được giảm trong `_harm_scores`. Không có harm thì điểm giữ nguyên như cũ.
+    harm_evidence: list[dict] = []
+    harm = _harm_scores(text, ocr_text)
+    for label, (points, matched, quotes) in harm.items():
+        signals.append({"label_vi": HARM_GROUPS[label][0], "points": round(points, 1),
+                        "matched": matched[:6]})
+        for quote in quotes:
+            source_name = "text" if quote in (text or "") else "ocr"
+            harm_evidence.append({"source": source_name, "quote": quote})
+    if harm:
+        ranked = sorted([(label, points) for label, (points, _, _) in harm.items()] +
+                        ([(category, score)] if category and score > 0 else []),
+                        key=lambda kv: -kv[1])
+        category = ranked[0][0]
+        score = ranked[0][1] + sum(points * 0.4 for _, points in ranked[1:3])
+
+    score = int(round(min(100.0, score)))
+    level = level_of(score)
 
     top = sorted((signal for signal in signals if signal["points"] > 0),
                  key=lambda item: -item["points"])[:3]
@@ -699,6 +930,11 @@ def assess(text: str, ocr_text: str = "", *, channel: str = "", has_media: bool 
                 detail = {"source": source_name, "quote": quote}
                 if detail not in evidence_detail:
                     evidence_detail.append(detail)
+    for detail in harm_evidence:
+        if detail["quote"] not in evidence:
+            evidence.append(detail["quote"])
+        if detail not in evidence_detail:
+            evidence_detail.append(detail)
     call_is_reporting = bool(kept) and all(item["reporting"] for item in kept)
     context = "reporting" if reporting and (not kept or call_is_reporting) else "neutral"
 

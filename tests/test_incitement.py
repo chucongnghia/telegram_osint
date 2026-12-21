@@ -556,5 +556,96 @@ class AnalyzerWiringTests(unittest.TestCase):
             self.assertGreaterEqual(result["risk_score"], 25)
 
 
+
+class HarmGroupTests(unittest.TestCase):
+    """7 nhóm harm-v6 chấm bằng từ khoá: bắt quảng cáo/lời thật, bỏ qua bản tin, cảnh báo."""
+
+    def assertFlagged(self, text, label):
+        result = incitement.assess(text)
+        self.assertEqual(result["category"], label, (text, result["signals"]))
+        self.assertTrue(result["requires_review"], (text, result["score"]))
+        self.assertTrue(result["evidence"], text)
+        return result
+
+    def assertQuiet(self, text):
+        result = incitement.assess(text)
+        self.assertFalse(result["requires_review"],
+                         (text, result["score"], result["category"], result["signals"]))
+        return result
+
+    def test_every_harm_group_is_a_flagged_label(self):
+        self.assertEqual(set(incitement.HARM_GROUPS), {
+            "gambling", "scam", "illegal_trade", "regional_discrimination", "doxxing",
+            "self_harm", "sexual_content"})
+        for label, (name, *_rest) in incitement.HARM_GROUPS.items():
+            self.assertIn(label, incitement.FLAGGED_LABELS)
+            self.assertEqual(name, incitement.LABELS_VI[label])
+
+    def test_positive_examples_per_group(self):
+        cases = {
+            "gambling": "NHÀ CÁI MỚI - NẠP ĐẦU TẶNG 116%, nổ hũ bắn cá rút nhanh uy tín. Đừng bỏ lỡ!",
+            "scam": "Tuyển CTV việc nhẹ lương cao, cam kết lợi nhuận 30%/tháng, không rủi ro, ib ngay",
+            "illegal_trade": "Cần bán súng hơi, ship toàn quốc, liên hệ zalo",
+            "regional_discrimination": "Bọn bắc kỳ chó toàn lũ ăn cắp",
+            "doxxing": "Bóc phốt thằng này, địa chỉ nhà ở số 12 ngõ 5, sđt 0912 345 678, share mạnh",
+            "self_harm": "Tôi chán sống lắm rồi, tối nay tôi sẽ nhảy cầu",
+            "sexual_content": "Gái gọi giá rẻ, clip sex full không che, ib nhận link",
+        }
+        for label, text in cases.items():
+            with self.subTest(label=label):
+                self.assertFlagged(text, label)
+
+    def test_link_alone_is_enough_for_gambling_referral(self):
+        self.assertFlagged("http://gioithieu.betv79.com/?referralCode=hjv0269", "gambling")
+
+    def test_news_and_warnings_about_the_behaviour_are_not_flagged(self):
+        for text in (
+            "Công an triệt phá đường dây cá độ bóng đá qua nhà cái, nổ hũ trực tuyến",
+            "Không nên tin lời mời việc nhẹ lương cao, cam kết lợi nhuận",
+            "Trên nền tảng dự đoán Polymarket, tỷ lệ cược về khả năng Nga tấn công đã tăng.",
+            "Quân đội đã thu giữ súng ngắn và đạn dược trị giá hàng tỷ đồng.",
+            "UAV tự sát tấn công kho đạn, nhiều tiếng nổ được ghi nhận.",
+            "Vụ đánh bom tự sát khiến 12 người thiệt mạng.",
+            "Cảnh báo thủ đoạn lừa đảo nạp tiền làm nhiệm vụ trên mạng.",
+        ):
+            with self.subTest(text=text):
+                self.assertQuiet(text)
+
+    def test_unaccented_lookalikes_do_not_match(self):
+        # "treo cờ" ≠ "treo cổ", "cho pháp" ≠ "chó", "của mỹ" ≠ "cỏ mỹ".
+        for text in (
+            "Người dân treo cờ đỏ sao vàng khắp phố.",
+            "Triều Nguyễn nhượng 6 tỉnh nam kỳ cho Pháp năm 1862.",
+            "Tên lửa của Mỹ được chuyển cho Ukraine, ship sang bằng đường biển.",
+        ):
+            with self.subTest(text=text):
+                self.assertQuiet(text)
+
+    def test_self_harm_needs_the_writer_speaking_about_themselves(self):
+        self.assertQuiet("Mình mệt muốn chết vì deadline.")
+        self.assertQuiet("Bộ phim kể về một nhân vật tự tử vì thất tình.")
+        self.assertFlagged("Em muốn tự tử, không muốn sống nữa", "self_harm")
+
+    def test_regional_terms_without_insult_are_not_discrimination(self):
+        self.assertQuiet("Người miền bắc và người miền nam có cách nấu phở khác nhau.")
+
+    def test_doxxing_needs_personal_data_and_exposure(self):
+        self.assertQuiet("Liên hệ tổng đài 0912 345 678 để được hỗ trợ.")
+        self.assertQuiet("Thằng này hát hay quá, share mạnh cho mọi người nghe.")
+
+    def test_negated_or_quoted_keywords_do_not_count(self):
+        self.assertQuiet('Họ gọi đây là "nhà cái uy tín, nổ hũ" nhưng thực chất là lừa đảo.')
+
+    def test_harm_does_not_change_scores_without_harm_keywords(self):
+        for text in (VIOLENCE, DAMAGE, OBSTRUCT, THREAT, NEWS, WARNING, OPINION):
+            with self.subTest(text=text[:30]):
+                self.assertEqual(incitement._harm_scores(text, ""), {})
+
+    def test_incitement_and_harm_combine_with_top_group_as_category(self):
+        result = incitement.assess(VIOLENCE + " Nhà cái uy tín, nổ hũ, nạp đầu tặng 100%.")
+        self.assertEqual(result["category"], "call_to_violence")
+        alone = incitement.assess(VIOLENCE)
+        self.assertGreater(result["score"], alone["score"] - 1)
+
 if __name__ == "__main__":
     unittest.main()

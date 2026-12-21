@@ -1187,11 +1187,22 @@ giới hạn quyền truy cập của Telegram, không phải lỗi cú pháp.
 
 ## Chấm điểm
 
-Heuristic (`incitement.py`, rubric `incitement-v2:2026-12-02`) chỉ xếp hạng và trích bằng
+Heuristic (`incitement.py`, rubric `incitement-v5:2026-12-07`) chỉ xếp hạng và trích bằng
 chứng; kết luận pháp lý do con người quyết.
 
 - Năm nhóm hành động: kêu gọi bạo lực, kêu gọi phá hoại tài sản, chống người thi hành công
   vụ, kêu gọi chống chính quyền, kêu gọi biểu tình/tụ tập — cộng tín hiệu **đe doạ** có cấu trúc.
+- Bảy nhóm harm-v6 nhận ra được bằng từ khoá (`HARM_GROUPS`): **cờ bạc** (nhà cái, nổ hũ,
+  nạp đầu, link kiểu `...88.com/?ref=`), **lừa đảo** (việc nhẹ lương cao, cam kết lợi nhuận),
+  **mua bán trái phép** (mặt hàng cấm + cụm giao dịch như "cần bán", "ship", "liên hệ" trong
+  cùng câu), **phân biệt vùng miền** (tên vùng + lời miệt thị), **tung thông tin cá nhân** (SĐT,
+  CCCD, địa chỉ + lời "bóc phốt/share mạnh"), **tự hại** (chỉ khi người viết nói về chính mình;
+  "UAV tự sát", "đánh bom tự sát" bị loại) và **khiêu dâm**. Mỗi nhóm có trọng số riêng; câu
+  bản tin/cảnh báo về chính hành vi ("công an triệt phá đường dây cá độ", "đừng tin việc nhẹ
+  lương cao") chỉ được 40% điểm. Phân biệt vùng miền và tự hại khớp **đúng dấu** ("treo cờ" ≠
+  "treo cổ", "nam kỳ cho Pháp" ≠ "nam kỳ chó"). Điểm harm tính sau bước hạ điểm tường thuật của
+  phần kích động, nên "đừng bỏ lỡ" trong quảng cáo không làm giảm điểm. Các nhãn cần hiểu ngữ
+  nghĩa (tin sai, bịa đặt, quấy rối, thù ghét, bạo lực ghê rợn, phê bình, bản tin) chỉ do Jev gán.
 - Tín hiệu ngữ cảnh chỉ cộng điểm khi đã có nhóm hành động: lời kêu gọi/hiệu triệu, dấu hiệu
   chuẩn bị vũ khí/công cụ, thời điểm, địa điểm, mục tiêu là lực lượng/cơ quan cụ thể.
 - Ngữ cảnh tường thuật/cảnh báo (tin giả, điều tra, lên án, cảnh báo) bị **hạ điểm** và đánh
@@ -1205,7 +1216,7 @@ chứng; kết luận pháp lý do con người quyết.
   "phân công anh ta". Số tài khoản phải đứng tách khỏi dấu chấm/phẩy nên số tiền
   (`1.500.000`) không bị nhận nhầm.
 - Điểm 0–100 → ba mức: `Normal` (“Thông thường”, <25), `Suspicious` (“Cần xem xét”, 25–59),
-  `High-risk` (“Rủi ro cao”, ≥60); nhóm chính là nhóm hành động điểm cao nhất. Kết quả kèm
+  `High-risk` (“Rủi ro cao”, ≥60); nhóm chính là nhóm (kích động hoặc harm-v6) có điểm cao nhất. Kết quả kèm
   `evidence`, `requires_review`, `context` và phiên bản rubric. `incitement_score` là khoá chuẩn; các khoá `scam_*` là bí danh đã deprecated. Khoá cũ `scam_score` /
   `scam_category_vi` vẫn được ghi để SQLite/dashboard cũ đọc được, nhưng ý nghĩa là **mức
   kêu gọi**, không phải mức lừa đảo. Điểm chỉ là **tín hiệu hỗ trợ rà soát**.
