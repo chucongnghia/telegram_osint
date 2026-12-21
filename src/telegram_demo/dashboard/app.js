@@ -15,7 +15,7 @@ import { changeWatchState, closeWatchCreate, openWatchCreate, pollWatches, stopW
 import { renderOverview, renderProfiles, renderSettings, updateOverviewChart } from './js/views.js';
 import { classifyMessageParams, classifySelectedMessages, clearMessageSelection, closeDrawer, deleteSelectedMessages, openMessage, openSelectedMedia, renderMessages, selectAllMessages, toggleMessageSelection } from './js/messages.js';
 import { addCollectSources, applyCollectLimit, closeSourceCollect, openSourceCollect, renderCollection, renderSources, setCollectSourceLimit, sourceCollectForm, startSelectedCollection, telegagoUrl } from './js/collection.js';
-import { translateAnalysis, retryImageAnalysis, changeMediaLibrarySource, closeAnalyzeBatch, openAnalyzeBatch, openMessageAnalysis, renderImage, renderVideo, syncAnalyzeBatch } from './js/media.js';
+import { translateAnalysis, retryImageAnalysis, changeMediaLibrarySource, mediaLibrary, mountMediaThumbnails, stopMediaThumbnails, closeAnalyzeBatch, openAnalyzeBatch, openMessageAnalysis, renderImage, renderVideo, syncAnalyzeBatch } from './js/media.js';
 import { submitForm, syncFormOptions, syncVisionForm } from './js/forms.js';
 export { icon } from './js/common.js';
 export { collectRangeParams } from './js/collection.js';
@@ -86,6 +86,7 @@ export function showPageError(error) {
   connection(error.status === 401 || error.status === 403 ? 'Phiên không hợp lệ' : 'Không tải được dữ liệu', true);
 }
 export async function loadView({ quiet = false } = {}) {
+  stopMediaThumbnails();
   stopContentSearchEffects();
   stopSpreadGraph();
   rememberCollectionDrafts();
@@ -138,6 +139,7 @@ export async function loadView({ quiet = false } = {}) {
     }
     if (['image', 'video'].includes(state.view)) restoreMediaDrafts();
     if (WORKSPACE_TABS[state.view] && $('.collection-tabs', root)) activateWorkspaceTab(state.view, workspaceTab(state.view), { updateUrl: false, instant: true });
+    mountMediaThumbnails(root);
     // Message parts show saved extraction only; opening this list never downloads media.
     if (state.highlightIds?.size) root.querySelector('.row-highlight, .card-highlight')?.scrollIntoView({ block: 'center', behavior: 'smooth' });
     fxTabs(root, quiet || !fxSameView);
@@ -170,6 +172,22 @@ async function handleAction(event) {
   const action = target.dataset.action;
   try {
     if (!actionAllowed(action)) { toast('Tài khoản không đủ quyền.', true); return; }
+    if (action === 'select-image-file' || action === 'select-video-file') {
+      const view = action === 'select-image-file' ? 'image' : 'video';
+      const path = target.dataset.path;
+      if (state.view !== view || !mediaLibrary(view, view === 'image' ? state.images : state.videos).files.some((file) => file.path === path)) return;
+      state[view === 'image' ? 'selectedImage' : 'selectedVideo'] = path;
+      const analysisPath = $(`#${view}-analysis-path`);
+      if (analysisPath) analysisPath.value = path;
+      const db = state.db, loading = loadView({ quiet: true }), revision = state.revision;
+      await loading;
+      if (state.db === db && state.view === view && state.revision === revision) {
+        const thumb = [...($(`#${view}-file-grid`)?.querySelectorAll('[data-path]') || [])].find((node) => node.dataset.path === path);
+        thumb?.focus({ preventScroll: true });
+        thumb?.scrollIntoView({ block: 'nearest' });
+      }
+      return;
+    }
     if (await healthAction(action, target)) return;
     if (await accountAction(action, target)) return;
     if (await caseAction(action, target)) return;
@@ -477,9 +495,7 @@ function bindShell() {
     }
     if (target.id === 'image-source-filter') changeMediaLibrarySource('image', target.value);
     if (target.id === 'video-source-filter') changeMediaLibrarySource('video', target.value);
-    if (target.id === 'image-file-select') { state.selectedImage = target.value; const path = $('#image-analysis-path'); if (path) path.value = target.value; loadView({ quiet: true }); }
     if (target.id === 'saved-image-analysis') navigate('image', { analysis: target.value, tab: 'results' });
-    if (target.id === 'video-file-select') { state.selectedVideo = target.value; const path = $('#video-analysis-path'); if (path) path.value = target.value; loadView({ quiet: true }); }
     if (target.id === 'saved-video-analysis') navigate('video', { analysis: target.value, tab: 'results' });
   });
   $('#brand-home')?.addEventListener('click', (event) => { event.preventDefault(); navigate('overview'); });

@@ -296,7 +296,7 @@ function mediaClassificationForm(kind, analyses) {
   const label = kind === 'image' ? 'ảnh' : 'video';
   return `<form data-form="${kind}_classify"><div class="form-grid">${field(`${kind}-classify-id`, 'Bản phân tích đã lưu', `<select id="${kind}-classify-id" name="${idField}" required>${selectOptions(analyses.length ? analyses.map((a) => [a.id, `#${a.id} · ${STATUS_NAMES[a.status] || a.status}`]) : [['', 'Chưa có phân tích']], state.params.get('analysis') || analyses[0]?.id)}</select>`)}</div>${formEnd(`Phân loại ${label} với Jev`, 'Một yêu cầu Jev cho bản phân tích được chọn; bản ghi thiếu một phần sẽ được đánh dấu khi gửi.')}</form>`;
 }
-function mediaLibrary(view, data) {
+export function mediaLibrary(view, data) {
   const allFiles = list(data?.files);
   const sources = new Map(list(data?.sources).filter((source) => source && /^[1-9]\d*$/.test(String(source.id))).map((source) => [String(source.id), source]));
   const sourceIds = (file) => list(file.source_ids).map(String).filter((id) => sources.has(id));
@@ -316,11 +316,48 @@ function mediaLibrary(view, data) {
   const source = options.some(([value]) => value === saved) ? saved : '';
   state.librarySources.set(key, source);
   const files = allFiles.filter((file) => !source || (source === 'unlinked' ? !sourceIds(file).length : sourceIds(file).includes(source.slice(7))));
-  return { files, options, source };
+  return { files, options, source, analyses: list(data?.analyses) };
 }
 function mediaLibraryControls(view, library, selected) {
   const label = view === 'image' ? 'Ảnh' : 'Video';
-  return `<div class="media-library-filters">${field(`${view}-source-filter`, 'Nguồn thu thập', `<select id="${view}-source-filter">${selectOptions(library.options, library.source)}</select>`)}${field(`${view}-file-select`, label, `<select id="${view}-file-select" data-action="select-${view}"${library.files.length ? '' : ' disabled'}>${selectOptions(library.files.length ? library.files.map((file) => [file.path, view === 'image' ? file.path : (file.name || file.path)]) : [['', `Chưa có ${label.toLowerCase()}`]], selected)}</select>`)}</div>`;
+  const thumbs = library.files.map((file) => {
+    const url = mediaUrl(file.path), name = file.name || file.path;
+    const caption = file.name || String(file.path).split(/[\\/]/).pop();
+    const poster = view === 'video' && url ? list(library.analyses)
+      .filter((analysis) => analysis.source_path === file.path)
+      .map((analysis) => safeMediaUrl(analysis.frames?.[0]?.url)).find(Boolean) : '';
+    const visual = !url ? '<span class="media-thumb-missing" aria-hidden="true"></span>'
+      : view === 'image' || poster ? `<img src="${esc(poster || url)}" alt="" loading="lazy" decoding="async">`
+        : `<video muted playsinline preload="none" data-thumb-src="${esc(url)}#t=0.5" aria-hidden="true"></video>`;
+    return `<button type="button" class="media-thumb${file.path === selected ? ' is-selected' : ''}" role="option" aria-selected="${file.path === selected}" data-action="select-${view}-file" data-path="${esc(file.path)}" title="${esc(name)}"><span class="media-thumb-visual">${visual}${view === 'video' ? '<span class="media-thumb-play" aria-hidden="true"></span>' : ''}</span><span class="media-thumb-caption">${esc(caption)}</span></button>`;
+  }).join('');
+  return `<div class="media-library-filters">${field(`${view}-source-filter`, 'Nguồn thu thập', `<select id="${view}-source-filter">${selectOptions(library.options, library.source)}</select>`)}</div>${library.files.length ? `<div id="${view}-file-grid" class="media-thumb-grid" role="listbox" aria-label="Chọn ${label.toLowerCase()}">${thumbs}</div>` : `<p class="muted">Chưa có ${label.toLowerCase()}</p>`}`;
+}
+let mediaThumbObserver = null;
+export function stopMediaThumbnails() {
+  mediaThumbObserver?.disconnect();
+  mediaThumbObserver = null;
+}
+export function mountMediaThumbnails(root) {
+  stopMediaThumbnails();
+  const grid = root.querySelector('#video-file-grid');
+  if (!grid) return;
+  const load = (video) => {
+    if (!video.dataset.thumbSrc) return;
+    video.preload = 'metadata';
+    video.src = video.dataset.thumbSrc;
+    delete video.dataset.thumbSrc;
+  };
+  const videos = grid.querySelectorAll('video[data-thumb-src]');
+  if (typeof IntersectionObserver === 'undefined') { videos.forEach(load); return; }
+  mediaThumbObserver = new IntersectionObserver((entries, observer) => {
+    for (const entry of entries) {
+      if (!entry.isIntersecting) continue;
+      load(entry.target);
+      observer.unobserve(entry.target);
+    }
+  }, { root: grid, rootMargin: '200px' });
+  videos.forEach((video) => mediaThumbObserver.observe(video));
 }
 export async function changeMediaLibrarySource(view, value) {
   state.librarySources.set(mediaDraftKey(view), value);

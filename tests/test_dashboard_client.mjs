@@ -227,7 +227,7 @@ vm.runInContext(source.replace(/^export (?=(?:async )?function|const|let|class)/
     messageAnalysisForm, openMessageAnalysis, messageAnalysisLegend,
     toggleMessageSelection, selectedMessageIds, selectAllMessages, clearMessageSelection,
     deleteSelectedMessages, classifySelectedMessages, openSelectedMedia, updateMessageSelection, messageSelectionPanel,
-    mediaLibrary, mediaLibraryControls, changeMediaLibrarySource, heuristicPanel,
+    mediaLibrary, mediaLibraryControls, changeMediaLibrarySource, mountMediaThumbnails, stopMediaThumbnails, heuristicPanel,
     watchCard, watchTimeline, watchPanel, watchCreateForm, openWatchCreate, closeWatchCreate,
     submitWatchCreate, submitWatchOptions, updateWatchList, changeWatchState, pollWatches, scheduleWatchPoll, stopWatchPoll,
   };`, context, { filename: 'dashboard/app.js' });
@@ -1726,14 +1726,14 @@ for (const [kind, render, labels] of [
     const library = mediaPane(html, kind, 'library');
     const analyze = mediaPane(html, kind, 'analyze');
     const results = mediaPane(html, kind, 'results');
-    assert(library.includes(`id="${kind}-file-select"`));
+    assert(library.includes(`id="${kind}-file-grid"`));
     assert(!library.includes(`data-form="${kind}_analyze"`) && !library.includes(`data-form="${kind}_classify"`));
     assert(!library.includes('id="analysis-1"'), 'saved analysis is not in the library pane');
     assert(analyze.includes(`data-form="${kind}_analyze"`));
     assert(!analyze.includes(`data-form="${kind}_classify"`) && !analyze.includes('id="analysis-1"'));
     assert(results.includes('id="analysis-1"') && results.includes(`data-form="${kind}_classify"`));
     assert(results.includes('media-disclosure') && !results.includes('Bằng chứng và khoảng trống'), 'saved results show readable text, not raw evidence JSON');
-    assert(!results.includes(`data-form="${kind}_analyze"`) && !results.includes(`id="${kind}-file-select"`));
+    assert(!results.includes(`data-form="${kind}_analyze"`) && !results.includes(`id="${kind}-file-grid"`));
     if (kind === 'video') {
       assert(library.includes('data-form="download"') && library.includes('<video'));
       assert(!analyze.includes('data-form="download"') && !results.includes('data-form="download"'));
@@ -2292,6 +2292,119 @@ for (const request of requests.filter((item) => item.options.method === 'POST' &
 }
 console.log('PASS every Telegram form and programmatic action uses server-selected connection defaults');
 console.log('PASS visible-only 2-second job polling lifecycle');
+// Thumbnail pickers keep paths inert, select only visible files, and load video previews on demand.
+{
+  const saved = { db: client.state.db, view: client.state.view, params: client.state.params, hash: location.hash,
+    selectedImage: client.state.selectedImage, selectedVideo: client.state.selectedVideo };
+  const path = 'previews/a"<&.jpg';
+  for (const kind of ['image', 'video']) {
+    const html = client.mediaLibraryControls(kind, {
+      options: [['', 'Tất cả nguồn']], source: '',
+      files: [{ path, name: hostile }, { path: '../x' }, { path: '/etc/x' }],
+    }, path);
+    assert(html.includes(`id="${kind}-file-grid"`) && html.includes('role="listbox"'));
+    assert(html.includes(`aria-label="Chọn ${kind === 'image' ? 'ảnh' : 'video'}"`));
+    const thumbs = [...html.matchAll(/<button\b[^>]*class="media-thumb[\s\S]*?<\/button>/g)].map(match => match[0]);
+    assert.equal(thumbs.length, 3);
+    assert(thumbs[0].includes('class="media-thumb is-selected"') && thumbs[0].includes('aria-selected="true"'));
+    assert(thumbs[0].includes('data-path="previews/a&quot;&lt;&amp;.jpg"'));
+    assert(thumbs[0].includes(client.mediaUrl(path)) && !html.includes(hostile), 'URL encoding and HTML escaping protect thumbnails and captions');
+    assert(thumbs[0].includes(kind === 'image' ? 'loading="lazy" decoding="async"' : 'preload="none" data-thumb-src='));
+    for (const thumb of thumbs.slice(1)) {
+      assert(thumb.includes('aria-selected="false"'));
+      assert(!/\bsrc=|data-thumb-src=/.test(thumb), 'absolute and parent paths never become media sources');
+    }
+  }
+  const posterData = {
+    files: [{ path: 'clip.mp4' }], options: [], source: '',
+    analyses: [{ source_path: 'other.mp4', frames: [{ url: '/api/media?path=wrong.jpg' }] },
+      { source_path: 'clip.mp4', frames: [{ url: '/api/media?path=frame.jpg' }] }],
+  };
+  let html = client.mediaLibraryControls('video', posterData, 'clip.mp4');
+  assert(html.includes(`src="${client.safeMediaUrl('/api/media?path=frame.jpg')}"`) && html.includes('loading="lazy"'));
+  assert(!html.includes('<video') && !html.includes('wrong.jpg'), 'matching saved first frame replaces the video preview');
+  posterData.analyses[1].frames[0].url = 'https://evil.invalid/api/media?path=frame.jpg';
+  html = client.mediaLibraryControls('video', posterData, 'clip.mp4');
+  assert(html.includes('data-thumb-src="/api/media?path=clip.mp4#t=0.5"') && !html.includes('evil.invalid'));
+
+  const lazyVideo = element(), grid = element(), root = element();
+  lazyVideo.dataset.thumbSrc = '/api/media?path=clip.mp4#t=0.5';
+  lazyVideo.preload = 'none';
+  grid.querySelectorAll = () => [lazyVideo]; root.querySelector = () => grid;
+  const observers = [];
+  context.IntersectionObserver = class {
+    constructor(callback, options) { this.callback = callback; this.options = options; this.observed = []; this.unobserved = []; observers.push(this); }
+    observe(node) { this.observed.push(node); }
+    unobserve(node) { this.unobserved.push(node); }
+    disconnect() { this.disconnected = true; }
+  };
+  client.mountMediaThumbnails(root);
+  assert.equal(observers[0].options.root, grid);
+  assert.equal(observers[0].options.rootMargin, '200px');
+  assert.equal(observers[0].observed[0], lazyVideo);
+  assert.equal(lazyVideo.src, undefined, 'unseen videos do not fetch metadata');
+  observers[0].callback([{ target: lazyVideo, isIntersecting: false }], observers[0]);
+  assert.equal(lazyVideo.preload, 'none');
+  observers[0].callback([{ target: lazyVideo, isIntersecting: true }], observers[0]);
+  assert.equal(lazyVideo.src, '/api/media?path=clip.mp4#t=0.5');
+  assert.equal(lazyVideo.preload, 'metadata');
+  assert.equal(lazyVideo.dataset.thumbSrc, undefined);
+  assert.equal(observers[0].unobserved[0], lazyVideo);
+  client.mountMediaThumbnails(root);
+  assert(observers[0].disconnected, 'rerender disconnects the previous observer');
+  client.stopMediaThumbnails();
+  assert(observers[1].disconnected);
+  delete context.IntersectionObserver;
+  lazyVideo.src = ''; lazyVideo.dataset.thumbSrc = '/api/media?path=fallback.mp4#t=0.5';
+  client.mountMediaThumbnails(root);
+  assert.equal(lazyVideo.src, '/api/media?path=fallback.mp4#t=0.5', 'browsers without observers load immediately');
+
+  const before = requests.length;
+  for (const [kind, property, selection] of [['image', 'images', 'selectedImage'], ['video', 'videos', 'selectedVideo']]) {
+    const old = fixtures[property], oldData = client.state[property];
+    const data = { ...old, sources: [{ id: 71, title: 'Visible' }, { id: 72, title: 'Hidden' }], files: [
+      { path: 'first.jpg', source_ids: [71] }, { path: 'second.jpg', source_ids: [71] }, { path: 'hidden.jpg', source_ids: [72] },
+    ] };
+    fixtures[property] = data; client.state[property] = data;
+    client.state.db = 'thumb-fixture.db'; client.state.view = kind;
+    client.state.params = new URLSearchParams(); location.hash = `#${kind}`;
+    client.state.librarySources.set(`thumb-fixture.db:${kind}`, 'source:71');
+    client.state[selection] = 'first.jpg';
+    const mountedRoot = document.querySelector('#view-root');
+    mountedRoot.dataset.view = kind; mountedRoot.dataset.db = client.state.db;
+    const analysisPath = document.querySelector(`#${kind}-analysis-path`);
+    analysisPath.value = 'first.jpg';
+    const thumbGrid = document.querySelector(`#${kind}-file-grid`), originalQuery = thumbGrid.querySelectorAll;
+    const thumb = element(); thumb.dataset.path = 'second.jpg';
+    let scrolled = false;
+    thumb.scrollIntoView = (options) => { assert.equal(options.block, 'nearest'); scrolled = true; };
+    thumbGrid.querySelectorAll = () => [thumb];
+    const click = async (pickedPath) => {
+      const target = element(); target.dataset = { action: `select-${kind}-file`, path: pickedPath };
+      target.closest = selector => selector === '[data-action]' ? target : null;
+      await client.handleAction({ target });
+    };
+    const requestsBeforeInvalid = requests.length;
+    await click('hidden.jpg'); await click('unknown.jpg');
+    assert.equal(client.state[selection], 'first.jpg');
+    assert.equal(requests.length, requestsBeforeInvalid, 'unlisted and filtered-out paths are ignored');
+    await click('second.jpg');
+    assert.equal(client.state[selection], 'second.jpg');
+    assert.equal(analysisPath.value, 'second.jpg');
+    assert.equal(document.activeElement, thumb); assert(scrolled, 'selection restores keyboard focus and scrolls the thumb into view');
+    const markup = mountedRoot.innerHTML.match(/<button[^>]*class="media-thumb is-selected"[^>]*aria-selected="true"[^>]*>/)?.[0];
+    assert(markup?.includes('data-path="second.jpg"'), 'rerender marks the new selection');
+    thumbGrid.querySelectorAll = originalQuery;
+    fixtures[property] = old; client.state[property] = oldData;
+    client.state.librarySources.delete(`thumb-fixture.db:${kind}`);
+    client.state.mediaDrafts.delete(`thumb-fixture.db:${kind}`);
+  }
+  assert(requests.slice(before).every(request => request.options.method === 'GET'), 'thumbnail clicks never POST or write API state');
+  client.stopPoll(); client.stopMediaThumbnails();
+  Object.assign(client.state, { db: saved.db, view: saved.view, params: saved.params, selectedImage: saved.selectedImage, selectedVideo: saved.selectedVideo });
+  location.hash = saved.hash;
+  console.log('PASS media thumbnails: escaped safe URLs, selected ARIA, filtered read-only clicks, focus, saved video frames, lazy loading and observer cleanup');
+}
 // Library sources affect only the library selection, never launch processing or filter saved results.
 {
   const oldDb = client.state.db, oldView = client.state.view, oldParams = client.state.params, oldHash = location.hash;
@@ -2332,8 +2445,8 @@ console.log('PASS visible-only 2-second job polling lifecycle');
     client.state[selection] = paths[1];
     const html = await render();
     const libraryHtml = mediaPane(html, kind, 'library');
-    const select = libraryHtml.match(new RegExp(`<select[^>]*id="${kind}-file-select"[^>]*>([\\s\\S]*?)<\\/select>`))?.[1];
-    assert(select?.includes(paths[0]) && !select.includes(paths[1]) && !select.includes(paths[3]));
+    const thumbs = [...libraryHtml.matchAll(/<button[^>]*data-path="([^"]*)"/g)].map(match => match[1]);
+    assert(thumbs.includes(paths[0]) && !thumbs.includes(paths[1]) && !thumbs.includes(paths[3]));
     assert.equal(client.state[selection], paths[0], 'a hidden selection is replaced with a matching file');
     assert(libraryHtml.includes(`id="${kind}-source-filter"`) && libraryHtml.includes('&lt;script id=pwn&gt;') && !libraryHtml.includes('<script id=pwn>'), 'source labels are escaped');
     assert(mediaPane(html, kind, 'analyze').includes(paths[1]), 'analysis forms keep their independent file list');
@@ -2358,7 +2471,8 @@ console.log('PASS visible-only 2-second job polling lifecycle');
     assert(legacy.options.some(([value]) => value === 'unlinked'), 'old API/DB without source metadata remains usable');
     fixtures[property] = { ...data, files: [], sources: [] };
     const emptyHtml = mediaPane(await render(), kind, 'library');
-    assert(emptyHtml.includes(`data-action="select-${kind}" disabled`));
+    assert(emptyHtml.includes(`Chưa có ${kind === 'image' ? 'ảnh' : 'video'}`));
+    assert(!emptyHtml.includes(`id="${kind}-file-grid"`));
     assert(!emptyHtml.includes('<video ') && !emptyHtml.includes('<img '), 'empty library has no stale preview');
     fixtures[property] = old;
     client.state.librarySources.delete(key);
