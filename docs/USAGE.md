@@ -629,6 +629,20 @@ Thay `RUN_ID` bằng ID lấy từ `runs`. `export` giữ quy ước JSON: tên 
 mới**, không dùng lại file backup đã tồn tại. Import lại **đúng cùng payload** là idempotent
 nhờ SHA256, không tạo bản run trùng và **không chấm lại điểm lịch sử**.
 
+Sau khi sửa heuristic (`incitement.py`/`analyzer.py`), chấm lại tin đã lưu bằng `rescore`:
+
+```bash
+python3 main.py db backup data/telegram-backup-truoc-rescore.sqlite3   # nên sao lưu trước
+python3 main.py db rescore              # xem trước: bao nhiêu tin đổi điểm, thêm/bỏ cờ, ví dụ
+python3 main.py db rescore --yes        # ghi điểm mới
+```
+
+Chỉ chấm lại tin có điểm mới nhất từ **phiên bản analyzer khác** (`analyzer_version` gồm
+rubric + SHA256 mã nguồn), dùng chữ và OCR đã lưu, không gọi mạng hay Jev. Điểm mới nằm trong
+**một run `tool=rescore`** mới; hàng `analyses` cũ vẫn giữ làm lịch sử, dashboard tự lấy điểm
+mới nhất. Chạy lại không tạo thêm gì. Tin vừa được tiến trình khác (watch, dashboard) chấm
+trong lúc chạy thì bỏ qua. Nhãn Jev không đổi.
+
 ### Hiểu dữ liệu đã lưu
 
 [`storage.py`](<../src/telegram_demo/storage.py>) quản lý `Database` schema v12; [`database.py`](<../src/telegram_demo/cli/database.py>) là CLI

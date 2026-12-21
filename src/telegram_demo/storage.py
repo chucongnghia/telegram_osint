@@ -805,6 +805,85 @@ class Database(CasesMixin):
         return [dict(r) for r in self.conn.execute(
             "SELECT id,created_at,tool,backend,namespace,source FROM runs ORDER BY id DESC LIMIT ?", (limit,))]
 
+    def rescore_heuristic(self, *, dry_run: bool = True, sample: int = 10) -> dict:
+        """Chấm lại heuristic cho tin có điểm mới nhất từ phiên bản analyzer khác.
+
+        Không sửa hàng `analyses` cũ: điểm mới nằm trong một run `rescore` mới, và
+        mọi truy vấn "điểm mới nhất" (MAX(run_id)) sẽ tự dùng nó. Chấm ngoài
+        transaction rồi ghi một lần; tin vừa được chấm lại bởi tiến trình khác trong
+        lúc đó (run_id mới nhất đã đổi) thì bỏ qua. Chạy lại không tạo thêm gì.
+        """
+        from .analyzer import analysis_category_vi, analysis_score, analyze
+        from .incitement import FLAGGED_LABELS
+
+        version = versions.ANALYZER_VERSION
+        rows = self.conn.execute("""SELECT m.id,m.text,m.record_json,a.run_id,a.score,a.analysis_json,
+                a.analyzer_version FROM messages m
+            LEFT JOIN analyses a ON a.message_id=m.id
+                AND a.run_id=(SELECT MAX(a2.run_id) FROM analyses a2 WHERE a2.message_id=m.id)
+            ORDER BY m.id""").fetchall()
+
+        def flagged(analysis: dict | None) -> bool:
+            if not analysis:
+                return False
+            category = analysis.get("incitement_category") or analysis.get("scam_category")
+            return bool(analysis.get("requires_review")) and category in FLAGGED_LABELS
+
+        summary = {"analyzer_version": version, "messages": len(rows), "current": 0, "rescored": 0,
+                   "score_changed": 0, "newly_flagged": 0, "unflagged": 0, "categories": {},
+                   "examples": [], "run_id": None, "skipped_concurrent": 0}
+        pending = []
+        for row in rows:
+            if row["analyzer_version"] == version:
+                summary["current"] += 1
+                continue
+            try:
+                record = json.loads(row["record_json"] or "{}")
+            except ValueError:
+                record = {}
+            if not isinstance(record, dict):
+                record = {}
+            record["text"] = row["text"] or ""
+            analysis = analyze(record, ocr_text=str(record.get("ocr_text") or ""))
+            analysis["analyzer_version"] = version
+            old = json.loads(row["analysis_json"]) if row["analysis_json"] else None
+            before, after = flagged(old), flagged(analysis)
+            summary["rescored"] += 1
+            if analysis_score(analysis) != (row["score"] or 0):
+                summary["score_changed"] += 1
+            if after and not before:
+                summary["newly_flagged"] += 1
+                category = analysis["incitement_category"]
+                summary["categories"][category] = summary["categories"].get(category, 0) + 1
+                if len(summary["examples"]) < sample:
+                    summary["examples"].append({
+                        "message_id": row["id"], "score": analysis_score(analysis), "category": category,
+                        "text": " ".join((row["text"] or "").split())[:100]})
+            elif before and not after:
+                summary["unflagged"] += 1
+            pending.append((row["id"], row["run_id"], analysis))
+        if dry_run or not pending:
+            return summary
+        with self.conn:
+            if not self.conn.in_transaction:
+                self.conn.execute("BEGIN IMMEDIATE")
+            payload = {"rescore": {key: summary[key] for key in
+                                   ("analyzer_version", "rescored", "score_changed", "newly_flagged", "unflagged")}}
+            rid = self.conn.execute(
+                "INSERT INTO runs(created_at,tool,backend,source,namespace,import_key,payload_json) VALUES(?,?,?,?,?,?,?)",
+                (now(), "rescore", "heuristic", version, "mixed", None, dumps(payload))).lastrowid
+            for message_id, previous_run, analysis in pending:
+                latest = self.conn.execute("SELECT MAX(run_id) FROM analyses WHERE message_id=?",
+                                           (message_id,)).fetchone()[0]
+                if latest != previous_run:
+                    summary["skipped_concurrent"] += 1
+                    continue
+                self.conn.execute("INSERT INTO analyses VALUES(?,?,?,?,?,?,?)",
+                                  (rid, message_id, analysis_score(analysis), analysis.get("level"),
+                                   analysis_category_vi(analysis), version, dumps(analysis)))
+        summary["run_id"] = rid
+        return summary
+
     def payload(self, run_id: int) -> dict | list:
         row = self.conn.execute("SELECT payload_json FROM runs WHERE id=?", (run_id,)).fetchone()
         if row is None:

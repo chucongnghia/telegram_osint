@@ -121,6 +121,10 @@ def main(argv=None) -> int:
     message = commands.add_parser("delete-message", help="xóa một tin nhắn và phân loại Jev của nó")
     message.add_argument("message_id", type=positive, help="ID nội bộ của tin (cột id bảng messages)")
     message.add_argument("--yes", action="store_true", help="xác nhận xóa thật; không có cờ này chỉ xem trước")
+    rescore = commands.add_parser(
+        "rescore", help="chấm lại heuristic cho tin có điểm từ phiên bản cũ; mặc định chỉ xem trước")
+    rescore.add_argument("--yes", action="store_true", help="ghi điểm mới (run 'rescore'); không sửa điểm cũ")
+    rescore.add_argument("--sample", type=nonnegative, default=10, help="số ví dụ tin mới bị gắn cờ cần in")
     prune = commands.add_parser("prune", help="dọn dữ liệu quá hạn; mặc định chỉ xem trước")
     prune.add_argument("--job-files", action="store_true", help="dọn JSON tác vụ dashboard cũ, bỏ qua tác vụ đang chạy và file mới 10 phút")
     prune.add_argument("--older-than", type=nonnegative, help="tuổi file JSON theo ngày (mặc định 0)")
@@ -213,6 +217,28 @@ def main(argv=None) -> int:
             elif args.command == "backup":
                 db.backup(args.target)
                 print(f"[i] Đã backup → {args.target}")
+            elif args.command == "rescore":
+                result = db.rescore_heuristic(dry_run=not args.yes, sample=args.sample)
+                print(f"[i] Heuristic {result['analyzer_version']}: {result['messages']} tin, "
+                      f"{result['current']} đã chấm bằng bản này, {result['rescored']} cần chấm lại.")
+                print(f"[i] Đổi điểm: {result['score_changed']}; thêm cờ: {result['newly_flagged']}; "
+                      f"bỏ cờ: {result['unflagged']}")
+                for category, count in sorted(result["categories"].items(), key=lambda kv: -kv[1]):
+                    print(f"    + {category}: {count}")
+                for item in result["examples"]:
+                    print(f"    #{item['message_id']} {item['score']:>3} {item['category']}: {item['text']}")
+                if not args.yes:
+                    if result["rescored"]:
+                        print("[!] Chỉ xem trước; thêm --yes để ghi điểm mới.", file=sys.stderr)
+                    return 0
+                if result["run_id"] is None:
+                    print("[i] Không có gì cần chấm lại.")
+                else:
+                    written = result["rescored"] - result["skipped_concurrent"]
+                    print(f"[i] Đã ghi {written} điểm mới vào run #{result['run_id']} (tool=rescore); "
+                          f"điểm cũ giữ nguyên trong lịch sử.")
+                    if result["skipped_concurrent"]:
+                        print(f"[i] Bỏ qua {result['skipped_concurrent']} tin vừa được chấm bởi tiến trình khác.")
             elif args.command == "delete-source":
                 entity = db.resolve_entity(args.entity_id, username=args.username or "",
                                            telegram_id=int(args.telegram_id) if args.telegram_id else None)

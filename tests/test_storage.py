@@ -810,6 +810,63 @@ class TestSQLiteCLI(unittest.TestCase):
         self.assertNotEqual(self.cli("database.py", "export", "1", "--out", exported).returncode, 0)
         self.assertEqual(self.cli("database.py", "backup", Path(self.tmp.name) / "backup.sqlite3").returncode, 0)
 
+    def test_rescore_appends_new_analyses_and_keeps_history(self):
+        gambling = "NHÀ CÁI MỚI - NẠP ĐẦU TẶNG 116%, nổ hũ bắn cá rút nhanh uy tín"
+        old = {"scam_score": 0, "level": "Normal", "scam_category": None, "requires_review": False}
+        with Database(self.dbpath) as db:
+            db.save_payload({"posts": [post("ads", "1", text=gambling, analysis=old),
+                                       post("ads", "2", text="Chào buổi sáng", analysis=old)]},
+                            analyzer_version="incitement-v5:old")
+            current = analyzer.analyze({"text": "đã chấm"})
+            current["analyzer_version"] = versions.ANALYZER_VERSION
+            db.save_payload({"posts": [post("ads", "3", text="đã chấm", analysis=current)]})
+        preview = self.cli("database.py", "rescore")
+        self.assertEqual(preview.returncode, 0, preview.stderr)
+        self.assertIn("2 cần chấm lại", preview.stdout)
+        self.assertIn("gambling: 1", preview.stdout)
+        with closing(sqlite3.connect(self.dbpath)) as conn:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM analyses").fetchone()[0], 3)
+        result = self.cli("database.py", "rescore", "--yes")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        with closing(sqlite3.connect(self.dbpath)) as conn:
+            run_id, tool = conn.execute("SELECT id,tool FROM runs ORDER BY id DESC LIMIT 1").fetchone()
+            self.assertEqual(tool, "rescore")
+            rows = conn.execute("""SELECT m.message_id,a.score,a.analyzer_version,a.analysis_json
+                FROM analyses a JOIN messages m ON m.id=a.message_id WHERE a.run_id=? ORDER BY m.message_id""",
+                                (run_id,)).fetchall()
+            self.assertEqual([r[0] for r in rows], ["1", "2"])
+            self.assertTrue(all(r[2] == versions.ANALYZER_VERSION for r in rows))
+            self.assertGreaterEqual(rows[0][1], incitement.THRESHOLD_SUSPICIOUS)
+            self.assertEqual(json.loads(rows[0][3])["incitement_category"], "gambling")
+            # Old rows are history, not overwritten.
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM analyses WHERE analyzer_version='incitement-v5:old'")
+                             .fetchone()[0], 2)
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM run_messages WHERE run_id=?", (run_id,)).fetchone()[0], 0)
+        again = self.cli("database.py", "rescore", "--yes")
+        self.assertIn("Không có gì cần chấm lại", again.stdout)
+        with closing(sqlite3.connect(self.dbpath)) as conn:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM runs WHERE tool='rescore'").fetchone()[0], 1)
+
+    def test_rescore_skips_messages_rescored_concurrently(self):
+        with Database(self.dbpath) as db:
+            db.save_payload({"posts": [post("ads", "1")]}, analyzer_version="old")
+            real_analyze = analyzer.analyze
+
+            def racing(record, ocr_text=""):
+                fresh = real_analyze(record, ocr_text)
+                fresh["analyzer_version"] = versions.ANALYZER_VERSION
+                with Database(self.dbpath) as other:
+                    other.save_payload({"posts": [post("ads", "1", analysis=fresh)]})
+                return real_analyze(record, ocr_text)
+
+            with patch.object(analyzer, "analyze", racing):
+                result = db.rescore_heuristic(dry_run=False)
+        self.assertEqual(result["skipped_concurrent"], 1)
+        with closing(sqlite3.connect(self.dbpath)) as conn:
+            rescored = conn.execute("""SELECT COUNT(*) FROM analyses a JOIN runs r ON r.id=a.run_id
+                WHERE r.tool='rescore'""").fetchone()[0]
+        self.assertEqual(rescored, 0)
+
     def test_aliases_and_merges_commands(self):
         with Database(self.dbpath) as db:
             db.save_payload({"posts": [post("some_name")]})
