@@ -1,7 +1,7 @@
 import { fxAnimate, fxBadge, fxOn } from './fx.js';
 import { $, $$, JOB_NAMES, STATUS_NAMES, button, date, empty, esc, info, list, number, panel, pretty, state, toast } from './common.js';
 import { ApiError, api } from './api.js';
-import { loadLinkedGroupResults, loadSimilarResults, loadSourceResults } from './collection.js';
+import { loadLinkedGroupResults, loadSourceResults } from './collection.js';
 import { loadView, navigate } from '../app.js';
 
 export function activeJob(job) { return ['queued', 'pending', 'running', 'cancelling'].includes(job.status); }
@@ -258,18 +258,6 @@ export async function pollJobs() {
           await loadLinkedGroupResults();
         } else {
           toast(`Dò group không hoàn tất: ${STATUS_NAMES[linkedJob.status] || linkedJob.status}`, true);
-          if (state.view === 'collection') await loadView({ quiet: true });
-        }
-      }
-    }
-    if (state.similarJobId) {
-      const similarJob = state.jobs.find((job) => String(job.id) === String(state.similarJobId));
-      if (similarJob && !activeJob(similarJob)) {
-        state.similarJobId = '';
-        if (['success', 'succeeded', 'completed', 'done'].includes(similarJob.status)) {
-          await loadSimilarResults();
-        } else {
-          toast(`Tìm kênh tương tự không hoàn tất: ${STATUS_NAMES[similarJob.status] || similarJob.status}`, true);
           if (state.view === 'collection') await loadView({ quiet: true });
         }
       }

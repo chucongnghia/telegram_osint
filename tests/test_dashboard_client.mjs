@@ -1135,14 +1135,14 @@ assert(compactSearchForm);
 assert(!compactSearchForm.includes('name="limit"'), 'result limit is not a hidden field either');
 assert(compactSearchForm.includes('<div class="field collect-search-field"><label for="collect-search-keyword">Từ khóa</label><input'), 'keyword label and input share the inline field');
 const searchActions = compactSearchForm.match(/<div class="collect-search-actions">([\s\S]*?)<\/div>/)?.[1];
-assert.equal((searchActions?.match(/<button\b/g) || []).length, 6, 'all six search actions share one row');
+assert.equal((searchActions?.match(/<button\b/g) || []).length, 5, 'all five search actions share one row');
 assert(searchActions.includes('type="submit">Tìm nguồn</button>'));
 assert(searchActions.includes('data-action="collect-add"'));
 assert(searchActions.includes('data-action="collect-find-groups"'));
-assert(searchActions.includes('data-action="collect-find-similar"'));
+assert(!searchActions.includes('collect-find-similar') && !searchActions.includes('Tìm kênh tương tự'), 'similar-channel search was removed');
 assert(searchActions.includes('data-action="collect-telegago"') && searchActions.includes('Tìm thêm trên Telegago'));
 assert(searchActions.includes('data-action="collect-lyzem"') && searchActions.includes('Tìm thêm trên Lyzem'));
-assert.equal((searchActions.match(/type="button"/g) || []).length, 5, 'source actions never submit the search form');
+assert.equal((searchActions.match(/type="button"/g) || []).length, 4, 'source actions never submit the search form');
 assert(!collectionHtml.includes('collect-search-backend'), 'source search has no method selector');
 assert(!collectionHtml.includes('name="session"'), 'collection and watch have no session selectors');
 assert(control(collectionHtml, 'collect-global-limit').includes('max="1000"'));
@@ -1486,67 +1486,25 @@ console.log('PASS Telegago button opens a prefilled search in a new tab only');
 }
 console.log('PASS Lyzem button opens a prefilled search in a new tab only');
 
-// Similar-channel discovery shares channel selection, with a selected-source fallback.
+// Similar-channel search was removed from the dashboard: no button, no job, but
+// old similar_channels jobs and earlier "tương tự" result rows still display.
 {
   const target = { dataset: { action: 'collect-find-similar' }, disabled: false, tagName: 'BUTTON' };
   target.closest = selector => selector === '[data-action]' ? target : null;
-  const previousQSA = document.querySelectorAll;
-  client.state.searchResults = [
-    { username: 'picked', kind: 'channel' }, { username: 'person', kind: 'user' },
-    { telegram_id: 333, kind: 'channel' },
-  ];
   client.state.collectSources = [{ username: 'fallback', kind: 'channel' }];
-  document.querySelectorAll = selector => selector.startsWith('#view-root input[name="source-pick"]') ? findPicks : [];
+  const before = requests.length;
   await client.handleAction({ target });
-  const lastSimilarJob = () => JSON.parse(requests.findLast(r => r.options?.method === 'POST' && r.options.body.includes('"kind":"similar_channels"')).options.body);
-  assert.deepEqual(lastSimilarJob().params, { channels: 'picked,-1000000000333' });
-  assert.equal(client.state.similarJobId, 'new-job');
-  document.querySelectorAll = () => [];
-  client.state.collectSources = [{ username: 'fallback', kind: 'channel' }, { username: 'manual', kind: 'unknown' }, { username: 'skip', kind: 'group' }];
-  await client.handleAction({ target });
-  assert.deepEqual(lastSimilarJob().params, { channels: 'fallback,manual' });
-  client.state.collectSources = Array.from({ length: 22 }, (_, i) => ({ username: `chan${i}`, kind: 'channel' }));
-  await client.handleAction({ target });
-  assert.equal(lastSimilarJob().params.channels.split(',').length, 20, 'discovery respects the backend limit');
+  assert.equal(requests.length, before, 'a stale similar-channel action posts nothing');
+  assert(!requests.some(r => r.options?.body?.includes?.('"kind":"similar_channels"')), 'no similar_channels job is ever created');
   client.state.collectSources = [];
-  const beforeEmpty = requests.length;
-  await client.handleAction({ target });
-  assert.equal(requests.length, beforeEmpty, 'no sources produces a toast without posting a job');
-  document.querySelectorAll = previousQSA;
-  assert.equal(client.jobResultTarget({ kind: 'similar_channels' }).view, 'collection');
+  assert.equal(client.jobResultTarget({ kind: 'similar_channels' }).view, 'collection', 'old jobs keep their result link');
   assert.equal(client.jobResultTarget({ kind: 'linked_groups' }).view, 'collection');
-
-  const previousJobs = fixtures.jobs, previousResults = fixtures['search-results'];
-  const previousView = client.state.view;
-  client.state.view = 'jobs';
-  client.state.jobs = [{ id: 'new-job', kind: 'similar_channels', status: 'running' }];
-  fixtures.jobs = { items: [{ id: 'new-job', kind: 'similar_channels', status: 'completed' }] };
-  fixtures['search-results'] = { items: [
-    { username: 'suggested', kind: 'channel', subscribers: 12345, keywords: ['tương tự picked'] },
-    { username: 'discussion', kind: 'group', keywords: ['group của picked'] },
-    { username: 'other', kind: 'channel', keywords: ['khác tương tự picked'] },
-  ] };
-  await client.pollJobs();
-  assert.equal(client.state.similarJobId, '', 'completed similar job is cleared');
-  assert.equal(client.state.searchResults.length, 1, 'completion only shows rows prefixed tương tự');
-  assert.equal(client.state.searchResults[0].username, 'suggested');
-  assert.equal(requests.findLast(r => r.url.pathname === '/api/search-results').url.searchParams.get('exclude_collected'), '1');
-  assert(client.collectSearchPanel({ api_configured: true }).includes('12.345 người theo dõi'));
-  client.state.similarJobId = 'running';
-  assert(client.collectSearchPanel({ api_configured: true }).includes('Đang hỏi Telegram các kênh tương tự…'));
-  client.state.similarJobId = '';
-  const previousMe = client.state.me, previousAccounts = client.state.bootstrap.accounts_enabled;
-  client.state.bootstrap.accounts_enabled = true;
-  client.state.me = { role: 'viewer' };
-  assert(!client.actionAllowed('collect-find-similar'), 'Telegram discovery is admin only');
-  client.state.me = previousMe;
-  client.state.bootstrap.accounts_enabled = previousAccounts;
+  client.state.searchResults = [{ username: 'suggested', kind: 'channel', subscribers: 12345, keywords: ['tương tự picked'] }];
+  assert(client.collectSearchPanel({ api_configured: true }).includes('12.345 người theo dõi'), 'earlier suggestions still render');
+  assert(!client.collectSearchPanel({ api_configured: true }).includes('Đang hỏi Telegram các kênh tương tự'));
   client.state.searchResults = [];
-  client.state.view = previousView;
-  fixtures.jobs = previousJobs;
-  fixtures['search-results'] = previousResults;
 }
-console.log('PASS similar channels selection, fallback, limit and completion filtering');
+console.log('PASS similar-channel search removed; old jobs and rows still display');
 
 
 

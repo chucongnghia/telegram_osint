@@ -590,7 +590,7 @@ h3 { font-size: 14px; line-height: 20px; letter-spacing: 0; font-weight: 500; }
 @media (max-width: 900px) {
   .collect-search-actions > .btn { flex: 1 1 0; min-width: 0; padding: 8px; font-size: 12px; }
 }
-/* Telegago và Lyzem chỉ mở trang ngoài: trên màn hẹp tách xuống dòng riêng, bốn thao tác chính giữ nguyên một hàng. */
+/* Telegago và Lyzem chỉ mở trang ngoài: trên màn hẹp tách xuống dòng riêng, các thao tác chính giữ nguyên một hàng. */
 /* Màn rộng: nhóm tìm ngoài "tan" vào hàng chung; màn hẹp: thành hàng riêng chia đôi. */
 .collect-external { display: contents; }
 @media (max-width: 900px) {

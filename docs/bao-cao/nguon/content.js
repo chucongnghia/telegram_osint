@@ -40,19 +40,19 @@ const features = [
     ],
   },
   {
-    g: 'A', title: 'Tìm kênh tương tự và nhóm thảo luận liên kết', where: 'Thu thập dữ liệu › Tìm kênh tương tự; lệnh api',
+    g: 'A', title: 'Tìm kênh tương tự và nhóm thảo luận liên kết', where: 'Thu thập dữ liệu › Tìm group của kênh đã chọn; lệnh api',
     figs: [],
         meaning: [
       'Các nguồn đăng nội dung giống nhau thường không đứng riêng lẻ. Từ một kênh “hạt giống”, hệ thống mở rộng theo hai hướng: (1) các kênh mà chính Telegram gợi ý là **tương tự**, (2) **nhóm thảo luận** (linked group) gắn với kênh, nơi người theo dõi bình luận và thường xuất hiện lời kêu gọi cụ thể hơn.',
     ],
     use: [
-      'Danh sách kênh tương tự được lưu như một lượt tìm kiếm có nhãn “tương tự <kênh gốc>”. Các hàng này hiện ngay trong bảng kết quả tìm nguồn ({fig:collection.png}).',
+      'Tìm kênh tương tự chỉ chạy bằng dòng lệnh (`--similar-channels-only`); nút tương ứng đã được bỏ khỏi dashboard. Danh sách lưu như một lượt tìm kiếm có nhãn “tương tự <kênh gốc>”, các hàng này vẫn hiện trong bảng kết quả tìm nguồn ({fig:collection.png}).',
       'Nhóm thảo luận của kênh được ghi danh để thu thập cùng kênh, hoặc thu thập luôn với `--include-linked-groups`.',
     ],
     steps: [
       'Trong bảng kết quả ở trang **Thu thập dữ liệu**, chọn một hoặc nhiều kênh đã có.',
-      'Bấm **Tìm kênh tương tự** (hoặc **Tìm group của kênh đã chọn**). Hệ thống tạo tác vụ nền `similar_channels`, theo dõi được ở **Nhật ký tác vụ**.',
-      'Khi tác vụ xong, các gợi ý hiện trong bảng kết quả. Chọn các kênh cần thiết rồi **Thêm nguồn đã chọn**.',
+      'Bấm **Tìm group của kênh đã chọn**. Hệ thống tạo tác vụ nền `linked_groups`, theo dõi được ở **Nhật ký tác vụ**.',
+      'Khi tác vụ xong, các nhóm thảo luận hiện trong bảng kết quả. Chọn nhóm cần thiết rồi **Thêm nguồn đã chọn**. Muốn tìm kênh tương tự, chạy lệnh ở dưới.',
     ],
     cli: [
       'python3 main.py api --channel @tin_nong_24h_demo --similar-channels-only --session tk-phu',

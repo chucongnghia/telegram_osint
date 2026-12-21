@@ -250,25 +250,6 @@ async function handleAction(event) {
       window.open(engine.url(keyword), '_blank', 'noopener,noreferrer');
       return;
     }
-    if (action === 'collect-find-similar') {
-      const picked = $$('#view-root input[name="source-pick"]:checked')
-        .map((node) => state.searchResults[Number(node.dataset.index)]).filter(Boolean)
-        .filter((item) => String(item.kind || '').toLowerCase() === 'channel');
-      const sources = picked.length ? picked : list(state.collectSources)
-        .filter((item) => ['channel', 'unknown', ''].includes(String(item.kind || '').toLowerCase()));
-      const channels = sources.map((item) => item.username
-        || (item.telegram_id ? `-${1000000000000 + Number(item.telegram_id)}` : '')).filter(Boolean);
-      if (!channels.length) { toast('Chọn kênh trong kết quả tìm kiếm hoặc thêm kênh vào danh sách nguồn đã chọn để tìm kênh tương tự.', true); return; }
-      const truncated = channels.length > 20;
-      try {
-        const job = await postJob('similar_channels', { channels: channels.slice(0, 20).join(',') });
-        state.similarJobId = job?.id || '';
-        schedulePoll();
-        if (state.view === 'collection') await loadView({ quiet: true });
-        toast(`${truncated ? 'Chỉ dùng 20 kênh đầu tiên theo giới hạn Telegram. ' : ''}Đang hỏi Telegram các kênh tương tự của ${number(Math.min(channels.length, 20))} kênh; danh sách cập nhật khi tác vụ xong.`);
-      } catch (error) { toast(error.message, true); }
-      return;
-    }
     if (action === 'collect-add-manual') {
       const raw = $('#collect-manual-source')?.value || '';
       const names = raw.split(/[,\n]/).map((item) => item.trim().replace(/^@/, '')).filter(Boolean);

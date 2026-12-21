@@ -39,7 +39,6 @@ class JobBuilderMixin:
             "collect": {"backend", "channels", "limit", "session", "jev", "jev_limit", "demo",
                         "linked_groups", "since", "until"},
             "linked_groups": {"channels", "session", "backend"},
-            "similar_channels": {"channels", "session", "backend"},
             "author_messages": {"author_user", "author_limit", "author_sources", "session"},
             "classify": {"limit", "query", "username", "include_demo", "recheck", "message_ids"},
             "lookup": {"username", "limit", "backend", "session"},
@@ -198,7 +197,7 @@ class JobBuilderMixin:
                     "--author-limit", str(p["author_limit"]), "--session", p["session"]]
             for source in sources:
                 argv += ["--author-source", source]
-        elif kind in ("linked_groups", "similar_channels"):
+        elif kind == "linked_groups":
             p["channels"] = _text(p.get("channels", ""), "channels", 2000, True)
             names = self._names(p["channels"])
             p["session"] = self._session(p.get("session", ""))
@@ -206,8 +205,7 @@ class JobBuilderMixin:
             if not candidate.is_file():
                 raise DashboardError("Thiếu Python .venv-api; cấu hình môi trường bằng CLI trước.", "dependency", 409)
             interpreter = str(candidate)
-            flag = "--linked-groups-only" if kind == "linked_groups" else "--similar-channels-only"
-            argv = ["api", *dbflag, "--out", output, "--no-photo", "--no-report", flag]
+            argv = ["api", *dbflag, "--out", output, "--no-photo", "--no-report", "--linked-groups-only"]
             for name in names:
                 argv += ["--channel", name]
             argv += ["--session", p["session"]]

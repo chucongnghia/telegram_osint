@@ -414,7 +414,6 @@ class DashboardTest(unittest.TestCase):
             ("lookup", {"username": "123456789"}),
             ("search", {"keyword": "tin tức"}),
             ("linked_groups", {"channels": "publicone"}),
-            ("similar_channels", {"channels": "publicone"}),
             ("download", {"url": "https://t.me/publicone/42"}),
         )
         for kind, submitted in operations:
@@ -2969,19 +2968,16 @@ class DashboardTest(unittest.TestCase):
         self.assertNotIn("--jev", argv)
         self.assertIn("tg_session_test", params["session"])
 
-    def test_similar_channels_job_only_discovers_sources(self):
+    def test_similar_channels_job_was_removed_from_dashboard(self):
+        # Tìm kênh tương tự đã bỏ khỏi dashboard; CLI `api --similar-channels-only` vẫn còn.
         self.telegram_session("tg_session_test")
-        argv, params, _ = self.app.build_job("similar_channels", None,
-            {"channels": "@chanone, -1001234567890", "session": "tg_session_test", "backend": "api"}, "id")
-        self.assertEqual(argv[:3], [str(self.root / ".venv-api" / "bin" / "python"),
-                                    str(self.root / "main.py"), "api"])
-        self.assertIn("--similar-channels-only", argv)
+        with self.assertRaises(ds.DashboardError):
+            self.app.build_job("similar_channels", None, {"channels": "chanone"}, "id")
+        argv, _, _ = self.app.build_job("linked_groups", None, {"channels": "@chanone, -1001234567890"}, "id")
+        self.assertIn("--linked-groups-only", argv)
+        self.assertNotIn("--similar-channels-only", argv)
         self.assertEqual([argv[i + 1] for i, value in enumerate(argv) if value == "--channel"],
                          ["chanone", "-1001234567890"])
-        self.assertEqual(argv[argv.index("--session") + 1], "tg_session_test")
-        self.assertEqual(params["session"], "tg_session_test")
-        for flag in ("--limit", "--jev", "--linked-groups-only"):
-            self.assertNotIn(flag, argv)
 
     def test_author_messages_job_builds_api_argv(self):
         self.telegram_session("tg_session_test")
@@ -3072,15 +3068,15 @@ class DashboardTest(unittest.TestCase):
                     self.assertEqual(result["total"], total)
                     self.assertEqual(len(result["ids" if selection else "items"]), total)
 
-    def test_similar_channels_job_rejects_bad_names_and_extra_params(self):
+    def test_linked_groups_job_rejects_bad_names_and_extra_params(self):
         self.telegram_session()
         for channels in ("", "bad name", "https://t.me/chan", "../chan", "chan;id", "a" * 33,
                          ",".join(f"chan{i}" for i in range(21))):
             with self.subTest(channels=channels), self.assertRaises(ds.DashboardError):
-                self.app.build_job("similar_channels", None, {"channels": channels}, "id")
+                self.app.build_job("linked_groups", None, {"channels": channels}, "id")
         for extra in ({"limit": 10}, {"jev": True}, {"linked_groups": True}, {"unexpected": "value"}):
             with self.subTest(extra=extra), self.assertRaises(ds.DashboardError):
-                self.app.build_job("similar_channels", None, {"channels": "chan", **extra}, "id")
+                self.app.build_job("linked_groups", None, {"channels": "chan", **extra}, "id")
 
     def test_collect_can_include_linked_discussion_groups(self):
         (self.root / "sessions" / "tg_session_test.session").write_bytes(b"not read")
