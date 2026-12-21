@@ -13,7 +13,7 @@ const features = [
   // ───────────── NHÓM A ─────────────
   {
     g: 'A', title: 'Tìm nguồn theo từ khoá', where: 'Thu thập dữ liệu › Tìm nguồn; lệnh search',
-    figs: [['collection.png', 'Trang Thu thập dữ liệu: tìm nguồn theo từ khoá và danh sách kết quả, gồm cả các hàng gợi ý “tương tự”']],
+    figs: [['collection.png', 'Trang Thu thập dữ liệu: tìm nguồn theo từ khoá (kèm nút tìm thêm trên Telegago, Lyzem) và danh sách kết quả, gồm cả các hàng gợi ý “tương tự”']],
     meaning: [
       'Khi bắt đầu một chủ đề rà soát, người làm nghiệp vụ thường chưa biết những kênh, nhóm nào đang đăng nội dung liên quan. Chức năng này là điểm vào của quy trình: từ một vài từ khoá mô tả chủ đề, hệ thống liệt kê các username (kênh, nhóm, bot, tài khoản) có khả năng liên quan để người dùng chọn đưa vào danh sách thu thập.',
     ],
@@ -21,7 +21,7 @@ const features = [
       'Danh sách nguồn ứng viên (username, tên hiển thị, loại kênh/nhóm/bot/người dùng), xếp theo mức liên quan với từ khoá.',
       'Kết quả mỗi lượt tìm được lưu thành một **lượt chạy** trong SQLite, có thể xem lại hoặc xuất JSON.',
       'Trên dashboard chỉ hiện các nguồn **mới** (chưa có tin trong CSDL), giúp tập trung vào phần chưa được thu thập.',
-      'Nút **Tìm thêm trên Telegago** mở công cụ tìm kiếm Telegram của bên thứ ba (Google Programmable Search) với cùng từ khoá trong một thẻ mới, để mở rộng tìm kiếm ra ngoài phạm vi Telegram API. Kết quả trên Telegago không được nhập tự động; người dùng tự chọn nguồn để thêm.',
+      'Hai nút **Tìm thêm trên Telegago** và **Tìm thêm trên Lyzem** mở công cụ tìm kiếm Telegram của bên thứ ba với cùng từ khoá trong một thẻ mới, để mở rộng tìm kiếm ra ngoài phạm vi Telegram API. Telegago tìm trong chỉ mục Google của các trang t.me; Lyzem có chỉ mục riêng gồm kênh, nhóm, bài đăng và bài telegra.ph. Kết quả không được nhập tự động; người dùng tự chọn nguồn để thêm.',
     ],
     steps: [
       'Mở trang **Thu thập dữ liệu**, khung **Tìm nguồn theo từ khóa**.',
@@ -36,6 +36,7 @@ const features = [
       'Khớp từ khoá dễ cho kết quả “trùng oan”. Có thể dùng `--text-only` để chỉ xét nội dung bài, hoặc mặc định khớp theo ranh giới từ (không dùng `--loose`).',
       'Tìm kiếm qua Telegram API bị giới hạn số lượt và chỉ thấy nội dung mà phiên đăng nhập được phép thấy.',
       'Kết quả chỉ là **gợi ý nguồn** và không nói lên điều gì về tính chất của nguồn đó.',
+      'Telegago và Lyzem là dịch vụ bên ngoài: từ khoá được gửi tới họ khi mở trang, độ phủ và độ mới của chỉ mục do họ quyết định.',
     ],
   },
   {

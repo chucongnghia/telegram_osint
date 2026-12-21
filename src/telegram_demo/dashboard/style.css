@@ -586,13 +586,17 @@ h3 { font-size: 14px; line-height: 20px; letter-spacing: 0; font-weight: 500; }
 /* Tìm nguồn: giữ các thao tác trên cùng một hàng. */
 .collect-search-actions { display: flex; flex-wrap: nowrap; align-items: stretch; gap: 8px; margin-top: 12px; }
 .collect-search-actions > .btn { min-height: 44px; white-space: normal; }
+.collect-search-actions > .btn[type="submit"] { flex: 0 0 auto; white-space: nowrap; }
 @media (max-width: 900px) {
   .collect-search-actions > .btn { flex: 1 1 0; min-width: 0; padding: 8px; font-size: 12px; }
 }
-/* Telegago chỉ mở trang ngoài: trên màn hẹp tách xuống dòng riêng, bốn thao tác chính giữ nguyên một hàng. */
+/* Telegago và Lyzem chỉ mở trang ngoài: trên màn hẹp tách xuống dòng riêng, bốn thao tác chính giữ nguyên một hàng. */
+/* Màn rộng: nhóm tìm ngoài "tan" vào hàng chung; màn hẹp: thành hàng riêng chia đôi. */
+.collect-external { display: contents; }
 @media (max-width: 900px) {
   .collect-search-actions { flex-wrap: wrap; }
-  .collect-search-actions > [data-action="collect-telegago"] { flex-basis: 100%; }
+  .collect-external { display: flex; flex-basis: 100%; gap: 8px; }
+  .collect-external > .btn { flex: 1 1 0; min-width: 0; min-height: 44px; padding: 8px; font-size: 12px; white-space: normal; }
 }
 
 /* Tổng quan: bảng chọn nguồn và hai dạng biểu đồ dùng cùng bộ số liệu. */

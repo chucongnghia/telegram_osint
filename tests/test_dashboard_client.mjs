@@ -213,7 +213,7 @@ vm.runInContext(source.replace(/^export (?=(?:async )?function|const|let|class)/
     renderCollection, renderProfiles, renderVideo, renderImage, mediaSeconds, mediaTimestamp, mediaStageNote, imageDetails, videoDetails, videoEvidence, confirmJob, renderJobs,
     renderSettings, alertSettingsPanel, externalUrl, mediaUrl, safeMediaUrl, labelBadge, messageRows, messageParts, messagePartsDetail, messageTable,
     jobDetail, jobParamsShort, jobsMarkup, submitForm, schedulePoll, stopPoll, sourceDisplay, messageSourceSelect,
-    syncFormOptions, syncVisionForm, handleAction, sourceCollectHandle, sourceCollectLimit, sourceCollectParams, sourcesRows, telegagoUrl,
+    syncFormOptions, syncVisionForm, handleAction, sourceCollectHandle, sourceCollectLimit, sourceCollectParams, sourcesRows, telegagoUrl, lyzemUrl,
     needsClassification, classifyMessageParams,
     overviewLabelValues, labelBarChart, labelPieChart, overviewChartMarkup, overviewSourceTable, updateOverviewChart, trendsMarkup, renderTrends,
     addCollectSources, applyCollectLimit, collectFields, collectLimit, sourceKindLabel, startSelectedCollection,
@@ -1135,13 +1135,14 @@ assert(compactSearchForm);
 assert(!compactSearchForm.includes('name="limit"'), 'result limit is not a hidden field either');
 assert(compactSearchForm.includes('<div class="field collect-search-field"><label for="collect-search-keyword">Từ khóa</label><input'), 'keyword label and input share the inline field');
 const searchActions = compactSearchForm.match(/<div class="collect-search-actions">([\s\S]*?)<\/div>/)?.[1];
-assert.equal((searchActions?.match(/<button\b/g) || []).length, 5, 'all five search actions share one row');
+assert.equal((searchActions?.match(/<button\b/g) || []).length, 6, 'all six search actions share one row');
 assert(searchActions.includes('type="submit">Tìm nguồn</button>'));
 assert(searchActions.includes('data-action="collect-add"'));
 assert(searchActions.includes('data-action="collect-find-groups"'));
 assert(searchActions.includes('data-action="collect-find-similar"'));
 assert(searchActions.includes('data-action="collect-telegago"') && searchActions.includes('Tìm thêm trên Telegago'));
-assert.equal((searchActions.match(/type="button"/g) || []).length, 4, 'source actions never submit the search form');
+assert(searchActions.includes('data-action="collect-lyzem"') && searchActions.includes('Tìm thêm trên Lyzem'));
+assert.equal((searchActions.match(/type="button"/g) || []).length, 5, 'source actions never submit the search form');
 assert(!collectionHtml.includes('collect-search-backend'), 'source search has no method selector');
 assert(!collectionHtml.includes('name="session"'), 'collection and watch have no session selectors');
 assert(control(collectionHtml, 'collect-global-limit').includes('max="1000"'));
@@ -1463,6 +1464,27 @@ console.log('PASS find discussion groups for selected channels');
   context.window.open = previousOpen; document.querySelector = previousQS;
 }
 console.log('PASS Telegago button opens a prefilled search in a new tab only');
+
+// Lyzem behaves like Telegago: a prefilled search in a new tab, no import, no API call.
+{
+  assert.equal(client.lyzemUrl('  rao bán & "đồ cũ" #x '),
+    'https://lyzem.com/search?q=rao%20b%C3%A1n%20%26%20%22%C4%91%E1%BB%93%20c%C5%A9%22%20%23x');
+  const target = { dataset: { action: 'collect-lyzem' }, disabled: false, tagName: 'BUTTON' };
+  target.closest = selector => selector === '[data-action]' ? target : null;
+  const previousOpen = context.window.open, previousQS = document.querySelector;
+  const opened = [], before = requests.length;
+  context.window.open = (...args) => { opened.push(args); return null; };
+  let keyword = { value: '' };
+  document.querySelector = selector => selector === '#collect-search-keyword' ? keyword : previousQS(selector);
+  await client.handleAction({ target });
+  assert.equal(opened.length, 0, 'empty keyword never opens Lyzem');
+  keyword = { value: ' tin tuc ' };
+  await client.handleAction({ target });
+  assert.deepEqual(opened, [['https://lyzem.com/search?q=tin%20tuc', '_blank', 'noopener,noreferrer']]);
+  assert.equal(requests.length, before, 'Lyzem never calls the dashboard API');
+  context.window.open = previousOpen; document.querySelector = previousQS;
+}
+console.log('PASS Lyzem button opens a prefilled search in a new tab only');
 
 // Similar-channel discovery shares channel selection, with a selected-source fallback.
 {
