@@ -659,6 +659,7 @@ def _login_page(status=401, accounts=False, *, login_failed=False):
         "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
         "<title>Đăng nhập dashboard</title><link rel=\"stylesheet\" href=\"/style.css\"></head>"
         "<body class=\"auth-body\"><main class=\"auth-card\">"
+        "<img class=\"auth-logo\" src=\"/logo.svg\" width=\"88\" height=\"88\" alt=\"\">"
         "<h1>Telegram OSINT System</h1>"
         "<p>Dashboard này được chia sẻ trong mạng LAN. Nhập khóa truy cập để tiếp tục.</p>"
         "<form method=\"post\" action=\"/login\" novalidate><label for=\"key\">Khóa truy cập</label>"
@@ -674,7 +675,7 @@ def _login_page(status=401, accounts=False, *, login_failed=False):
                 "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
                 "<title>Đăng nhập dashboard</title><link rel=\"stylesheet\" href=\"/style.css\">"
                 "<link rel=\"stylesheet\" href=\"/assets/fonts/fonts.css\">"
-                "<link rel=\"stylesheet\" href=\"/assets/fonts/inter.css\"></head><body class=\"auth-body\"><main class=\"auth-card\"><h1>Telegram OSINT System</h1>"
+                "<link rel=\"stylesheet\" href=\"/assets/fonts/inter.css\"></head><body class=\"auth-body\"><main class=\"auth-card\"><img class=\"auth-logo\" src=\"/logo.svg\" width=\"88\" height=\"88\" alt=\"\"><h1>Telegram OSINT System</h1>"
                 "<p>Đăng nhập tài khoản để mở dashboard.</p>"
                 + (f'<p class="field-error" role="alert">{message}</p>' if message else "")
                 + '<form method="post" action="/login" novalidate><label for="username">Tên tài khoản</label>'

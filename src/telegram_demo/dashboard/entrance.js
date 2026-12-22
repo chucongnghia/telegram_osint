@@ -10,3 +10,12 @@
   html.classList.add('m-enter');
   setTimeout(() => html.classList.add('m-enter-done'), 700);
 })();
+// Pick the task theme before first paint; app.js keeps it in sync (VIEW_THEMES in js/common.js).
+(() => {
+  const themes = {
+    messages: 'investigation', classify: 'investigation', reviews: 'investigation', profiles: 'investigation', cases: 'investigation',
+    spread: 'advanced', image: 'advanced', video: 'advanced',
+  };
+  const view = window.location?.hash?.slice(1).split('?')[0] || '';
+  document.documentElement.setAttribute('data-theme', Object.hasOwn(themes, view) ? themes[view] : 'foundation');
+})();

@@ -75,7 +75,7 @@ export function mountContentSearchEffects(root, { quiet = false } = {}) {
     const delay = Math.min(index, 9) * 60;
     if (index < 10) fxAnimate(row, [{ opacity: 0, transform: 'translateY(8px)' }, { opacity: 1, transform: 'translateY(0)' }], { duration: 320, delay, easing: fxEase('decel') });
     fxAnimate(row.querySelector?.('.content-match-fill'), [{ transform: 'scaleX(0)' }, { transform: 'scaleX(1)' }], { duration: 700, delay, easing: fxEase('decel') });
-    if (row.dataset.searchExact === 'true') fxAnimate(row, [{ boxShadow: '0 0 0 0 rgba(103,58,183,0)' }, { boxShadow: '0 0 0 3px rgba(103,58,183,.4)' }, { boxShadow: '0 0 0 8px rgba(103,58,183,0)' }], { duration: 900, delay: delay + 320 });
+    if (row.dataset.searchExact === 'true') fxAnimate(row, [{ boxShadow: '0 0 0 0 rgba(47,111,163,0)' }, { boxShadow: '0 0 0 3px rgba(47,111,163,.4)' }, { boxShadow: '0 0 0 8px rgba(47,111,163,0)' }], { duration: 900, delay: delay + 320 });
   });
   root.querySelectorAll?.('[data-search-counts]').forEach(line => {
     if (line.dataset.searchCounts !== String(context.detail.search.id)) return;
@@ -180,7 +180,7 @@ export function contentSearchNode(id) {
   const rows = [...document.querySelectorAll('.content-search-table tbody tr')].filter(row => row.dataset.hitSource === id);
   if (!rows.length) return;
   rows[0].scrollIntoView?.({ behavior: fxOn() ? 'smooth' : 'auto', block: 'center' });
-  rows.forEach(row => fxAnimate(row, [{ backgroundColor: 'rgba(103,58,183,.16)' }, { backgroundColor: 'rgba(103,58,183,0)' }], { duration: 1200, delay: 250 }, 'minimal'));
+  rows.forEach(row => fxAnimate(row, [{ backgroundColor: 'rgba(47,111,163,.16)' }, { backgroundColor: 'rgba(47,111,163,0)' }], { duration: 1200, delay: 250 }, 'minimal'));
 }
 export function contentSearchHits(hits) {
   if (!list(hits).length) return empty('Chưa có bản sao phù hợp', 'Telegram có thể chưa lập chỉ mục hoặc dùng từ khác. Thử từ khoá tự chọn.');

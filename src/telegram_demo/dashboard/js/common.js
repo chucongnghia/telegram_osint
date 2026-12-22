@@ -88,6 +88,14 @@ export const VIEWS = Object.freeze({
   jobs: ['Tác vụ', 'Trạng thái thực thi và nhật ký từ tiến trình cục bộ.'],
   settings: ['Cài đặt', 'Mô hình, dữ liệu cục bộ và tình trạng hệ thống.'],
 });
+// Task groups in the sidebar; opening a view switches the whole interface to its group's theme.
+// entrance.js repeats the non-default entries so the first paint already has the right colours.
+export const VIEW_THEMES = Object.freeze({
+  overview: 'foundation', collection: 'foundation', sources: 'foundation', jobs: 'foundation', settings: 'foundation',
+  messages: 'investigation', reviews: 'investigation', profiles: 'investigation', cases: 'investigation',
+  spread: 'advanced', image: 'advanced', video: 'advanced',
+});
+export const THEME_COLORS = Object.freeze({ foundation: '#071a20', investigation: '#1a1105', advanced: '#1d0906' });
 export const JOB_NAMES = { image_translate: 'Dịch mô tả ảnh', video_translate: 'Dịch mô tả video', image_reanalyze: 'Phân tích lại ảnh', image_reanalyze_failed: 'Phân tích lại các ảnh lỗi',
   collect: 'Thu thập tin nhắn', watch: 'Theo dõi nguồn', classify: 'Phân loại tin nhắn',
   collect_analyze: 'Thu thập & phân tích',

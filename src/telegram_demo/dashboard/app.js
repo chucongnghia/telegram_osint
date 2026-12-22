@@ -7,7 +7,7 @@ import { caseAction, renderCases } from './js/cases.js';
 import { accountAction, renderIdentity } from './js/accounts.js';
 import { actionAllowed, applyPermissions } from './js/common.js';
 import { handleReviewKeydown, openReview, refreshReviewBadge, rememberReviewer, renderReviews, reviewFilter } from './js/reviews.js';
-import { $, $$, VIEWS, WORKSPACE_TABS, button, connection, esc, info, list, number, panel, state, toast } from './js/common.js';
+import { $, $$, THEME_COLORS, VIEWS, VIEW_THEMES, WORKSPACE_TABS, button, connection, esc, info, list, number, panel, state, toast } from './js/common.js';
 import { api } from './js/api.js';
 import { fxJobEffects, activeJob, confirmJob, createJob, jobResultTarget, jobsMarkup, pollJobs, postJob, renderJobs, schedulePoll, stopPoll, updateJobs } from './js/jobs.js';
 import { activateCollectionTab, activateWorkspaceTab, handleWorkspaceTabKeydown, rememberCollectionDrafts, rememberMediaDrafts, restoreCollectionDrafts, restoreMediaDrafts, workspaceTab } from './js/workspace.js';
@@ -39,11 +39,29 @@ export async function navigate(view = 'overview', params = {}) {
   if (location.hash === hash) return loadView();
   location.hash = hash;
 }
+export function applyTheme(view) {
+  const theme = VIEW_THEMES[view] || 'foundation';
+  const html = document.documentElement;
+  if (!html || html.dataset?.theme === theme) return theme;
+  html.dataset.theme = theme;
+  $('meta[name="theme-color"]')?.setAttribute('content', THEME_COLORS[theme]);
+  // The plane leaves the iris and returns in the new colour; the page emblem turns into place.
+  fxAnimate($('.brand-symbol .lg-plane'), [
+    { transform: 'translate(0,0) scale(1)', easing: 'cubic-bezier(.5,0,.9,.4)' },
+    { transform: 'translate(52px,-34px) scale(.7)', offset: .42, easing: 'steps(1,end)' },
+    { transform: 'translate(-54px,30px) scale(.7)', offset: .43, easing: 'cubic-bezier(.1,.7,.2,1)' },
+    { transform: 'translate(0,0) scale(1)' }], { duration: 900, easing: 'linear' }, 'minimal');
+  fxAnimate($('#page-emblem'), [
+    { transform: 'rotate(-70deg) scale(.55)', opacity: 0 }, { transform: 'rotate(0) scale(1)', opacity: 1 }],
+  { duration: 620, easing: fxEase('spring') }, 'minimal');
+  return theme;
+}
 function setHeader(instant = false) {
   const [title, description] = VIEWS[state.view];
   if ($('#page-title')) $('#page-title').textContent = title;
   if ($('#page-description')) $('#page-description').textContent = description;
   document.title = `${title} · Telegram OSINT System`;
+  applyTheme(state.view);
   $$('[data-view]').forEach((node) => {
     const active = node.dataset.view === state.view;
     node.classList.toggle('active', active);

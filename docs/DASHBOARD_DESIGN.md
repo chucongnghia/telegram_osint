@@ -1,3 +1,11 @@
+# Theme theo nhóm chức năng (2026-12-22)
+
+- **Logo chính** (`logo.svg`, bản có chuyển động nằm inline trong `index.html`): mắt + tâm ngắm kết hợp máy bay giấy trong vòng tròn làm con ngươi. Màu con ngươi theo theme.
+- **Ba nhóm, ba màu** (`assets/brand/*.webp`, cắt từ ảnh người dùng cung cấp): Nền tảng = xanh ngọc (Tổng quan, Thu thập, Nguồn, Nhật ký, Cài đặt); Điều tra = vàng (Tin nhắn, Duyệt, Tra cứu hồ sơ, Hồ sơ); Chuyên sâu = đỏ cam (Lan truyền, Ảnh và OCR, Video).
+- Mở chức năng nào thì `html[data-theme]` đổi theo nhóm đó: `VIEW_THEMES` trong `js/common.js`, `entrance.js` lặp lại để lần vẽ đầu không nháy màu (có test đối chiếu).
+- Màu dữ liệu không theo theme (`--md-data`, `.badge.blue`): nhãn lành tính không được trông như cảnh báo.
+- Chuyển động logo chạy ở mức hiệu ứng "đầy đủ"; mức tối giản chỉ còn máy bay bay qua khi đổi theme; tắt hẳn khi chọn Tắt hoặc hệ điều hành yêu cầu giảm chuyển động.
+
 # Giao diện hiện tại (2026-12-08): Material skin
 
 Lớp CSS cuối `style.css` (khối "Material skin") phủ lên các skin cũ theo phong cách biểu mẫu Google / Material Design 3: nền tím nhạt `#f0ebf8`, màu chính `#673ab7`, card trắng bo 8px đổ bóng mức 1, thẻ tiêu đề trang có dải màu 10px phía trên, panel đang thao tác có vạch xanh `#4285f4` bên trái, ô nhập nền xám nhạt gạch chân (focus = gạch chân tím 2px), nút viên thuốc, menu bên dạng viên thuốc, tab gạch chân tím, chip bo 8px, snackbar tối góc dưới trái, hộp thoại bo 28px. Font vẫn là Inter (tự lưu trữ, CSP font-src 'self'). Xoá khối "Material skin" để quay về skin trước.

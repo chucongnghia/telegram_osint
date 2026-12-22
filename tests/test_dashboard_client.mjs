@@ -47,6 +47,28 @@ assert.equal((shell.match(/id="sidebar-toggle"/g) || []).length, 1, 'collapse bu
 assert(/<div class="workspace-shell">\s*<main/.test(shell), 'no header occupies space above the workspace');
 assert(/<div class="page-heading hero"[^>]*>\s*<button[^>]*id="mobile-menu"/.test(shell), 'mobile navigation is inline with the page heading');
 console.log('PASS content starts at the top and sidebar owns the collapse button');
+// Task themes: sidebar groups, app mapping and the first-paint script must agree.
+{
+  const common = await readFile(new URL('../src/telegram_demo/dashboard/js/common.js', import.meta.url), 'utf8');
+  const entrance = await readFile(new URL('../src/telegram_demo/dashboard/entrance.js', import.meta.url), 'utf8');
+  const literal = common.match(/VIEW_THEMES = Object\.freeze\((\{[\s\S]*?\})\)/)[1];
+  const themes = vm.runInNewContext(`(${literal})`);
+  const views = [...common.match(/VIEWS = Object\.freeze\(\{([\s\S]*?)\n\}\)/)[1].matchAll(/^  (\w+):/gm)].map((m) => m[1]);
+  assert.deepEqual(Object.keys(themes).sort(), views.sort(), 'every view belongs to exactly one task theme');
+  for (const [, theme, links] of shell.matchAll(/<nav class="side-nav" data-theme-group="(\w+)"[^>]*>([\s\S]*?)<\/nav>/g)) {
+    for (const [, view] of links.matchAll(/data-view="(\w+)"/g)) assert.equal(themes[view], theme, `${view} sits under the emblem whose colour it applies`);
+  }
+  for (const view of [...views, 'unknown', '']) {
+    let applied = '';
+    const root = { setAttribute: (name, value) => { if (name === 'data-theme') applied = value; }, classList: { add() {} } };
+    vm.runInNewContext(entrance, { document: { documentElement: root }, localStorage: { getItem: () => null }, setTimeout() {}, window: { location: { hash: `#${view}?q=1` } } });
+    assert.equal(applied, themes[view] || 'foundation', `first paint of ${view || 'the start page'} uses its theme`);
+  }
+  for (const theme of ['foundation', 'investigation', 'advanced']) assert(styles.includes(`/assets/brand/${theme}.webp`), `${theme} emblem is styled`);
+  assert(/\.badge\.blue \{ background: var\(--md-info-container\)/.test(styles), 'benign labels keep a neutral blue in every theme');
+  assert(styles.includes('prefers-reduced-motion: reduce) { html .brand-symbol'), 'logo motion stops for reduced motion');
+  console.log('PASS task themes match navigation, first paint and semantic colours');
+}
 const nodes = new Map();
 const requests = [];
 const timers = new Map();

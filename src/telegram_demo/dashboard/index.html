@@ -1,11 +1,11 @@
 <!doctype html>
-<html lang="vi" data-type="software" data-radius="soft" data-buttons="solid" data-motion>
+<html lang="vi" data-theme="foundation" data-type="software" data-radius="soft" data-buttons="solid" data-motion>
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
   <meta name="page-type" content="software">
   <meta name="site-kind" content="software">
-  <meta name="theme-color" content="#f6f8fb">
+  <meta name="theme-color" content="#071a20">
   <meta name="description" content="Telegram OSINT System tập hợp dữ liệu Telegram, OCR ảnh và video, phân loại Jev trong một không gian làm việc cục bộ.">
   <meta property="og:title" content="Telegram OSINT System · Bảng điều khiển Telegram">
   <meta property="og:description" content="Đọc tin nhắn, kiểm tra bằng chứng và quản lý tác vụ từ dữ liệu SQLite trên máy của bạn.">
@@ -21,34 +21,37 @@
   <script src="/entrance.js"></script>
 </head>
 <body>
-  <!-- Taste: software / centred / Geist / client Telegram-blue brand palette. Working application, not a sales landing page; see docs/DASHBOARD_DESIGN.md. -->
+  <!-- Taste: software / centred / Geist / three task themes (teal, amber, ember). Working application, not a sales landing page; see docs/DASHBOARD_DESIGN.md. -->
   <a class="skip-link" href="#workspace">Bỏ qua điều hướng</a>
   <div class="app-shell">
     <aside class="sidebar" id="sidebar" aria-label="Điều hướng chính">
       <div class="sidebar-header">
         <a class="brand" id="brand-home" href="#overview" aria-label="Telegram OSINT System, trang tổng quan">
-          <img class="brand-symbol" src="/logo.svg" width="40" height="40" alt="">
+          <svg class="brand-symbol" viewBox="0 0 128 128" width="52" height="52" aria-hidden="true"><defs><linearGradient id="lg-metal" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff"/><stop offset="1" stop-color="#9fb4b8"/></linearGradient><clipPath id="lg-iris-clip"><circle cx="64" cy="64" r="27.4"/></clipPath></defs><path class="lg-ring" d="M122.56 71.19A59 59 0 0 1 71.19 122.56M56.81 122.56A59 59 0 0 1 5.44 71.19M5.44 56.81A59 59 0 0 1 56.81 5.44M71.19 5.44A59 59 0 0 1 122.56 56.81" fill="none" stroke="url(#lg-metal)" stroke-width="3.6" stroke-linecap="round"/><path class="lg-arc" d="M14.11 53.4A51 51 0 0 1 53.4 14.11M74.6 14.11A51 51 0 0 1 113.89 53.4M111.29 83.1A51 51 0 0 1 87.94 109.03M40.06 109.03A51 51 0 0 1 16.71 83.1" fill="none" stroke="#c3d2d5" stroke-width="2.4" stroke-linecap="round" opacity=".7"/><path d="M32.8 35.9L29.4 32.9M37.6 31.4L34.7 27.9M43.0 27.6L40.7 23.7M48.9 24.8L47.3 20.6M79.1 24.8L80.7 20.6M85.0 27.6L87.2 23.7M90.4 31.4L93.3 27.9M95.2 35.9L98.6 32.9" fill="none" stroke="#c9d6d8" stroke-width="1.8" stroke-linecap="round"/><path d="M64 2V17M64 111V126M2 64H8M120 64H126" fill="none" stroke="#eef4f4" stroke-width="2.6" stroke-linecap="round"/><g class="lg-eye"><path d="M9 64C26 37 44 28 64 28S102 37 119 64C102 91 84 100 64 100S26 91 9 64Z" fill="#0a171c" stroke="url(#lg-metal)" stroke-width="4.6" stroke-linejoin="round"/><circle cx="64" cy="64" r="29" fill="currentColor" fill-opacity=".16" stroke="currentColor" stroke-width="3.6"/><g clip-path="url(#lg-iris-clip)"><g class="lg-sweep" fill="currentColor"><path d="M64 64L64.0 37.0A27 27 0 0 1 74.1 39.0Z" opacity="0.5"/><path d="M64 64L53.9 39.0A27 27 0 0 1 64.0 37.0Z" opacity="0.3"/><path d="M64 64L45.2 44.6A27 27 0 0 1 53.9 39.0Z" opacity="0.16"/><path d="M64 64L39.3 53.0A27 27 0 0 1 45.2 44.6Z" opacity="0.07"/></g><path class="lg-plane" d="M42.92 63.54L80.04 49.34L72.25 80.49L57.59 70.19L70.64 58.50L52.09 67.44Z" fill="none" stroke="#fff" stroke-width="3.8" stroke-linejoin="round"/></g></g></svg>
           <span class="brand-word">Telegram OSINT System</span>
         </a>
         <button class="icon-button sidebar-toggle" id="sidebar-toggle" type="button" aria-label="Thu gọn thanh bên" aria-expanded="true" aria-controls="sidebar" title="Thu gọn thanh bên"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg></button>
       </div>
       <button id="palette-launch" class="palette-launch" type="button" title="Tìm nhanh (Ctrl K)" aria-label="Tìm nhanh (Ctrl hoặc Command K)" aria-haspopup="dialog" aria-controls="command-palette"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="10" cy="10" r="6"/><path d="m15 15 6 6"/></svg><span>Tìm nhanh</span><kbd>Ctrl K</kbd></button>
-      <div class="nav-section-label">Không gian làm việc</div>
-      <nav class="side-nav" aria-label="Dữ liệu và phân tích">
+      <div class="nav-section-label" data-theme-group="foundation"><img src="/assets/brand/foundation.webp" width="34" height="34" alt=""><span>Nền tảng</span></div>
+      <nav class="side-nav" data-theme-group="foundation" aria-label="Nền tảng: Thu thập và quản lý nguồn">
         <a href="#overview" class="nav-link active" data-view="overview" aria-current="page"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg><span>Tổng quan</span></a>
+        <a href="#collection" class="nav-link" data-view="collection"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m22 2-7 20-4-9L2 9 22 2Zm0 0L11 13"/></svg><span>Thu thập dữ liệu</span></a>
+        <a href="#sources" class="nav-link" data-view="sources"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2m20 0v-2a4 4 0 0 0-3-3.87M15 3.13a4 4 0 0 1 0 7.75"/><circle cx="9" cy="7" r="4"/></svg><span>Nguồn thu thập</span></a>
+        <a href="#jobs" class="nav-link" data-view="jobs"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h4l3-8 4 16 3-8h4"/></svg><span>Nhật ký tác vụ</span><span class="nav-job-count" id="job-count" hidden>0</span></a>
+      </nav>
+      <div class="nav-section-label" data-theme-group="investigation"><img src="/assets/brand/investigation.webp" width="34" height="34" alt=""><span>Điều tra</span></div>
+      <nav class="side-nav" data-theme-group="investigation" aria-label="Điều tra: Đọc, duyệt và lập hồ sơ">
         <a href="#messages" class="nav-link" data-view="messages"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 11.5a8.4 8.4 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.4 8.4 0 0 1-3.8-.9L3 21l1.9-5.7a8.4 8.4 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.4 8.4 0 0 1 3.8-.9h.5a8.5 8.5 0 0 1 8 8z"/><path d="M8 9h8m-8 4h5"/></svg><span>Tin nhắn</span></a>
         <a href="#reviews" class="nav-link" data-view="reviews"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="3" width="14" height="18" rx="2"/><path d="m8 12 3 3 5-6"/></svg><span>Duyệt</span><span id="review-pending-count" class="badge blue" hidden></span></a>
-        <a href="#spread" class="nav-link" data-view="spread"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="3"/><circle cx="19" cy="5" r="3"/><circle cx="19" cy="19" r="3"/><path d="m8 11 8-5M8 13l8 5"/></svg><span>Lan truyền</span></a>
-        <a href="#sources" class="nav-link" data-view="sources"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2m20 0v-2a4 4 0 0 0-3-3.87M15 3.13a4 4 0 0 1 0 7.75"/><circle cx="9" cy="7" r="4"/></svg><span>Nguồn thu thập</span></a>
         <a href="#profiles" class="nav-link" data-view="profiles"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="8" r="4"/><path d="M3 21v-2a6 6 0 0 1 9-5.2m4.5 1.7a3 3 0 1 0 4.3 4.3 3 3 0 0 0-4.3-4.3Zm4.3 4.3L23 23"/></svg><span>Tra cứu hồ sơ</span></a>
-      </nav>
-      <div class="nav-section-label nav-section-label--second">Công cụ</div>
-      <nav class="side-nav" aria-label="Thao tác dữ liệu">
         <a href="#cases" class="nav-link" data-view="cases"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h7l2-3h9v16H3Z"/></svg><span>Hồ sơ</span></a>
-        <a href="#collection" class="nav-link" data-view="collection"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m22 2-7 20-4-9L2 9 22 2Zm0 0L11 13"/></svg><span>Thu thập dữ liệu</span></a>
+      </nav>
+      <div class="nav-section-label" data-theme-group="advanced"><img src="/assets/brand/advanced.webp" width="34" height="34" alt=""><span>Chuyên sâu</span></div>
+      <nav class="side-nav" data-theme-group="advanced" aria-label="Chuyên sâu: Lan truyền, ảnh và video">
+        <a href="#spread" class="nav-link" data-view="spread"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="3"/><circle cx="19" cy="5" r="3"/><circle cx="19" cy="19" r="3"/><path d="m8 11 8-5M8 13l8 5"/></svg><span>Lan truyền</span></a>
         <a href="#image" class="nav-link" data-view="image"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8" cy="8" r="1.5"/><path d="m3 17 6-6 4 4 3-3 5 5"/></svg><span>Ảnh và OCR</span></a>
         <a href="#video" class="nav-link" data-view="video"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="m10 8 6 4-6 4V8Z"/></svg><span>Phân tích video</span></a>
-        <a href="#jobs" class="nav-link" data-view="jobs"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h4l3-8 4 16 3-8h4"/></svg><span>Nhật ký tác vụ</span><span class="nav-job-count" id="job-count" hidden>0</span></a>
       </nav>
       <div class="sidebar-bottom">
         <div id="account-footer" class="account-footer" hidden></div>
@@ -60,6 +63,7 @@
       <main id="workspace" class="workspace" tabindex="-1">
         <div class="page-heading hero" data-enter>
           <button class="icon-button mobile-menu" id="mobile-menu" type="button" aria-label="Mở điều hướng" aria-expanded="false" aria-controls="sidebar"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button>
+          <span class="page-emblem" id="page-emblem" aria-hidden="true"></span>
           <div class="heading-copy"><h1 id="page-title">Bảng điều khiển Telegram</h1><p id="page-description">Theo dõi nguồn, đọc nội dung và kiểm tra kết quả phân loại.</p></div>
           <button id="page-action" type="button" class="btn btn--primary" data-action="collect"><span aria-hidden="true">＋</span> Thu thập dữ liệu</button>
         </div>
