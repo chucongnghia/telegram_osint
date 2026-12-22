@@ -1,6 +1,6 @@
 import { fxCharts, fxCountMarkup, fxPreferenceLevel } from './fx.js';
 import { adminSection } from './accounts.js';
-import { VISION_MODEL_PLACEHOLDER, VISION_PROVIDER_LABELS, deepseekModelWarning, visionProvider } from './common.js';
+import { LEVEL_LABELS, VISION_MODEL_PLACEHOLDER, VISION_PROVIDER_LABELS, deepseekModelWarning, visionProvider } from './common.js';
 import { $, $$, LABELS, SOURCE_KINDS, canAdmin, badge, button, check, empty, esc, field, formEnd, icon, info, list, number, panel, selectOptions, state, textInput } from './common.js';
 import { api } from './api.js';
 import { messageTable } from './messages.js';
@@ -38,10 +38,14 @@ function chartLabelLines(label, limit = 17) {
     return lines;
   }, []);
 }
-function labelBarChart(values, scope) {
+const JEV_CHART = Object.freeze({ id: 'label-chart', noun: 'nhãn Jev', axis: 'Nhãn phân loại', empty: 'Chưa có kết quả Jev hiện hành để vẽ biểu đồ tròn.' });
+function labelBarChart(values, scope, chart = JEV_CHART) {
   // 22 labels need more room than the old 8: widen the plot and let the wrapper scroll.
-  const plotWidth = Math.max(756, values.length * 78), left = 62, top = 36, plotHeight = 246;
-  const width = left + plotWidth + 22, height = 440;
+  const plotWidth = Math.max(chart.minPlot || 756, values.length * 78), left = 62, top = 36, plotHeight = 246;
+  const band = plotWidth / values.length, lineLimit = Math.min(17, Math.floor(band / 6.5));
+  // Reserve only as many label rows as the longest wrapped label needs.
+  const labelRows = Math.max(1, ...values.map((item) => chartLabelLines(item.label, lineLimit).length));
+  const width = left + plotWidth + 22, height = top + plotHeight + 22 + labelRows * 16 + 34;
   const maximum = Math.max(1, ...values.map((item) => item.count));
   const unit = 10 ** Math.floor(Math.log10(maximum / 4));
   const step = Math.max(1, [1, 2, 5, 10].map((x) => x * unit).find((x) => x >= maximum / 4) || 1);
@@ -50,17 +54,17 @@ function labelBarChart(values, scope) {
     const count = index * step, y = base - count / ceiling * plotHeight;
     return `<line x1="${left}" x2="${left + plotWidth}" y1="${y}" y2="${y}" class="overview-gridline"/><text x="${left - 10}" y="${y + 4}" text-anchor="end">${number(count)}</text>`;
   }).join('');
-  const band = plotWidth / values.length, barWidth = Math.min(46, Math.round(band * .6));
+  const barWidth = Math.min(46, Math.round(band * .6));
   const bars = values.map((item, index) => {
     const x = left + band * (index + .5), barHeight = item.count / ceiling * plotHeight;
-    const lines = chartLabelLines(item.label, Math.min(17, Math.floor(band / 6.5)));
+    const lines = chartLabelLines(item.label, lineLimit);
     return `<g data-label="${esc(item.key)}" data-count="${item.count}"><title>${esc(item.label)}: ${number(item.count)} tin nhắn</title><rect x="${x - barWidth / 2}" y="${base - barHeight}" width="${barWidth}" height="${barHeight}" rx="3" fill="${item.color}"/><text class="overview-bar-value" x="${x}" y="${base - barHeight - 9}" text-anchor="middle">${number(item.count)}</text><text x="${x}" y="${base + 22}" text-anchor="middle">${lines.map((line, row) => `<tspan x="${x}" dy="${row ? 16 : 0}">${esc(line)}</tspan>`).join('')}</text></g>`;
   }).join('');
-  return `<div class="overview-bar-scroll" tabindex="0" role="region" aria-label="Biểu đồ cột, cuộn ngang để xem đủ nhãn"><svg class="overview-bar" viewBox="0 0 ${width} ${height}" style="min-width:${Math.max(680, Math.round(width * .85))}px" role="img" aria-labelledby="label-chart-title label-chart-desc"><title id="label-chart-title">Số tin nhắn theo nhãn Jev · ${esc(scope)}</title><desc id="label-chart-desc">${esc(values.map((item) => `${item.label}: ${item.count}`).join('; '))}</desc><text x="0" y="15" class="overview-axis-title">Số tin nhắn</text>${ticks}<line x1="${left}" x2="${left}" y1="${top}" y2="${base}" class="overview-axis"/><line x1="${left}" x2="${left + plotWidth}" y1="${base}" y2="${base}" class="overview-axis"/>${bars}<text x="${left + plotWidth / 2}" y="${height - 4}" text-anchor="middle" class="overview-axis-title">Nhãn phân loại</text></svg></div>`;
+  return `<div class="overview-bar-scroll" tabindex="0" role="region" aria-label="Biểu đồ cột, cuộn ngang để xem đủ nhãn"><svg class="overview-bar" viewBox="0 0 ${width} ${height}" style="min-width:${Math.max(chart.minWidth || 680, Math.round(width * .85))}px${chart.maxScale ? `;max-width:${Math.round(width * chart.maxScale)}px` : ''}" role="img" aria-labelledby="${chart.id}-title ${chart.id}-desc"><title id="${chart.id}-title">Số tin nhắn theo ${esc(chart.noun)} · ${esc(scope)}</title><desc id="${chart.id}-desc">${esc(values.map((item) => `${item.label}: ${item.count}`).join('; '))}</desc><text x="0" y="15" class="overview-axis-title">Số tin nhắn</text>${ticks}<line x1="${left}" x2="${left}" y1="${top}" y2="${base}" class="overview-axis"/><line x1="${left}" x2="${left + plotWidth}" y1="${base}" y2="${base}" class="overview-axis"/>${bars}<text x="${left + plotWidth / 2}" y="${height - 4}" text-anchor="middle" class="overview-axis-title">${esc(chart.axis)}</text></svg></div>`;
 }
-function labelPieChart(values, scope) {
+function labelPieChart(values, scope, chart = JEV_CHART) {
   const total = values.reduce((sum, item) => sum + item.count, 0);
-  if (!total) return '<div class="overview-chart-empty" role="status">Chưa có kết quả Jev hiện hành để vẽ biểu đồ tròn.</div>';
+  if (!total) return `<div class="overview-chart-empty" role="status">${esc(chart.empty)}</div>`;
   let angle = -Math.PI / 2;
   const slices = values.filter((item) => item.count).map((item) => {
     const next = angle + item.count / total * 2 * Math.PI;
@@ -70,19 +74,44 @@ function labelPieChart(values, scope) {
     angle = next;
     return `<g fill="${item.color}" stroke="white" stroke-width="2" data-label="${esc(item.key)}" data-count="${item.count}"><title>${esc(item.label)}: ${number(item.count)} tin nhắn (${(item.count / total * 100).toLocaleString('vi-VN', { maximumFractionDigits: 1 })}%)</title>${shape}</g>`;
   }).join('');
-  return `<svg class="overview-pie" viewBox="0 0 320 320" role="img" aria-labelledby="label-chart-title label-chart-desc"><title id="label-chart-title">Tỷ lệ tin nhắn theo nhãn Jev · ${esc(scope)}</title><desc id="label-chart-desc">${esc(values.map((item) => `${item.label}: ${item.count}`).join('; '))}</desc>${slices}</svg>`;
+  return `<svg class="overview-pie" viewBox="0 0 320 320" role="img" aria-labelledby="${chart.id}-title ${chart.id}-desc"><title id="${chart.id}-title">Tỷ lệ tin nhắn theo ${esc(chart.noun)} · ${esc(scope)}</title><desc id="${chart.id}-desc">${esc(values.map((item) => `${item.label}: ${item.count}`).join('; '))}</desc>${slices}</svg>`;
 }
 function overviewScope(data) {
   return list(data.sources).find((source) => String(source.id) === state.overviewSource) || null;
 }
+const overviewScopeTitle = (source) => source ? source.title || source.username || `Nguồn #${source.id}` : 'Tất cả nguồn';
+const percent = (count, total) => (total ? count / total * 100 : 0).toLocaleString('vi-VN', { maximumFractionDigits: 1 });
+function chartLegend(values, total, label) {
+  return `<ul class="overview-label-legend" aria-label="${esc(label)}">${values.map((item) => `<li><span class="overview-label-swatch" style="background:${item.color}"></span><span>${esc(item.label)}</span><strong>${number(item.count)}</strong>${state.overviewChart === 'pie' ? `<span class="overview-percent">${percent(item.count, total)}%</span>` : ''}</li>`).join('')}</ul>`;
+}
 function overviewChartMarkup(data) {
   const source = overviewScope(data);
-  const title = source ? source.title || source.username || `Nguồn #${source.id}` : 'Tất cả nguồn';
+  const title = overviewScopeTitle(source);
   const values = overviewLabelValues(source ? source.labels : data.labels);
   const classified = values.reduce((sum, item) => sum + item.count, 0);
   const total = chartCount(source ? source.message_count : data.counts?.messages);
-  const legend = values.map((item) => `<li><span class="overview-label-swatch" style="background:${item.color}"></span><span>${esc(item.label)}</span><strong>${number(item.count)}</strong>${state.overviewChart === 'pie' ? `<span class="overview-percent">${(classified ? item.count / classified * 100 : 0).toLocaleString('vi-VN', { maximumFractionDigits: 1 })}%</span>` : ''}</li>`).join('');
-  return `<div class="overview-scope" role="status" aria-live="polite"><h3>${esc(title)}</h3><span>${number(classified)} / ${number(total)} tin đã phân loại</span><span>${number(Math.max(0, total - classified))} tin chưa có nhãn hiện hành</span></div><div class="overview-chart-visual${state.overviewChart === 'pie' ? ' is-pie' : ''}">${state.overviewChart === 'pie' ? labelPieChart(values, title) : labelBarChart(values, title)}</div>${!classified && state.overviewChart !== 'pie' ? '<div class="overview-zero-note">Chưa có kết quả Jev hiện hành; các nhãn đều có 0 tin.</div>' : ''}<ul class="overview-label-legend" aria-label="Số tin nhắn theo nhãn">${legend}</ul>`;
+  return `<div class="overview-scope" role="status" aria-live="polite"><h3>${esc(title)}</h3><span>${number(classified)} / ${number(total)} tin đã phân loại</span><span>${number(Math.max(0, total - classified))} tin chưa có nhãn hiện hành</span></div><div class="overview-chart-visual${state.overviewChart === 'pie' ? ' is-pie' : ''}">${state.overviewChart === 'pie' ? labelPieChart(values, title) : labelBarChart(values, title)}</div>${!classified && state.overviewChart !== 'pie' ? '<div class="overview-zero-note">Chưa có kết quả Jev hiện hành; các nhãn đều có 0 tin.</div>' : ''}${chartLegend(values, classified, 'Số tin nhắn theo nhãn')}`;
+}
+// Heuristic chart: latest analysis per message. Only messages at or above the
+// "Cần xem xét" threshold carry a category; zero-count groups are omitted because
+// the heuristic never emits the benign labels and 22 empty bars hide the signal.
+const HEURISTIC_CHART = Object.freeze({ minPlot: 420, minWidth: 320, maxScale: 1.2, id: 'heuristic-chart', noun: 'nhóm heuristic', axis: 'Nhóm heuristic (điểm ≥ 25)', empty: 'Chưa có tin nào đạt ngưỡng heuristic để vẽ biểu đồ tròn.' });
+const HEURISTIC_LEVELS = Object.freeze([['High-risk', 'is-high'], ['Suspicious', 'is-suspicious'], ['Normal', 'is-normal'], ['unscored', 'is-unscored']]);
+function heuristicValues(heuristic) {
+  return overviewLabelValues(heuristic?.categories).filter((item) => item.count > 0).sort((a, b) => b.count - a.count);
+}
+function heuristicChartMarkup(data) {
+  const source = overviewScope(data);
+  const heuristic = (source ? source.heuristic : data.heuristic) || {};
+  const levels = heuristic.levels || {};
+  const values = heuristicValues(heuristic);
+  const signals = values.reduce((sum, item) => sum + item.count, 0);
+  const total = chartCount(source ? source.message_count : data.counts?.messages);
+  const chips = HEURISTIC_LEVELS.map(([key, tone]) => `<li class="${tone}"><span>${esc(key === 'unscored' ? 'Chưa chấm' : LEVEL_LABELS[key])}</span><strong>${number(chartCount(levels[key]))}</strong></li>`).join('');
+  const visual = !signals && state.overviewChart !== 'pie'
+    ? '<div class="overview-chart-empty" role="status">Chưa có tin nào đạt ngưỡng heuristic (điểm ≥ 25) trong phạm vi này.</div>'
+    : state.overviewChart === 'pie' ? labelPieChart(values, overviewScopeTitle(source), HEURISTIC_CHART) : labelBarChart(values, overviewScopeTitle(source), HEURISTIC_CHART);
+  return `<div class="overview-scope" role="status" aria-live="polite"><h3>${esc(overviewScopeTitle(source))}</h3><span>${number(signals)} / ${number(total)} tin có tín hiệu heuristic (điểm ≥ 25)</span></div><ul class="overview-level-chips" aria-label="Số tin theo mức heuristic">${chips}</ul><div class="overview-chart-visual${state.overviewChart === 'pie' ? ' is-pie' : ''}">${visual}</div>${values.length ? chartLegend(values, signals, 'Số tin nhắn theo nhóm heuristic') : ''}`;
 }
 function overviewSourceTable(data) {
   const sources = list(data.sources).filter((source) => chartCount(source.message_count) > 0).slice(0, 8);
@@ -93,6 +122,8 @@ export function updateOverviewChart() {
   if (state.view !== 'overview' || state.overviewDb !== state.db || !state.overview) return;
   const slot = $('#overview-chart-content');
   if (slot) { slot.innerHTML = overviewChartMarkup(state.overview); fxCharts(slot); }
+  const heuristicSlot = $('#overview-heuristic-content');
+  if (heuristicSlot) { heuristicSlot.innerHTML = heuristicChartMarkup(state.overview); fxCharts(heuristicSlot); }
   $$('#overview-workspace [data-overview-source]').forEach((row) => row.classList.toggle('is-selected', row.dataset.overviewSource === state.overviewSource));
   $$('#overview-workspace button[data-action="overview-source"]').forEach((control) => control.setAttribute('aria-pressed', (control.dataset.sourceId || '') === state.overviewSource ? 'true' : 'false'));
   $$('#overview-workspace button[data-action="overview-chart"]').forEach((control) => control.setAttribute('aria-pressed', control.dataset.chart === state.overviewChart ? 'true' : 'false'));
@@ -120,7 +151,8 @@ export async function renderOverview(signal) {
   const sourcePanel = panel('Nguồn nổi bật', '', `<div class="overview-table-note">8 nguồn có nhiều tin nhất · chọn một nguồn để xem biểu đồ</div>${overviewSourceTable(data)}`, button('Tất cả nguồn', 'overview-source', `data-source-id="" aria-pressed="${!state.overviewSource}"`));
   const chartControls = `<div class="overview-chart-switch" role="group" aria-label="Dạng biểu đồ"><button type="button" data-action="overview-chart" data-chart="bar" aria-pressed="${state.overviewChart === 'bar'}">Biểu đồ cột</button><button type="button" data-action="overview-chart" data-chart="pie" aria-pressed="${state.overviewChart === 'pie'}">Biểu đồ tròn</button></div>`;
   const chartPanel = panel('Phân bố nhãn Jev', '', `<div id="overview-chart-content">${overviewChartMarkup(data)}</div>`, chartControls);
-  return `<div class="section-stack overview-page"><div class="stats-grid">${stats}</div><div id="overview-workspace" class="overview-workspace">${sourcePanel}${chartPanel}</div>${trendsPanel}${panel('Tin nhắn gần đây', 'Nhãn Jev và điểm heuristic được hiển thị độc lập.', messageTable((data.recent_messages || []).slice(0, 5)), button('Xem tin nhắn', 'messages'))}</div>`;
+  const heuristicPanel = panel('Phân bố theo heuristic', 'Lần chấm heuristic mới nhất của từng tin; theo cùng nguồn và dạng biểu đồ ở trên.', `<div id="overview-heuristic-content">${heuristicChartMarkup(data)}</div>`, chartControls).replace('<section class="panel">', '<section class="panel overview-heuristic-panel">');
+  return `<div class="section-stack overview-page"><div class="stats-grid">${stats}</div><div id="overview-workspace" class="overview-workspace">${sourcePanel}${chartPanel}${heuristicPanel}</div>${trendsPanel}${panel('Tin nhắn gần đây', 'Nhãn Jev và điểm heuristic được hiển thị độc lập.', messageTable((data.recent_messages || []).slice(0, 5)), button('Xem tin nhắn', 'messages'))}</div>`;
 }
 export async function renderProfiles(signal) {
   const query = state.params.get('query') || '';

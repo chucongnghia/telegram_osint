@@ -74,7 +74,15 @@ def current_reviews(conn, message_ids, *, include_stale=False):
     return result
 
 
-def _joins(conn):
+#: Canonical heuristic category of the latest analysis ``a``: prefer analysis keys,
+#: as analyzer.analysis_category does; older snapshots may have only a display name.
+HEURISTIC_CATEGORY_SQL = """CASE WHEN json_valid(a.analysis_json) THEN
+        COALESCE(json_extract(a.analysis_json,'$.incitement_category'),
+                 json_extract(a.analysis_json,'$.scam_category'),a.category)
+        ELSE a.category END"""
+
+
+def _joins(conn, *, classifications=True):
     tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     joins = """ FROM messages m
         LEFT JOIN analyses a ON a.message_id=m.id AND a.run_id=(
@@ -84,22 +92,17 @@ def _joins(conn):
         joins = ' FROM messages m LEFT JOIN (SELECT NULL AS score,NULL AS category,NULL AS analysis_json) a ON 0'
     elif 'analysis_json' not in columns:
         joins = joins.replace('LEFT JOIN analyses a', 'LEFT JOIN (SELECT *,NULL AS analysis_json FROM analyses) a')
-    if 'message_classifications' in tables:
+    if classifications and 'message_classifications' in tables:
         joins += """ LEFT JOIN message_classifications c ON c.id=(
             SELECT MAX(c2.id) FROM message_classifications c2 WHERE c2.message_row_id=m.id)"""
     return joins, 'message_classifications' in tables
 
 
 def _heuristic_flagged():
-    # Prefer the canonical analysis keys, as analyzer.analysis_category does.
-    # Older snapshots may have only a display name in analyses.category.
     labels = sorted(label for label in incitement.LABELS
                     if incitement.is_flagged(incitement.THRESHOLD_SUSPICIOUS, label))
     categories = labels + [incitement.LABELS_VI[label] for label in labels]
-    category = """CASE WHEN json_valid(a.analysis_json) THEN
-        COALESCE(json_extract(a.analysis_json,'$.incitement_category'),
-                 json_extract(a.analysis_json,'$.scam_category'),a.category)
-        ELSE a.category END"""
+    category = HEURISTIC_CATEGORY_SQL
     sql = '(a.score>=? AND (' + category + ') IN (' + ','.join('?' for _ in categories) + '))'
     args = [incitement.THRESHOLD_SUSPICIOUS, *categories]
     return sql, args

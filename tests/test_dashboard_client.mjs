@@ -215,7 +215,7 @@ vm.runInContext(source.replace(/^export (?=(?:async )?function|const|let|class)/
     jobDetail, jobParamsShort, jobsMarkup, submitForm, schedulePoll, stopPoll, sourceDisplay, messageSourceSelect,
     syncFormOptions, syncVisionForm, handleAction, sourceCollectHandle, sourceCollectLimit, sourceCollectParams, sourcesRows, telegagoUrl, lyzemUrl,
     needsClassification, classifyMessageParams,
-    overviewLabelValues, labelBarChart, labelPieChart, overviewChartMarkup, overviewSourceTable, updateOverviewChart, trendsMarkup, renderTrends,
+    overviewLabelValues, labelBarChart, labelPieChart, overviewChartMarkup, heuristicChartMarkup, overviewSourceTable, updateOverviewChart, trendsMarkup, renderTrends,
     addCollectSources, applyCollectLimit, collectFields, collectLimit, sourceKindLabel, startSelectedCollection,
     collectRangeParams, collectRangeLabel, collectSourcesPanel, collectSearchPanel,
     telegramApiPanel, telegramApiStatus, loadSourceResults, jobResultTarget, firstChannel,
@@ -492,6 +492,24 @@ console.log('PASS mobile message cell labels and compact filesystem source names
   assert(blank.includes('Chưa có nguồn chứa tin nhắn') && blank.includes('0 / 0 tin đã phân loại'));
   const limited = client.overviewSourceTable({ sources: Array.from({ length: 12 }, (_, index) => ({ id: index + 1, message_count: 1, classified_count: 0 })) });
   assert.equal((limited.match(/data-overview-source=/g) || []).length, 8, 'prominent source table is bounded to eight sources');
+  // Heuristic panel follows the same source and chart mode; only categories with signals are drawn.
+  fixtures.overview = { ...data,
+    heuristic: { levels: { 'High-risk': 1, Suspicious: 2, Normal: 9, unscored: 0 }, signals: 3, categories: [{ label: 'scam', count: 1 }, { label: 'gambling', count: 2 }] },
+    sources: data.sources.map((source) => source.id === 92 ? { ...source, heuristic: { levels: { 'High-risk': 0, Suspicious: 1, Normal: 2, unscored: 0 }, signals: 1, categories: [{ label: 'scam', count: 1 }] } } : source) };
+  client.state.overviewSource = ''; client.state.overviewChart = 'bar';
+  const heuristicHtml = await client.renderOverview();
+  assert(heuristicHtml.includes('Phân bố theo heuristic') && heuristicHtml.includes('overview-heuristic-content'));
+  assert(heuristicHtml.includes('3 / 12 tin có tín hiệu heuristic') && heuristicHtml.includes('Rủi ro cao') && heuristicHtml.includes('Chưa chấm'));
+  assert(heuristicHtml.includes('id="heuristic-chart-title"') && heuristicHtml.includes('id="label-chart-title"'), 'two charts keep unique accessible ids');
+  const heuristicBars = client.heuristicChartMarkup(fixtures.overview);
+  assert(heuristicBars.indexOf('data-label="gambling"') < heuristicBars.indexOf('data-label="scam"'), 'heuristic groups are sorted by count');
+  assert(!heuristicBars.includes('data-label="criticism"'), 'zero-count heuristic groups are not drawn');
+  client.state.overviewSource = '92';
+  assert(client.heuristicChartMarkup(fixtures.overview).includes('1 / 3 tin có tín hiệu heuristic'), 'heuristic panel follows the selected source');
+  client.state.overviewSource = '93';
+  assert(client.heuristicChartMarkup(fixtures.overview).includes('Chưa có tin nào đạt ngưỡng heuristic'), 'sources without heuristic data render an empty state');
+  client.state.overviewChart = 'pie'; client.state.overviewSource = '';
+  assert(client.heuristicChartMarkup(fixtures.overview).includes('overview-pie') && client.heuristicChartMarkup(fixtures.overview).includes('66,7%'));
   fixtures.overview = previous;
   client.state.overviewSource = ''; client.state.overviewChart = 'bar';
   await client.renderOverview();

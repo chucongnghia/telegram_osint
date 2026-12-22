@@ -9,7 +9,7 @@ import unicodedata
 from datetime import date, timedelta
 
 from ..analyzer import analysis_category_vi
-from ..incitement import LABEL_GROUPS
+from ..incitement import LABEL_GROUPS, LABELS_VI, THRESHOLD_HIGH_RISK, THRESHOLD_SUSPICIOUS
 from ..message_parts import attach_message_parts
 from ..storage import search_text
 from .. import reviews
@@ -382,6 +382,34 @@ class QueriesMixin:
         return [dict(r) for r in conn.execute("""SELECT r.id,r.created_at,r.tool,r.source,r.backend,COUNT(rm.message_id) AS total
             FROM runs r LEFT JOIN run_messages rm ON rm.run_id=r.id GROUP BY r.id ORDER BY r.id DESC LIMIT ?""", (limit,))]
 
+    def _heuristic_distribution(self, conn):
+        """Latest heuristic analysis per message: levels for every message and
+        categories for those with a signal (score >= Suspicious threshold).
+
+        One grouped query for all sources, like the Jev distribution."""
+        if "analyses" not in self._tables(conn):
+            return _heuristic_payload(_empty_heuristic()), {}
+        joins, _ = reviews._joins(conn, classifications=False)
+        rows = conn.execute(f"""SELECT m.entity_id,
+            CASE WHEN a.score IS NULL THEN 'unscored' WHEN a.score>=? THEN 'High-risk'
+                 WHEN a.score>=? THEN 'Suspicious' ELSE 'Normal' END AS level,
+            CASE WHEN a.score>=? THEN {reviews.HEURISTIC_CATEGORY_SQL} END AS category,
+            COUNT(*) AS count{joins} GROUP BY 1,2,3""",
+            (THRESHOLD_HIGH_RISK, THRESHOLD_SUSPICIOUS, THRESHOLD_SUSPICIOUS)).fetchall()
+        keys = {name: key for key, name in LABELS_VI.items()}
+        total, per_source = _empty_heuristic(), {}
+        for row in rows:
+            source = per_source.setdefault(row["entity_id"], _empty_heuristic())
+            category = None
+            if row["level"] in ("High-risk", "Suspicious"):
+                # Old snapshots stored the Vietnamese name; unknown/empty stays visible as "other".
+                category = keys.get(row["category"], row["category"]) or "other"
+            for bucket in (total, source):
+                bucket["levels"][row["level"]] += row["count"]
+                if category:
+                    bucket["categories"][category] = bucket["categories"].get(category, 0) + row["count"]
+        return _heuristic_payload(total), {key: _heuristic_payload(value) for key, value in per_source.items()}
+
     def overview(self, conn):
         tables = self._tables(conn)
         counts = {name: conn.execute("SELECT COUNT(*) FROM " + name).fetchone()[0] for name in ("messages", "runs")}
@@ -406,6 +434,9 @@ class QueriesMixin:
             source["labels"] = source_labels.get(source["id"], [])
             source["classified_count"] = sum(r["count"] for r in source["labels"])
             source["flagged_count"] = source['flagged']
+        heuristic, source_heuristic = self._heuristic_distribution(conn)
+        for source in sources:
+            source["heuristic"] = source_heuristic.get(source["id"]) or _heuristic_payload(_empty_heuristic())
         counts["image_analyses"] = conn.execute("SELECT COUNT(*) FROM image_analyses").fetchone()[0] if "image_analyses" in tables else 0
         counts["video_analyses"] = conn.execute("SELECT COUNT(*) FROM video_analyses").fetchone()[0] if "video_analyses" in tables else 0
         daily_rows = conn.execute("SELECT date(COALESCE(posted_at,collected_at)) AS day,COUNT(*) AS count FROM messages WHERE date(COALESCE(posted_at,collected_at)) IS NOT NULL GROUP BY day ORDER BY day DESC LIMIT 14").fetchall()
@@ -415,7 +446,7 @@ class QueriesMixin:
             start = end - timedelta(days=13)
             values = {r["day"]: r["count"] for r in daily_rows}
             daily = [{"day": (start + timedelta(days=i)).isoformat(), "count": values.get((start + timedelta(days=i)).isoformat(), 0)} for i in range(14)]
-        return {"counts": counts, "labels": labels, "daily": daily, "sources": sources,
+        return {"counts": counts, "labels": labels, "heuristic": heuristic, "daily": daily, "sources": sources,
                 'review_stats': reviews.stats(conn), 'reviews_supported': reviews.supported(conn),
                 "recent_runs": self.runs(conn, 10), "recent_messages": self.messages(conn, limit=10)["items"]}
 
@@ -489,3 +520,14 @@ class QueriesMixin:
                           "subscribers": result.get("subscribers"),
                           "similar_to": result.get("similar_to", [])})
         return {"items": items, "total": total, "run_id": run_id}
+
+
+def _empty_heuristic():
+    return {"levels": {"High-risk": 0, "Suspicious": 0, "Normal": 0, "unscored": 0}, "categories": {}}
+
+
+def _heuristic_payload(bucket):
+    categories = sorted(bucket["categories"].items(), key=lambda item: (-item[1], item[0]))
+    return {"levels": dict(bucket["levels"]),
+            "signals": bucket["levels"]["High-risk"] + bucket["levels"]["Suspicious"],
+            "categories": [{"label": label, "count": count} for label, count in categories]}

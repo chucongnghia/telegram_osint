@@ -787,6 +787,30 @@ class DashboardTest(unittest.TestCase):
                          {"regional_discrimination", "hate_speech", "harassment", "doxxing"})
         self.assertEqual([row["text"] for row in single["items"]], ["regional_discrimination"])
 
+    def test_overview_heuristic_distribution_uses_latest_analysis_per_source(self):
+        def post(channel, message_id, score, category):
+            return {"channel": channel, "message_id": message_id, "text": f"{channel}-{message_id}",
+                    "analysis": {"scam_score": score, "level": incitement.level_of(score),
+                                 "scam_category_vi": incitement.LABELS_VI[category]}}
+        with Database(self.dbpath) as db:
+            db.save_payload({"backend": "web", "posts": [
+                post("heura", 1, 70, "call_to_violence"), post("heura", 2, 30, "scam"),
+                post("heura", 3, 10, "threat"), post("heurb", 1, 40, "gambling"),
+                post("heurb", 2, 45, "gambling")]})
+            # The latest run wins: an older signal must not survive a newer Normal score.
+            db.save_payload({"backend": "web", "posts": [post("heurb", 2, 5, "gambling")]})
+        with self.app.read_db() as conn:
+            overview = self.app.overview(conn)
+        sources = {row["username"]: row["heuristic"] for row in overview["sources"]}
+        self.assertEqual(sources["heura"]["levels"], {"High-risk": 1, "Suspicious": 1, "Normal": 1, "unscored": 0})
+        self.assertEqual(sources["heura"]["categories"], [{"label": "call_to_violence", "count": 1}, {"label": "scam", "count": 1}])
+        self.assertEqual(sources["heurb"]["categories"], [{"label": "gambling", "count": 1}])
+        self.assertEqual((sources["heura"]["signals"], sources["heurb"]["signals"]), (2, 1))
+        total = overview["heuristic"]
+        self.assertEqual(total["signals"], sum(row["heuristic"]["signals"] for row in overview["sources"]))
+        self.assertEqual(sum(total["levels"].values()), overview["counts"]["messages"])
+        self.assertEqual(total["signals"], sum(item["count"] for item in total["categories"]))
+
     def test_overview_source_distributions_use_exact_entity_ids_and_latest_labels(self):
         with Database(self.dbpath) as db:
             db.save_payload({"backend": "api", "posts": [
